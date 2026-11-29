@@ -399,7 +399,8 @@ computes.
   key (ADR 0048, backed by `formal/Mensura/SelfLookup.lean`, and
   proved sound for every pipeline in `formal/Mensura/ReachSound.lean`).  The
   learning operations consume it; their typing is still this
-  milestone's design doc.
+  milestone's design doc.  Its first consumer, a `holdout` that exports
+  a train/test pair, is proposed ahead of them (ADR 0050).
 - Model signatures (`fit`, `predict`, `evaluate`) as typed primitives
   (`random_forest`, `arima`, `mixed_effects`, ...), each with its structural
   input requirements.
