@@ -165,7 +165,11 @@ Disjoint (union a b) c   iff   Disjoint a c  and  Disjoint b c
 `union` and `Disjoint` definitions).  So merging can only *grow* a
 region and therefore only *lose* disjointness facts: binding in a table that
 overlaps `c` destroys `Disjoint _ c`.  This is the precise content of "the
-property is changed by merge".  Note that `union` itself is total and always
+property is changed by merge".  A table with no tags (a store, or anything
+past a `demote`) is known disjoint from nothing, so a union with it has no
+tags either: `(test, data) |> union` is not disjoint from `train`.  `dense`
+merges its population's tags the same way, since a filled row is a
+population key.  Note that `union` itself is total and always
 split-safe (`07-pipelines.md`, the `split` / `union` entry); disjointness is
 not a precondition for `union` to be defined, it is a fact `union` consumes
 when two halves are recombined and a guarantee (`card <= 1`) that disjoint

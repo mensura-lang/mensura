@@ -1,0 +1,23 @@
+// Rejected at resolve: `mixed` holds every patient, so it is not disjoint
+// from `train` although it carries `test`'s side.  An untagged input makes
+// a union untagged, the final union is a bag, and `pivot` needs
+// singletons.
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+view merged {
+  let (train, test) = patients |> split |k| k.id < 500;
+  let mixed = (test, patients) |> union
+                               |> assume { complete }
+                               |> map_bags |k, b| (.age = bag.sum b.age);
+  (train, mixed) |> union |> unpivot metric reading |> pivot metric reading
+}

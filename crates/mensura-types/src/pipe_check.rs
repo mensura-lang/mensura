@@ -2112,6 +2112,12 @@ fn op_dense(
     }
     table.qualifiers.completeness = Completeness::Complete;
     table.qualifiers.rectangles.insert(window.clone());
+    // A filled row is a population key, so the rows lie in the union of
+    // the two regions, not in the input's alone.
+    table.qualifiers.lineage = table
+        .qualifiers
+        .lineage
+        .union(&population.qualifiers.lineage);
     Ok(PipeTy::Table(table))
 }
 
@@ -5540,6 +5546,23 @@ mod tests {
             ],
         );
         s.with("others", others)
+    }
+
+    #[test]
+    fn a_union_with_an_untagged_table_is_untagged() {
+        // The unsplit store holds rows anywhere, so the union is not
+        // disjoint from `train`, and a union with `train` is a bag.
+        let s = patient_sources();
+        let prelude = "let (train, test) = patients |> split |k| k.id < 500; \
+                       let mixed = (test, patients) |> union \
+                       |> assume { complete } \
+                       |> map_bags |k, b| (.age = bag.sum b.age);";
+        let train = view_side(&s, &format!("{prelude} train"));
+        let mixed = view_side(&s, &format!("{prelude} mixed"));
+        assert_eq!(mixed.qualifiers.lineage, Lineage::root());
+        assert!(!train.qualifiers.lineage.disjoint(&mixed.qualifiers.lineage));
+        let both = view_side(&s, &format!("{prelude} (train, mixed) |> union"));
+        assert_eq!(both.qualifiers.cardinality, Cardinality::Bag);
     }
 
     #[test]

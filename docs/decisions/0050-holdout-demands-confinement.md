@@ -98,18 +98,13 @@ Rows on a side mean something only while the predicate's fields are
 intact (ADR 0048 decision 1), so the demand also asks that every field
 `S` reads be intact and in the table's key.
 
-Two reasons for support over lineage:
-
-- **Lineage is dropped at `demote`**, so a pipeline that splits readings
-  by machine and then aggregates each side per machine would lose its
-  sibling tags and be rejected.  Support survives the `demote` while the
-  machine field stays intact in the key, and the rows of the per-machine
-  table still lie on their side.
-- **Lineage is unsound under a union with an untagged table** (see the
-  open questions), which would let `(test, patients) |> union` pass as
-  an evaluation table.  Support is cleared by that union, and is proved
-  sound by `Checked.sound` in `ReachSound.lean`, whose `View` already
-  fixes one side.
+Support is used over lineage because **lineage is dropped at
+`demote`**: a pipeline that splits readings by machine and then
+aggregates each side per machine would lose its sibling tags and be
+rejected.  Support survives the `demote` while the machine field stays
+intact in the key, so the rows of the per-machine table still lie on
+their side.  It is proved sound by `Checked.sound` in
+`ReachSound.lean`, whose `View` already fixes one side.
 
 ### 4.  `assume { confined }`
 
@@ -248,8 +243,7 @@ fields, and their presence in the key) stays argued, as in ADR 0048.
 - **Role-named clauses** (`train ...; test ...`) instead of an ordered
   pair.  Clearer at the end of the body, but a new statement form for
   one item; the materialized names and the diagnostics carry the roles.
-- **Lineage for the row half.**  Rejected for the two reasons of
-  decision 3.
+- **Lineage for the row half.**  Rejected for the reason of decision 3.
 - **A symmetric demand.**  Rejects fitting on train and applying to
   test, the legitimate pattern reach exists to accept.
 
@@ -264,16 +258,24 @@ fields, and their presence in the key) stays argued, as in ADR 0048.
   table adds rows from a foreign store, which the row half now rejects.
 - Shape conformance on a holdout's tables.
 
+## A lineage fix found here
+
+Writing decision 3 found that `union` unioned tag sets even when one
+input had none.  An untagged table (a store, or anything past a
+`demote`) may hold rows anywhere, yet its empty set added nothing, so
+`(test, patients) |> union` carried only `test`'s tag and was judged
+disjoint from `train`, and a later union with `train` kept `singletons`
+it should not.  The checker now makes a union with an untagged input
+untagged, and `dense` merges its population's tags the same way; the
+change lands with this ADR (`docs/language/08-lineage.md` and
+`docs/language/09-typing-reference.md` say so).  No proved statement
+changes: the Lean development tags rows (`addTag`, `taggedBind`) but
+does not model the checker's tag sets, and the rule as fixed is what
+`union_disjoint_iff` already says of a part not known disjoint.  The old
+rule contradicted that theorem's use, not a proved statement.
+
 ## Open questions
 
-- **Lineage under a union with an untagged table.**  `Lineage::union`
-  unions tag sets, and an untagged table (a store, or anything past a
-  `demote`) has the empty set, which stands for the whole region yet
-  adds nothing.  So `(test, patients) |> union` carries only `test`'s
-  tag and is judged disjoint from `train`, and a later union with
-  `train` keeps `singletons` it should not.  This ADR avoids lineage;
-  the fix (an untagged input makes the union untagged) belongs to its
-  own change, with a regression test.
 - **The evaluation table's cross-row dependence.**  `B` may depend on
   other evaluation rows (centering the test set by its own mean).  That
   is not leakage into training, so it is accepted, but it is not what a
