@@ -50,6 +50,9 @@ Module flatMap (each file imports only what it builds on):
   ReachSound         soundness of reach for every pipeline: confinement
                      as noninterference, the rules as an inductive
                      judgment, and why the amended rules are needed
+  ReachFields        the field-level part: pipelines as syntax over named
+                     fields, the checker's reach mirrored from reach.rs,
+                     and its soundness with no field-level hypothesis
   Units/
     Dimension        physical dimensions as the free abelian group over the
                      seven SI base dimensions, with decidable equality
@@ -99,6 +102,7 @@ public import Mensura.Leak
 public import Mensura.SelfLookup
 public import Mensura.Reach
 public import Mensura.ReachSound
+public import Mensura.ReachFields
 public import Mensura.Units.Dimension
 public import Mensura.Units.Torsor
 public import Mensura.Expr.Missing

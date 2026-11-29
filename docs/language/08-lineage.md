@@ -255,7 +255,11 @@ a side of a split when its values depend on that side's rows only.
   statistic computed upstream of the split and looked up into one side.
   The exception is a statistic aligned with the split, looked up into a
   side whose rows all lie on it; a union with a foreign table keeps the
-  confinement but not that last fact.
+  confinement but not that last fact.  A store a table reads only for
+  values, through a lookup, is cut by no split of that table's rows, so
+  a statistic reading one is not aligned with any split, and a union
+  that puts such a store's rows beside the table makes every split of
+  the result touch both sides.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
@@ -263,7 +267,11 @@ Nothing rejects a confinement failure until the learning operations exist:
 building and splitting a contaminated table is not an error, and
 recombining its sides is the identity.  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
-a confined table is the same whatever the other side's rows are.
+a confined table is the same whatever the other side's rows are.  The
+field-level part, which fields are intact and which groups align, is
+mechanized too, over pipelines with named fields
+(`formal/Mensura/ReachFields.lean`), for stores, splits, `demote`,
+`promote`, `map_bags`, `flat_map`, the lookups, and `union`.
 
 ## Decidability and the key-change cliff
 
