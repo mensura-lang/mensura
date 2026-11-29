@@ -112,6 +112,9 @@ rejected with "not yet supported" diagnostics.  Worked examples live in
 - Wrap prose at ~78 columns in `.md` and `.tex` files.
 - One concept per design doc.  Cross-link rather than duplicate.
 - No emojis in docs or code.
+- **No ADR numbers in user-facing text**: error messages, CLI help, the
+  `book/`, and Cargo descriptions.  Put the pointer in a code comment beside
+  the message instead.
 
 ## Working on this repo
 
