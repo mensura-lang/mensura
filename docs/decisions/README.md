@@ -57,5 +57,5 @@ both rows.
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
-| 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted; amended at implementation (intact fields, `dense`, gather through key moves) and at proof (two-input rule, `supported`, computed-key splits); sound for every pipeline (`ReachSound.lean`) |
+| 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted |
 | 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference | Proposed |
