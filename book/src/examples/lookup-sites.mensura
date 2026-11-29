@@ -1,0 +1,23 @@
+unit Site {
+  code: string
+}
+unit Machine {
+  id: string
+}
+store sites {
+  unit { Site }
+  attr { region: string }
+}
+store machines {
+  unit { Machine }
+  attr {
+    site: string
+    hours: int
+  }
+}
+view located {
+  machines |> lookup sites (|_, r| r.site)
+}
+view located_only {
+  machines |> lookup_total sites (|_, r| r.site)
+}
