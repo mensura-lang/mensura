@@ -24,8 +24,9 @@ pub fn whole_milliseconds(seconds: f64) -> Result<i64, String> {
     let nearest = ms.round();
     if (ms - nearest).abs() > ms.abs() * f64::EPSILON {
         return Err(format!(
+            // ADR 0036 decision 6.
             "{seconds} s is not a whole number of milliseconds: translation is \
-             exact-or-error (ADR 0036 decision 6), so the duration is rejected, \
+             exact-or-error, so the duration is rejected, \
              not rounded"
         ));
     }

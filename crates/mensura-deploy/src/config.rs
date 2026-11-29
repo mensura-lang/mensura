@@ -103,8 +103,9 @@ impl DeployConfig {
             "compose" => {}
             other => {
                 return invalid(format!(
+                    // ADR 0046.
                     "`target.kind` is `{other}`; `compose` is the only target \
-                     of this release (ADR 0046)"
+                     of this release"
                 ));
             }
         }
@@ -117,8 +118,9 @@ impl DeployConfig {
         }
         if self.target.image.is_empty() || self.target.image.chars().any(char::is_whitespace) {
             return invalid(format!(
+                // ADR 0046 decision 4.
                 "`target.image` is `{}`; it must name a container image, \
-                 ideally pinned by digest or commit tag (ADR 0046 decision 4)",
+                 ideally pinned by digest or commit tag",
                 self.target.image
             ));
         }
@@ -126,9 +128,10 @@ impl DeployConfig {
             "sqlite" => {}
             "postgres" => {
                 return invalid(
+                    // ADR 0046.
                     "`database.kind` is `postgres`; this release deploys embedded \
                      SQLite only, and the Postgres target arrives with the Postgres \
-                     backend (ADR 0046)"
+                     backend"
                         .to_string(),
                 );
             }
@@ -199,20 +202,22 @@ impl DeployConfig {
         // `serve` would refuse it at start.
         if self.instances.len() > 1 {
             return invalid(format!(
+                // ADR 0045 decision 2.
                 "{} instances are declared, but embedded SQLite serves only the \
                  all-in-one deployment, one instance running every role; \
                  separating roles across instances needs a database reached by \
-                 address (ADR 0045 decision 2)",
+                 address",
                 self.instances.len()
             ));
         }
         let only = &self.instances[0];
         if only.roles.len() < 3 {
             return invalid(format!(
+                // ADR 0045 decision 2.
                 "instance `{}` is configured with {} of the three roles, but \
                  embedded SQLite serves only the all-in-one deployment; \
                  separating roles across instances needs a database reached by \
-                 address (ADR 0045 decision 2)",
+                 address",
                 only.name,
                 only.roles.len()
             ));
@@ -222,7 +227,7 @@ impl DeployConfig {
         if self.principals.is_empty() {
             return invalid(
                 "no `[[principal]]` is configured; a deployed instance listens on \
-                 every interface inside its container, which ADR 0045 admits only \
+                 every interface inside its container, which is admitted only \
                  with a principal, and with none it would serve nothing but \
                  `health`.  `mensura token` generates a token and its digest"
                     .to_string(),

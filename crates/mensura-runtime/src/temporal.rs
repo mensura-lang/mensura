@@ -47,8 +47,9 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
         }
         if digits > 3 {
             return Err(
+                // ADR 0036.
                 "sub-millisecond precision is rejected, not truncated: an `instant` \
-                 carries exactly millisecond resolution (ADR 0036)"
+                 carries exactly millisecond resolution"
                     .into(),
             );
         }
@@ -62,8 +63,9 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
     let offset_min = match b.get(at) {
         None => {
             return Err(
+                // ADR 0036.
                 "missing UTC offset: an `instant` needs `Z` or an explicit `+HH:MM`/`-HH:MM`; \
-                 a zone-naive timestamp is a civil reading, not a moment (ADR 0036)"
+                 a zone-naive timestamp is a civil reading, not a moment"
                     .into(),
             );
         }
@@ -101,8 +103,9 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
     }
     if second == 60 {
         return Err(
+            // ADR 0036.
             "leap-second labels are rejected: the seconds field runs 00-59, and \
-             `23:59:60` has no slot on the millisecond grid (ADR 0036)"
+             `23:59:60` has no slot on the millisecond grid"
                 .into(),
         );
     }
@@ -118,7 +121,8 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
     let day_min = total_min.rem_euclid(24 * 60);
     let (uy, um, ud) = civil_from_days(total_min.div_euclid(24 * 60));
     if !(1..=9999).contains(&uy) {
-        return Err("out of range once normalized to UTC: years run 0001-9999 (ADR 0036)".into());
+        // ADR 0036.
+        return Err("out of range once normalized to UTC: years run 0001-9999".into());
     }
     Ok(format!(
         "{uy:04}-{um:02}-{ud:02}T{:02}:{:02}:{second:02}.{milli:03}Z",
@@ -184,7 +188,7 @@ pub fn instant_to_ms(s: &str) -> Result<i64, String> {
 pub fn ms_to_instant(ms: i64) -> Result<String, String> {
     let (year, month, day) = civil_from_days(ms.div_euclid(86_400_000));
     if !(1..=9999).contains(&year) {
-        return Err("the result leaves the representable range (years 0001-9999, ADR 0036)".into());
+        return Err("the result leaves the representable range (years 0001-9999)".into());
     }
     let in_day = ms.rem_euclid(86_400_000);
     let (hour, minute, second, milli) = (
@@ -224,7 +228,8 @@ fn lit(b: &[u8], at: usize, expect: u8) -> Result<(), ()> {
 
 fn check_civil_date(year: i64, month: i64, day: i64) -> Result<(), String> {
     if !(1..=9999).contains(&year) {
-        return Err("year out of range: years run 0001-9999 (ADR 0036)".into());
+        // ADR 0036.
+        return Err("year out of range: years run 0001-9999".into());
     }
     if !(1..=12).contains(&month) {
         return Err("month out of range: months run 01-12".into());

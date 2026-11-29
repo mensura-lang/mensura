@@ -345,10 +345,11 @@ impl fmt::Display for StorageError {
                     .collect();
                 write!(
                     f,
+                    // ADR 0045.
                     "`{table}` already holds a different row at {}; a row \
                      equal to the stored one would be a no-op, but no \
                      operation updates a row, so the batch was rejected \
-                     whole (ADR 0045)",
+                     whole",
                     pairs.join(", ")
                 )
             }
@@ -369,10 +370,11 @@ impl fmt::Display for StorageError {
                 }
                 write!(
                     f,
+                    // ADR 0037.
                     ": its `{column}` is {point}, older than the oldest \
                      still-admissible point {limit} under the declared \
-                     `lateness` bound, so the batch was rejected whole \
-                     (ADR 0037); the producer broke its delivery contract"
+                     `lateness` bound, so the batch was rejected whole; \
+                     the producer broke its delivery contract"
                 )
             }
         }
