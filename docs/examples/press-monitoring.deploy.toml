@@ -1,0 +1,59 @@
+# The compose configuration of the bridged demonstration's first host
+# (docs/decisions/0049-the-bridged-demonstration.md, decisions 2 and 7).
+# One instance holding all three roles, embedded SQLite, a memory limit,
+# and one principal per job, so no single token can both write rows and
+# declare windows final.
+#
+# The token digests below are placeholders (the SHA-256 of
+# "press-<role>-placeholder").  Replace each with the digest `mensura token`
+# prints, and hand the token itself to the caller.
+
+program   = "press-monitoring.mensura"
+namespace = "press"
+
+[target]
+kind  = "compose"
+name  = "mensura-press"
+# No release is tagged yet, so the first host runs the moving `main` image;
+# pin a version tag once one exists.
+image = "ghcr.io/mensura-lang/mensura:main"
+
+[database]
+kind = "sqlite"
+
+[[instance]]
+name    = "mensura"
+roles   = ["intake", "read", "materializer"]
+publish = "127.0.0.1:8080"
+memory  = "512M"
+
+[limits]
+max_body_bytes    = 8_388_608
+min_position_wait = "5s"
+
+# The bridge: write-only, on the two registries it feeds.
+[[principal]]
+id           = "spiffe://plant.example/connector/telemetry-bridge/press"
+token_sha256 = "c0fe9d4f44dc5e61be3d11a7c08a69037f1a097cd5578d66f92f859d0f2df658"
+scopes       = ["write:readings", "write:faults"]
+
+# The floor caller on the platform's side: advances each closure floor by
+# the data's clock (live: host time minus the bound minus a margin;
+# replayed: the replay's own cursor minus the bound), and nothing else.
+[[principal]]
+id           = "spiffe://plant.example/service/press-floor"
+token_sha256 = "12aa8908b2e44574d4e6d21eab24e284f2c9834a41750bd99c01d011de0572ea"
+scopes       = ["floor:readings", "floor:faults"]
+
+# The inventory load: the `sensors` population, by hand from the
+# platform's device inventory.
+[[principal]]
+id           = "spiffe://plant.example/operator/press-inventory"
+token_sha256 = "6896efad3897107edaaa870f887019ebaa7a251f4f27794f4fee671adf71a7e8"
+scopes       = ["write:sensors"]
+
+# Readers: the dashboard's JSON data source, or the platform's own server.
+[[principal]]
+id           = "spiffe://plant.example/service/press-dashboard"
+token_sha256 = "1d67c23a47a547868435f2ce84410c009024434389d52852853afff49f90e3d8"
+scopes       = ["read:all"]

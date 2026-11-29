@@ -272,6 +272,23 @@ mod tests {
         assert!(bundle.file("up.sh").unwrap().executable);
     }
 
+    /// The bridged demonstration's configuration (ADR 0049 decision 2)
+    /// compiles as checked in, and its principals split the jobs of
+    /// decision 7: no single token both writes rows and advances a floor.
+    #[test]
+    fn the_press_example_compiles() {
+        let bundle = compile(&examples().join("press-monitoring.deploy.toml")).unwrap();
+        assert!(bundle.notes.is_empty(), "{:?}", bundle.notes);
+        let text = &bundle.file("mensura/mensura.toml").unwrap().contents;
+        let config = mensura_serve::Config::parse(text, Path::new(CONFIG_DIR)).unwrap();
+        assert_eq!(config.namespace, "press");
+        for p in &config.principals {
+            let writes = p.scopes.iter().any(|s| s.starts_with("write:"));
+            let floors = p.scopes.iter().any(|s| s.starts_with("floor:"));
+            assert!(!(writes && floors), "{} both writes and floors", p.id);
+        }
+    }
+
     #[test]
     fn the_runtime_configuration_loads_in_serve() {
         let bundle = compile_text(FLEET, &examples(), "deploy.toml").unwrap();

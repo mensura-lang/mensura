@@ -980,7 +980,9 @@ closedness is the upper bound and filling past the watermark would
 declare unelapsed time confirmed empty; a `singletons` input, since the
 grid is one row per (entity, slot) and a bag input has not been reduced
 yet; a `singletons` population keyed like the windowed rows without the
-window column; and a total lower-bound column of that population in the
+window column, by name and domain or as the flattening of one unit
+reference (`f.c` for each population key column `c`, in order; ADR 0049
+decision 4); and a total lower-bound column of that population in the
 window column's domain.  The population and the bound are policy and are
 never inferred (ADR 0038 decision 3): the windowed bag knows nothing of
 an entity that never sent a row, and the earliest observed window would

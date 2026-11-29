@@ -1,0 +1,142 @@
+// Press monitoring: the stand-in for the bridged demonstration
+// (docs/decisions/0049-the-bridged-demonstration.md).
+//
+// The real program runs beside an industrial IoT platform and names that
+// platform's devices, so it lives with the platform.  This file declares
+// the same tables and views over generic names, and the examples gate
+// checks it on every pull request, so a toolchain change that would break
+// the demonstration fails CI here rather than at the plant.  The
+// end-to-end test in crates/mensura-serve/tests/press_monitoring.rs runs
+// it over a seeded generator, and press-monitoring.deploy.toml beside it
+// is the compose configuration of the first host.
+//
+// The workload: each press carries a variable number of temperature
+// sensors, each reading carries the controller's set point beside the
+// measured value, and a sensor that cannot produce a number reports a
+// flag (over range) or nothing.  One reading per sensor per second.  A
+// thin bridge on the platform's side maps each payload to a name-keyed
+// record, converts temperatures to kelvin (docs/toolkit/05-ingestion.md),
+// drops a record without the device's own time, and posts JSON Lines.
+
+import bag
+import series
+import si
+
+// One temperature sensor on one press.  The count varies per press, so a
+// reading is one row per sensor, never a column per sensor: a schema that
+// changed with the fleet would be a migration per commissioning.
+unit Sensor {
+  plant:  string
+  serial: string
+  sensor: int
+}
+
+// The population `sensor_health` completes its grid over (ADR 0038), with
+// `activated` as each sensor's lower bound.  Loaded by hand from the
+// platform's device inventory, not fed by the bridge.
+store sensors {
+  unit { Sensor }
+  attr {
+    label:     string
+    activated: instant
+  }
+}
+
+// Keyed by the sensor and the moment the device took the reading, so the
+// watermark grain (ADR 0041) is the sensor.  Arrival time is never
+// substituted for `taken_at`: windows over arrival time are windows over
+// the network.
+unit Reading {
+  sensor:   Sensor
+  taken_at: instant
+}
+
+// `domain { sensor: sensors }` enforces the reference at the intake: a
+// reading from a sensor the inventory does not list is refused (409), and
+// that surfaces a press commissioned but never entered into the inventory.
+//
+// The set point is optional because not every controller reports one, and
+// nothing folds it.  The temperature is total: a sensor that reported a
+// flag reported a state, which is a row of `faults` below, not a missing
+// temperature here.
+//
+// The bound starts generous, longer than any outage buffer the platform
+// documents.  A `lateness` contract is part of the schema fingerprint, so
+// tightening it waits for typed migrations (ADR 0049 decision 8).
+registry readings {
+  unit { Reading }
+  domain { sensor: sensors }
+  attr {
+    temperature: temperature[real]
+    setpoint:    temperature[real]?
+  }
+  lateness { taken_at: 1.0 * si.hour }
+}
+
+enum Fault {
+  "over_range"
+  "no_value"
+}
+
+// An over-range flag or a null value, keyed identically to a reading.  An
+// optional temperature with a status column would cost every fold a `??`
+// whose default is false about the domain (ADR 0039).
+registry faults {
+  unit { Reading }
+  domain { sensor: sensors }
+  attr { fault: Fault }
+  lateness { taken_at: 1.0 * si.hour }
+}
+
+// The peak and count of each closed minute.  Final rows by `closed`
+// (ADR 0037): a rerun adds newly closed minutes and never changes one
+// already emitted.
+view peaks {
+  readings |> window w taken_at (1.0 * si.minute) (1.0 * si.minute)
+           |> demote taken_at
+           |> closed
+           |> map_bags |k, b| (.peak = bag.max b.temperature, .n = #b)
+}
+
+// The grid completed over the inventory, one row per sensor per closed
+// quarter hour from its activation.  The windowed rows are keyed by the
+// reference's dotted columns (`sensor.plant`, `sensor.serial`,
+// `sensor.sensor`) and the population by the unit's own key; ADR 0049
+// decision 4 matches the two as a renaming, so the stand-in keeps both
+// the reference and the dense grid.  `n` fills with a true zero, and
+// `peak` is honestly absent on a filled row (ADR 0038 decision 2).
+view sensor_health {
+  readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
+           |> demote taken_at
+           |> closed
+           |> map_bags |k, b| (.n = #b.temperature,
+                               .peak = bag.max b.temperature)
+           |> dense w sensors activated
+}
+
+// The windows in which a sensor produced no temperature, including a
+// sensor that never reported once the closure floor passes its windows.
+// It only grows on rerun.  A sensor that reports only faults appears here
+// too, which answers "when was there no temperature" and not "when was
+// the sensor offline"; the second question reads `faults` as well.
+view silent_windows {
+  sensor_health |> flat_map |_, r| if r.n == 0 then (.n = r.n) else ()
+}
+
+// The heating rate between consecutive recorded readings, over the true
+// elapsed time (ADR 0036), honestly absent on each sensor's first reading
+// (ADR 0039).  Every window here is a keep combiner, so no `assume`.
+view heating_rate {
+  readings
+    |> demote taken_at
+    |> map_bags |k, b| (
+         .at       = b.taken_at,
+         .temp     = b.temperature,
+         .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b,
+         .prev_at  = series.lag (|r| r.taken_at) (|r| r.taken_at) b
+       )
+    |> flat_map |_, r| (
+         .at   = r.at,
+         .rate = (r.temp - r.previous) / (r.at - r.prev_at)
+       )
+}

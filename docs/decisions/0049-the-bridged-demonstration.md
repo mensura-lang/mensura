@@ -2,13 +2,50 @@
 
 ## Status
 
-Proposed.  The third slice of `ROADMAP.md` M7, and the last of the
-minimal functional demonstration.  Runs a program beside an industrial
+Accepted (2026-11-29).  The third slice of `ROADMAP.md` M7, and the last
+of the minimal functional demonstration.  Runs a program beside an industrial
 IoT platform with `serve` (ADR 0045) and `deploy` (ADR 0046) as they
 shipped.  One language change, decision 4, which widens what `dense`
 (ADR 0038) accepts as a population; everything else is a program, a
 configuration, and a test.  Restates the roadmap's demonstration
 criterion where the toolchain cannot meet it as written (decision 6).
+
+**Implemented** (2026-11-29): decision 4 in the checker and the runtime,
+with the amendment to ADR 0038 and its corpus cases; the stand-in and its
+deploy configuration of decision 2; and the end-to-end test of decision 9,
+`crates/mensura-serve/tests/press_monitoring.rs`.  What the
+implementation found, none of it changing a decision:
+
+- **The runtime needed one change after all.**  Decision 4 says the
+  runtime pairs the population's columns by position, which is true of
+  the grid it enumerates.  It is not true of the watermark grain: `dense`
+  found each grain column in the population by name, and the grain is
+  named as the registry names it (`sensor.plant`).  The grain columns are
+  now found in the windowed rows' residual key and read at the same
+  position of the population's, which is the same renaming.
+- **The match is structural, like the one it extends.**  The table type
+  carries no nominal unit, so "a field whose unit is the population's
+  unit" is checked as "the residual key is `f.c` for each of the
+  population's key columns `c`, in order and in the same domain".  A
+  reference to another unit with an identical key would match, exactly
+  as a directly keyed population of another unit with the same key
+  columns already does.  A reference with a different key, or a
+  reference beside a further key column, is rejected.
+- **The replay runs three hours of history.**  With a one-hour bound, a
+  quarter hour of a sensor that stopped reporting closes only once the
+  replay's floor (its cursor minus the bound) is an hour and a quarter
+  past it, so a shorter replay cannot show the stopped sensor appearing
+  in `silent_windows`.
+- **The workload found a quadratic cost.**  A bag lambda (a scan's
+  mapper and order key, a `fold`'s mapper) copied the whole evaluation
+  scope once per element, and the scope holds the bag itself, so
+  `heating_rate` over an hour of one sensor's readings took seconds.  The
+  scope is now copied once per lambda and the parameter rebound per
+  element; the three-hour replay materializes in well under a second.
+- **The test drives the router in process.**  The ten-times-rate run
+  against the compose bundle under its memory limit stays a manual step
+  before the shared host is touched, with the test's generator; it is
+  not a CI test.
 
 ## Context
 

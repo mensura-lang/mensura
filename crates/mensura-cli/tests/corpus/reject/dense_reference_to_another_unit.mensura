@@ -1,0 +1,52 @@
+// Reject: resolve.  The windowed rows are keyed by the reference `press`,
+// flattened to `press.plant` and `press.serial`, and the population
+// `sensors` is keyed by `plant`, `serial`, `sensor`.  The residual key is
+// the flattening of a reference, but not one whose columns are the
+// population's key (ADR 0049 decision 4): a press is not a sensor, and
+// there is no per-sensor bound to read off a press-keyed row.
+//
+// Reference `Sensor` instead and this is
+// `accept/dense_population_through_a_reference.mensura`.
+import bag
+import si
+
+unit Press {
+  plant:  string
+  serial: string
+}
+
+unit Sensor {
+  plant:  string
+  serial: string
+  sensor: int
+}
+
+store presses {
+  unit { Press }
+  attr { label: string }
+}
+
+store sensors {
+  unit { Sensor }
+  attr { activated: instant }
+}
+
+unit Reading {
+  press:    Press
+  taken_at: instant
+}
+
+registry readings {
+  unit { Reading }
+  domain { press: presses }
+  attr { temperature: real }
+  lateness { taken_at: 1.0 * si.hour }
+}
+
+view sensor_health {
+  readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
+           |> demote taken_at
+           |> closed
+           |> map_bags |k, b| (.n = #b.temperature)
+           |> dense w sensors activated
+}
