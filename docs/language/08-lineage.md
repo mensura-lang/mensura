@@ -259,7 +259,9 @@ a side of a split when its values depend on that side's rows only.
   values, through a lookup, is cut by no split of that table's rows, so
   a statistic reading one is not aligned with any split, and a union
   that puts such a store's rows beside the table makes every split of
-  the result touch both sides.
+  the result touch both sides.  `dense` fills a slot with its
+  population's key, so a key field stays intact past it only if the
+  population's is.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
@@ -270,8 +272,9 @@ recombining its sides is the identity.  The ADR has the full rules, and
 a confined table is the same whatever the other side's rows are.  The
 field-level part, which fields are intact and which groups align, is
 mechanized too, over pipelines with named fields
-(`formal/Mensura/ReachFields.lean`), for stores, splits, `demote`,
-`promote`, `map_bags`, `flat_map`, the lookups, and `union`.
+(`formal/Mensura/ReachFields.lean`), for every operator, with `dense`'s
+population keyed by the residual fields themselves rather than through
+a unit reference.
 
 ## Decidability and the key-change cliff
 

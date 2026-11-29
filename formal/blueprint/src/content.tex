@@ -895,9 +895,12 @@ holds the same rows on the side, and every other store the same data.
   \label{def:named-pipelines}
   \lean{Mensura.Fields.Pipe.den}\leanok
   \uses{def:reach-facts}
-  A pipeline is a term over stores, the sides of a split, \texttt{demote},
-  \texttt{promote}, \texttt{map\_bags}, \texttt{flat\_map},
-  \texttt{lookup}, \texttt{lookup\_total}, and \texttt{union}, with its
+  A pipeline is a term over stores, the sides of a split, and every
+  operator reach propagates through (\texttt{demote}, \texttt{promote},
+  \texttt{map\_bags}, \texttt{flat\_map}, the lookups, \texttt{union},
+  \texttt{assume}, \texttt{completeness\_check}, \texttt{closed},
+  \texttt{last}, \texttt{window}, \texttt{unpivot}, \texttt{pivot}, and
+  \texttt{dense}, its population keyed by the residual fields), with its
   shape as the type checker computes it and its denotation as a multiset
   of records.  \texttt{Pipe.reach} is the checker's reach of it, mirrored
   from \texttt{reach.rs} clause for clause.
@@ -967,6 +970,19 @@ holds the same rows on the side, and every other store the same data.
 \end{theorem}
 \begin{proof}\leanok
   As above, on the side of the union.
+\end{proof}
+
+\begin{theorem}[A filled row's key is the population's]
+  \label{thm:renamed-leaks}
+  \lean{Mensura.Fields.renamed_leaks}\leanok
+  \uses{def:named-pipelines}
+  A key field intact in the windowed rows but computed in the population
+  of \texttt{dense} is not intact in the result: a split by it is not
+  confined.
+\end{theorem}
+\begin{proof}\leanok
+  A fleet row of one machine fills a slot of another; removing it changes
+  the other machine's side.
 \end{proof}
 
 \section{The monoid-parameterized fold}

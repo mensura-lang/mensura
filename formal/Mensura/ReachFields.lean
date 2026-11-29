@@ -50,14 +50,23 @@ is `propagate_reach`.  `Reach.view` is the record at one split, and
 
 `Pipe.sound` closes them over every pipeline, and `Pipe.reach_sound` is the result.
 
-**Covered operators**: stores, the sides of a split, `demote`, `promote`, `map_bags`,
-`flat_map`, `lookup`, `lookup_total`, and `union`.  `assume { confined }` is a claim,
-not a rule, and is left out.
+**Covered operators**: every operator the checker propagates reach through: stores,
+the sides of a split, `demote`, `promote`, `map_bags`, `flat_map`, `lookup`,
+`lookup_total`, `union`, `assume`, `completeness_check`, `closed`, `last`, `window`,
+`unpivot`, `pivot`, and `dense`.  Each stage's data is modelled at the grain reach
+reads: `closed` is a row filter, `last` and `pivot` replace each key's bag, `window`
+and `unpivot` make rows from a row under a fresh key field, and `dense` adds a filled
+slot for each population row the input leaves empty.  `dense` is covered for a
+population keyed by the residual fields themselves; one reached through a unit
+reference matches them under other names, which this model does not rename.
+`assume { confined }` is a claim, not a rule, and is left out.
 
-Proving this refuted two rules of `reach.rs`, each with a counterexample here and a
+Proving this refuted three rules of `reach.rs`, each with a counterexample here and a
 regression test in `pipe_check.rs`: a `demote` of a table reading a root for values
-only was gathered (`friendStat_leaks`), and a union beside the rows of such a root
-added no group (`mixed_leaks`).  Both are amended in `reach.rs` with the row roots.
+only was gathered (`friendStat_leaks`), a union beside the rows of such a root added
+no group (`mixed_leaks`), and `dense` kept a residual key field intact when the
+population computed it (`renamed_leaks`).  The first two are amended in `reach.rs`
+with the row roots, the third by asking the population's field to be intact.
 -/
 
 namespace Mensura.Fields
@@ -234,6 +243,70 @@ inductive Pipe (N V S I : Type) where
   | lookup (total : Bool) (g : N) (kf : Rec N V → Option V) (proj : Option N)
       (r x : Pipe N V S I)
   | union (x y : Pipe N V S I)
+  /-- `assume { complete }` or `assume { arranged }`: a claim, the identity on data. -/
+  | assume (x : Pipe N V S I)
+  /-- `completeness_check`, the identity on the data it passes. -/
+  | check (x : Pipe N V S I)
+  /-- `closed`: the rows of closed windows, a filter. -/
+  | closed (c : Rec N V → Bool) (x : Pipe N V S I)
+  /-- `last`: each key's bag replaced by a part of it. -/
+  | last (Φ : Rec N V → Multiset (Rec N V) → Multiset (Rec N V)) (x : Pipe N V S I)
+  /-- `window w`: each row in every window containing it, keyed also by its start `w`. -/
+  | window (w : N) (φ : Rec N V → Multiset (Rec N V)) (x : Pipe N V S I)
+  /-- `unpivot`: each row as one row per name `n`, holding its value `v`. -/
+  | unpivot (n v : N) (φ : Rec N V → Multiset (Rec N V)) (x : Pipe N V S I)
+  /-- `pivot`: the names `n` of each key gathered back into one row. -/
+  | pivot (n : N) (C : Finset N) (Φ : Rec N V → Multiset (Rec N V) → Multiset (Rec N V))
+      (x : Pipe N V S I)
+  /-- `dense w pop`: the windowed rows of `x`, with a filled row at every grid slot of a
+  population row that `x` leaves empty. -/
+  | dense (w : N) (fill : Rec N V → Multiset (Rec N V)) (pop x : Pipe N V S I)
+
+/-- `dense`'s rows: `X`, and for each population row the slots `fill` makes of it,
+carrying its key `Kp`, where `X` has no row at that key `K`. -/
+def densify (K Kp : Finset N) (fill : Rec N V → Multiset (Rec N V))
+    (P X : Multiset (Rec N V)) : Multiset (Rec N V) :=
+  X + ((P.bind fun r => (fill r).map (glue Kp r)).filter fun s =>
+    restrict K s ∉ X.map (restrict K))
+
+/-- A side reading key fields of the rows and of the population commutes with
+`dense`: a filled slot's side is its population row's, and whether `X` fills it is
+decided at its key. -/
+theorem densify_filter {F K Kp : Finset N} {q : Rec N V → Bool} (hq : Reads F q) (hK : F ⊆ K)
+    (hKp : F ⊆ Kp) (fill : Rec N V → Multiset (Rec N V)) (P X : Multiset (Rec N V)) :
+    (densify K Kp fill P X).filter (fun r => q r) =
+      densify K Kp fill (P.filter fun r => q r) (X.filter fun r => q r) := by
+  unfold densify
+  rw [Multiset.filter_add, filter_comm, filter_bind_of q q P _ fun r _ y hy => by
+    obtain ⟨a, -, rfl⟩ := Multiset.mem_map.mp hy
+    exact hq.glue_on hKp r a]
+  congr 1
+  refine Multiset.filter_congr fun s hs => ?_
+  have hqs : q s = true := by
+    obtain ⟨r, hr, hs⟩ := Multiset.mem_bind.mp hs
+    obtain ⟨a, -, rfl⟩ := Multiset.mem_map.mp hs
+    rw [hq.glue_on hKp r a]
+    exact (Multiset.mem_filter.mp hr).2
+  constructor
+  · intro h h'
+    apply h
+    obtain ⟨x, hx, he⟩ := Multiset.mem_map.mp h'
+    exact Multiset.mem_map.mpr ⟨x, (Multiset.mem_filter.mp hx).1, he⟩
+  · intro h h'
+    apply h
+    obtain ⟨x, hx, he⟩ := Multiset.mem_map.mp h'
+    refine Multiset.mem_map.mpr ⟨x, Multiset.mem_filter.mpr ⟨hx, ?_⟩, he⟩
+    rw [← hq.restrict_eq hK x, he, hq.restrict_eq hK s]
+    exact hqs
+
+theorem mem_densify {K Kp : Finset N} {fill : Rec N V → Multiset (Rec N V)}
+    {P X : Multiset (Rec N V)} {y : Rec N V} (hy : y ∈ densify K Kp fill P X) :
+    y ∈ X ∨ ∃ r ∈ P, ∀ n ∈ Kp, y n = r n := by
+  rcases Multiset.mem_add.mp hy with hy | hy
+  · exact .inl hy
+  · obtain ⟨r, hr, hy⟩ := Multiset.mem_bind.mp (Multiset.mem_filter.mp hy).1
+    obtain ⟨a, -, rfl⟩ := Multiset.mem_map.mp hy
+    exact .inr ⟨r, hr, fun n hn => by simp [glue, hn]⟩
 
 /-- The column names of a stage's output (`reach::Shape`): its key and every column. -/
 structure Shape (N : Type) where
@@ -254,6 +327,11 @@ def shape : Pipe N V S I → Shape N
   | flatMap C _ x => ⟨x.shape.key, x.shape.key ∪ C⟩
   | lookup _ _ _ _ r x => ⟨x.shape.key, x.shape.cols ∪ (r.shape.cols \ r.shape.key)⟩
   | union x _ => x.shape
+  | assume x | check x | closed _ x | last _ x => x.shape
+  | window w _ x => ⟨insert w x.shape.key, insert w x.shape.cols⟩
+  | unpivot n v _ x => ⟨insert n x.shape.key, insert n x.shape.key ∪ {v}⟩
+  | pivot n C _ x => ⟨x.shape.key.erase n, x.shape.key.erase n ∪ C⟩
+  | dense _ _ _ x => x.shape
 
 /-- **The denotation.**  A table is the multiset of its rows, each a record of every
 column, key fields included: the key is a projection (`restrict`), so `demote` and
@@ -268,19 +346,13 @@ def den : Pipe N V S I → (S → Multiset (Rec N V)) → Multiset (Rec N V)
   | lookup total g kf _ r x, e =>
     join total g kf ((r.shape cat).cols \ (r.shape cat).key) (r.den e) (x.den e)
   | union x y, e => x.den e + y.den e
-
-/-- What the type checker guarantees and the rules rely on: a split's `F` covers what
-its predicate reads, a lookup's right table has the one key field `g` and adds no
-column the left has, and a single projection is the key lambda. -/
-def WF : Pipe N V S I → Prop
-  | store _ => True
-  | side _ _ p F x => Reads F p ∧ x.WF
-  | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x => x.WF
-  | lookup _ g kf proj r x =>
-    r.WF ∧ x.WF ∧ (r.shape cat).key = {g} ∧
-      _root_.Disjoint ((r.shape cat).cols \ (r.shape cat).key) (x.shape cat).cols ∧
-      ∀ f, proj = some f → kf = fun rec => rec f
-  | union x y => x.WF ∧ y.WF
+  | assume x, e | check x, e => x.den e
+  | closed c x, e => (x.den e).filter fun r => c r
+  | last Φ x, e => bags (x.shape cat).key Φ (x.den e)
+  | window _ φ x, e | unpivot _ _ φ x, e => rowwise (x.shape cat).key φ (x.den e)
+  | pivot n _ Φ x, e => bags ((x.shape cat).key.erase n) Φ (x.den e)
+  | dense _ fill pop x, e =>
+    densify (x.shape cat).key (pop.shape cat).key fill (pop.den e) (x.den e)
 
 end Pipe
 
@@ -373,16 +445,24 @@ inductive UOp where
   | promote
   | flatMap
   | mapBags
+  | assume
+  | check
+  | closed
+  | last
+  | window
+  | unpivot
+  | pivot
 
 /-- The stages that keep attributes intact. -/
 def UOp.keepAttrs : UOp → Bool
-  | .demote | .promote => true
+  | .demote | .promote | .assume | .check => true
   | _ => false
 
 /-- Whether the output is gathered, before its fields are known. -/
 def UOp.gathered (r : Reach N S I) : UOp → Bool
-  | .flatMap | .mapBags | .promote => r.gather.isSome
+  | .flatMap | .mapBags | .promote | .assume | .check => r.gather.isSome
   | .demote => r.gather.isSome || (decide (r.groups = ∅) && decide (r.roots ⊆ r.rowRoots))
+  | _ => false
 
 /-- `Reach::unary`. -/
 def unary (r : Reach N S I) (op : UOp) (sh : Shape N) : Reach N S I :=
@@ -407,6 +487,13 @@ def union (a b : Reach N S I) (sh : Shape N) : Reach N S I :=
   let m := if a.readsRowsOf b || b.readsRowsOf a then { m with groups := insert .opaque m.groups }
     else m
   settle { m with intact := a.intact ∩ b.intact } sh true
+
+/-- `Reach::dense`, the population keyed by the residual fields `residual` themselves:
+a residual field stays intact only if the population's is. -/
+def dense (input pop : Reach N S I) (residual : Finset N) (sh : Shape N) : Reach N S I :=
+  let m := input.merge pop true fun _ => false
+  let m := if pop.shares input.roots then { m with groups := insert .opaque m.groups } else m
+  settle { m with intact := input.intact.filter fun f => f ∈ residual → f ∈ pop.intact } sh false
 
 /-- The field a lookup is gathered along: its single projection, intact on the left
 and in the right's gather. -/
@@ -449,6 +536,35 @@ def reach : Pipe N V S I → Reach N S I
   | lookup total g kf proj r x =>
     Reach.lookup x.reach r.reach proj ((lookup total g kf proj r x).shape cat)
   | union x y => Reach.union x.reach y.reach ((union x y).shape cat)
+  | assume x => x.reach.unary .assume ((assume x).shape cat)
+  | check x => x.reach.unary .check ((check x).shape cat)
+  | closed c x => x.reach.unary .closed ((closed c x).shape cat)
+  | last Φ x => x.reach.unary .last ((last Φ x).shape cat)
+  | window w φ x => x.reach.unary .window ((window w φ x).shape cat)
+  | unpivot n v φ x => x.reach.unary .unpivot ((unpivot n v φ x).shape cat)
+  | pivot n C Φ x => x.reach.unary .pivot ((pivot n C Φ x).shape cat)
+  | dense w fill pop x =>
+    Reach.dense x.reach pop.reach ((x.shape cat).key.erase w) ((dense w fill pop x).shape cat)
+
+/-- What the type checker guarantees and the rules rely on: a split's `F` covers what
+its predicate reads, a lookup's right table has the one key field `g` and adds no
+column the left has, a single projection is the key lambda, the key fields `window`
+and `unpivot` add are fresh, and `dense`'s population is keyed by the residual fields
+themselves, its window column carrying a window fact (so not intact). -/
+def WF : Pipe N V S I → Prop
+  | store _ => True
+  | side _ _ p F x => Reads F p ∧ x.WF
+  | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x => x.WF
+  | lookup _ g kf proj r x =>
+    r.WF ∧ x.WF ∧ (r.shape cat).key = {g} ∧
+      _root_.Disjoint ((r.shape cat).cols \ (r.shape cat).key) (x.shape cat).cols ∧
+      ∀ f, proj = some f → kf = fun rec => rec f
+  | union x y => x.WF ∧ y.WF
+  | assume x | check x | closed _ x | last _ x | pivot _ _ _ x => x.WF
+  | window w _ x => x.WF ∧ w ∉ (x.shape cat).cols
+  | unpivot n _ _ x => x.WF ∧ n ∉ (x.shape cat).cols
+  | dense w _ pop x =>
+    pop.WF ∧ x.WF ∧ (pop.shape cat).key = (x.shape cat).key.erase w ∧ w ∉ (x.reach cat).intact
 
 end Pipe
 
@@ -534,9 +650,10 @@ theorem Inv.unary {r : Reach N S I} (h : r.Inv) (op : UOp) (sh : Shape N) :
       rcases hc1 with ⟨G', hG'⟩ | hd
       · exact (h.gather G' hG').2
       · exact hd
-    all_goals
-      obtain ⟨G', hG'⟩ := Option.isSome_iff_exists.mp hc1
-      exact (h.gather G' hG').2
+    all_goals first
+      | (simp [UOp.gathered] at hc1; done)
+      | (obtain ⟨G', hG'⟩ := Option.isSome_iff_exists.mp hc1
+         exact (h.gather G' hG').2)
   refine ⟨Finset.inter_subset_right, ?_, hpre.2⟩
   simp [hpre.1]
 
@@ -554,6 +671,34 @@ theorem Inv.lookup {a b : Reach N S I} (ha : a.Inv) (proj : Option N) (sh : Shap
   ⟨by simpa using ha.row.trans Finset.subset_union_left,
     by simpa using ha.ne.mono Finset.subset_union_left, fun _ hG => by simp at hG⟩
 
+section Dense
+
+variable (a b : Reach N S I) (R : Finset N) (sh : Shape N)
+
+@[simp] theorem dense_roots : (Reach.dense a b R sh).roots = a.roots ∪ b.roots := by
+  unfold Reach.dense; split_ifs <;> rfl
+@[simp] theorem dense_rowRoots : (Reach.dense a b R sh).rowRoots = a.rowRoots ∪ b.rowRoots := by
+  unfold Reach.dense; split_ifs <;> rfl
+@[simp] theorem dense_splits :
+    (Reach.dense a b R sh).splits = (a.merge b true fun _ => false).splits := by
+  unfold Reach.dense; split_ifs <;> rfl
+@[simp] theorem dense_intact : (Reach.dense a b R sh).intact =
+    (a.intact.filter fun f => f ∈ R → f ∈ b.intact) ∩ sh.key := by
+  unfold Reach.dense; split_ifs <;> rfl
+@[simp] theorem dense_gather : (Reach.dense a b R sh).gather = none := by
+  unfold Reach.dense; split_ifs <;> rfl
+theorem dense_groups : (Reach.dense a b R sh).groups =
+    (if b.shares a.roots then insert .opaque (a.groups ∪ b.groups) else a.groups ∪ b.groups).image
+      (settleGroup ((a.intact.filter fun f => f ∈ R → f ∈ b.intact) ∩ sh.key)) := by
+  unfold Reach.dense; split_ifs <;> rfl
+
+end Dense
+
+theorem Inv.dense {a b : Reach N S I} (ha : a.Inv) (hb : b.Inv) (R : Finset N) (sh : Shape N) :
+    (Reach.dense a b R sh).Inv :=
+  ⟨by simpa using Finset.union_subset_union ha.row hb.row,
+    by simpa using ha.ne.mono Finset.subset_union_left, fun _ hG => by simp at hG⟩
+
 end Reach
 
 namespace Pipe
@@ -564,9 +709,11 @@ theorem inv : ∀ P : Pipe N V S I, (P.reach cat).Inv
   | store s => ⟨by simp [reach, Reach.root], by simp [reach, Reach.root],
       fun G hG => by simp_all [reach, Reach.root]⟩
   | side _ _ _ _ x => (inv x).split _ _ _
-  | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x => (inv x).unary _ _
+  | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x | assume x | check x
+  | closed _ x | last _ x | window _ _ x | unpivot _ _ _ x | pivot _ _ _ x => (inv x).unary _ _
   | lookup _ _ _ _ _ x => (inv x).lookup _ _
   | union x y => (inv x).union (inv y) _
+  | dense _ _ pop x => (inv x).dense (inv pop) _ _
 
 /-- The intact fields are columns. -/
 theorem intact_subset : ∀ P : Pipe N V S I, (P.reach cat).intact ⊆ (P.shape cat).cols
@@ -580,18 +727,34 @@ theorem intact_subset : ∀ P : Pipe N V S I, (P.reach cat).intact ⊆ (P.shape 
   | union x y => by
     simp only [reach, Reach.union_intact]
     exact Finset.inter_subset_right
+  | assume x | check x => by simp [reach, Reach.UOp.keepAttrs, shape]
+  | closed _ x | last _ x => by
+    simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape]
+    exact Finset.inter_subset_left.trans (intact_subset x)
+  | window _ _ x => by
+    simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape]
+    exact Finset.inter_subset_left.trans ((intact_subset x).trans (Finset.subset_insert _ _))
+  | unpivot _ _ _ x | pivot _ _ _ x => by
+    simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape]
+    exact Finset.inter_subset_right.trans Finset.subset_union_left
+  | dense _ _ _ x => by
+    simp only [reach, Reach.dense_intact, shape]
+    exact Finset.inter_subset_left.trans (Finset.filter_subset _ _ |>.trans (intact_subset x))
 
 theorem gather_key : ∀ P : Pipe N V S I, ∀ G, (P.reach cat).gather = some G →
     G ⊆ (P.shape cat).key
   | store s, G, h => by simp_all [reach, Reach.root, shape]
   | side _ _ _ _ _, G, h => by simp [reach] at h
-  | demote _ _, G, h | promote _ _, G, h | mapBags _ _ _, G, h | flatMap _ _ _, G, h => by
+  | demote _ _, G, h | promote _ _, G, h | mapBags _ _ _, G, h | flatMap _ _ _, G, h
+  | assume _, G, h | check _, G, h | closed _ _, G, h | last _ _, G, h | window _ _ _, G, h
+  | unpivot _ _ _ _, G, h | pivot _ _ _ _, G, h => by
     simp only [reach, Reach.unary] at h
     split_ifs at h
     obtain rfl := Option.some.inj h
     exact Finset.inter_subset_left
   | lookup _ _ _ _ _ _, G, h => by simp [reach] at h
   | union _ _, G, h => by simp [reach] at h
+  | dense _ _ _ _, G, h => by simp [reach] at h
 
 /-- A pipeline reads only its roots. -/
 theorem den_congr : ∀ (P : Pipe N V S I) {e e' : S → Multiset (Rec N V)},
@@ -610,6 +773,13 @@ theorem den_congr : ∀ (P : Pipe N V S I) {e e' : S → Multiset (Rec N V)},
     simp only [reach, Reach.union_roots, Finset.mem_union] at h
     simp only [den]
     rw [den_congr x fun s hs => h s (.inl hs), den_congr y fun s hs => h s (.inr hs)]
+  | assume x, _, _, h | check x, _, _, h | closed _ x, _, _, h | last _ x, _, _, h
+  | window _ _ x, _, _, h | unpivot _ _ _ x, _, _, h | pivot _ _ _ x, _, _, h => by
+    simp only [den]; rw [den_congr x (by simpa [reach] using h)]
+  | dense _ _ pop x, _, _, h => by
+    simp only [reach, Reach.dense_roots, Finset.mem_union] at h
+    simp only [den]
+    rw [den_congr x fun s hs => h s (.inl hs), den_congr pop fun s hs => h s (.inr hs)]
 
 end Pipe
 
@@ -782,6 +952,76 @@ theorem along : ∀ (P : Pipe N V S I), P.WF cat → ∀ {F : Finset N} {q : Rec
           (fun g hgm => aligned_of_image hg g (Finset.mem_union_right _ hgm))
           (fun s hs => h1 s (.inr hs))
           (fun s hs hs' => h2 s (.inr hs) fun h => h.elim (fun hx => hc.2 s ⟨hs, hs'⟩ hx) hs')]
+  | assume x, hwf, _, _, hq, hF, hg, _, _, h1, h2 | check x, hwf, _, _, hq, hF, hg, _, _, h1, h2 =>
+    by
+    simp only [reach, Reach.unary_intact, Reach.unary_groups] at hF hg
+    exact along x hwf hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
+      (by simpa [reach] using h1) (by simpa [reach] using h2)
+  | closed _ x, hwf, _, _, hq, hF, hg, _, _, h1, h2 => by
+    simp only [reach, Reach.unary_intact, Reach.unary_groups] at hF hg
+    simp only [den]
+    conv_lhs => rw [filter_comm]
+    conv_rhs => rw [filter_comm]
+    rw [along x hwf hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
+      (by simpa [reach] using h1) (by simpa [reach] using h2)]
+  | last _ x, hwf, _, _, hq, hF, hg, _, _, h1, h2 => by
+    simp only [reach, Reach.unary_intact, Reach.unary_groups, Reach.UOp.keepAttrs, shape] at hF hg
+    simp only [den]
+    have hK := hF.trans Finset.inter_subset_right
+    rw [bags_filter hq (by simpa using hK), bags_filter hq (by simpa using hK)]
+    rw [along x hwf hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
+      (by simpa [reach] using h1) (by simpa [reach] using h2)]
+  | pivot _ _ _ x, hwf, _, _, hq, hF, hg, _, _, h1, h2 => by
+    simp only [reach, Reach.unary_intact, Reach.unary_groups, Reach.UOp.keepAttrs, shape] at hF hg
+    simp only [den]
+    have hK := hF.trans Finset.inter_subset_right
+    rw [bags_filter hq (by simpa using hK), bags_filter hq (by simpa using hK)]
+    rw [along x hwf hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
+      (by simpa [reach] using h1) (by simpa [reach] using h2)]
+  | window _ _ x, hwf, F, _, hq, hF, hg, _, _, h1, h2
+  | unpivot _ _ _ x, hwf, F, _, hq, hF, hg, _, _, h1, h2 => by
+    simp only [reach, Reach.unary_intact, Reach.unary_groups, Reach.UOp.keepAttrs, shape,
+      Bool.false_eq_true, ite_false] at hF hg
+    simp only [den]
+    have hK : F ⊆ (x.shape cat).key := fun n hn => by
+      have := hF hn
+      simp only [Finset.mem_inter, Finset.mem_insert] at this
+      rcases this.2 with rfl | h
+      · exact absurd (intact_subset cat x this.1) hwf.2
+      · exact h
+    rw [rowwise_filter hq hK, rowwise_filter hq hK]
+    rw [along x hwf.1 hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
+      (by simpa [reach] using h1) (by simpa [reach] using h2)]
+  | dense w fill pop x, hwf, F, q, hq, hF, hg, e, e', h1, h2 => by
+    obtain ⟨hwp, hwx, hkey, hw⟩ := hwf
+    simp only [reach, Reach.dense_intact, Reach.dense_groups, Reach.dense_roots,
+      Reach.dense_rowRoots, Finset.mem_union, shape] at hF hg h1 h2
+    by_cases hsh : (pop.reach cat).shares (x.reach cat).roots = true
+    · simp only [hsh, ite_true] at hg
+      have hF0 := empty_of_opaque hg (Finset.mem_insert_self _ _)
+      subst hF0
+      exact along_empty cat (dense w fill pop x) hq (by simpa [reach] using h1)
+        (by simpa [reach] using h2)
+    · simp only [hsh, Bool.false_eq_true, ite_false] at hg
+      have hdis : _root_.Disjoint (pop.reach cat).roots (x.reach cat).roots := by
+        simpa [Reach.shares] using hsh
+      have hFx : F ⊆ (x.reach cat).intact := fun n hn =>
+        (Finset.mem_filter.mp (Finset.mem_inter.mp (hF hn)).1).1
+      have hFK : F ⊆ (x.shape cat).key := fun n hn => (Finset.mem_inter.mp (hF hn)).2
+      have hFp : F ⊆ (pop.shape cat).key := by
+        rw [hkey]
+        intro n hn
+        exact Finset.mem_erase.mpr ⟨fun h => hw (h ▸ hFx hn), hFK hn⟩
+      have hFpi : F ⊆ (pop.reach cat).intact := fun n hn =>
+        (Finset.mem_filter.mp (Finset.mem_inter.mp (hF hn)).1).2 (by rw [← hkey]; exact hFp hn)
+      simp only [den]
+      rw [densify_filter hq hFK hFp, densify_filter hq hFK hFp,
+        along x hwx hq hFx (fun g hgm => aligned_of_image hg g (Finset.mem_union_left _ hgm))
+          (fun s hs => h1 s (.inl hs)) (fun s hs hs' => h2 s (.inl hs) fun h =>
+            h.elim hs' fun hp => Finset.disjoint_left.mp hdis ((inv cat pop).row hp) hs),
+        along pop hwp hq hFpi (fun g hgm => aligned_of_image hg g (Finset.mem_union_right _ hgm))
+          (fun s hs => h1 s (.inr hs)) (fun s hs hs' => h2 s (.inr hs) fun h =>
+            h.elim (fun hx => Finset.disjoint_left.mp hdis hs ((inv cat x).row hx)) hs')]
 
 end Pipe
 
@@ -922,6 +1162,11 @@ theorem Reach.view_union (a b : Reach N S I) (sh : Shape N) (i₀ : I) (b₀ : B
     (Reach.union a b sh).view i₀ b₀ roots₀ = (a.merge b true fun _ => false).view i₀ b₀ roots₀ := by
   simp [view, shares, merge]
 
+theorem Reach.view_dense (a b : Reach N S I) (R : Finset N) (sh : Shape N) (i₀ : I) (b₀ : Bool)
+    (roots₀ : Finset S) :
+    (Reach.dense a b R sh).view i₀ b₀ roots₀ = (a.merge b true fun _ => false).view i₀ b₀ roots₀ := by
+  simp [view, shares, merge]
+
 theorem Reach.merge_splits {a b : Reach N S I} {rows : Bool} {al : I → Bool} {i : I}
     {s : SplitR N S} (h : (a.merge b rows al).splits i = some s) :
     (∃ sa, a.splits i = some sa ∧ s.roots = sa.roots ∧ s.reads = sa.reads) ∨
@@ -957,6 +1202,9 @@ def SplitsAt : Pipe N V S I → Prop
   | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x => SplitsAt x
   | lookup _ _ _ _ r x => SplitsAt r ∧ SplitsAt x
   | union x y => SplitsAt x ∧ SplitsAt y
+  | assume x | check x | closed _ x | last _ x | window _ _ x | unpivot _ _ _ x
+  | pivot _ _ _ x => SplitsAt x
+  | dense _ _ pop x => SplitsAt pop ∧ SplitsAt x
 
 /-- The world of the side `b₀` of the split: two environments agree when each row root
 of the split's input holds the same rows on the side, and every other store the same
@@ -987,7 +1235,15 @@ theorem splits_inv : ∀ P : Pipe N V S I, P.WF cat → SplitsAt i₀ p₀ F₀ 
     · simp only [reach, Reach.split, Function.update_of_ne (Ne.symm hi)] at h
       exact splits_inv x hwf.2 hc.2 s h
   | demote _ x, hwf, hc, s, h | promote _ x, hwf, hc, s, h | mapBags _ _ x, hwf, hc, s, h
-  | flatMap _ _ x, hwf, hc, s, h => splits_inv x hwf hc s h
+  | flatMap _ _ x, hwf, hc, s, h | assume x, hwf, hc, s, h | check x, hwf, hc, s, h
+  | closed _ x, hwf, hc, s, h | last _ x, hwf, hc, s, h | pivot _ _ _ x, hwf, hc, s, h =>
+    splits_inv x hwf hc s h
+  | window _ _ x, hwf, hc, s, h | unpivot _ _ _ x, hwf, hc, s, h => splits_inv x hwf.1 hc s h
+  | dense _ _ pop x, hwf, hc, s, h => by
+    simp only [reach, Reach.dense_splits] at h
+    rcases Reach.merge_splits h with ⟨sa, ha, h1, h2⟩ | ⟨sb, hb, h1, h2⟩
+    · rw [h1, h2]; exact splits_inv x hwf.2.1 hc.2 sa ha
+    · rw [h1, h2]; exact splits_inv pop hwf.1 hc.1 sb hb
   | lookup _ _ _ _ r x, hwf, hc, s, h => by
     simp only [reach, Reach.lookup_splits] at h
     rcases Reach.merge_splits h with ⟨sa, ha, h1, h2⟩ | ⟨sb, hb, h1, h2⟩
@@ -1206,6 +1462,80 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
       · simpa [sideAt, hF'.1] using hX e z hz
       · simpa [sideAt, hF'.2] using hY e z hz
     · rfl
+  | assume x, hwf, hc | check x, hwf, hc =>
+    unary_sound id (sideAt_transport b₀ p₀ F₀ hp₀ (by simp [reach])
+      fun _ e y hy => ⟨y, hy, fun _ _ => rfl⟩) (sound hp₀ x hwf hc)
+  | closed c x, hwf, hc => by
+    have hv : ((closed c x).reach cat).view i₀ b₀ (X₀.reach cat).roots =
+        (x.reach cat).view i₀ b₀ (X₀.reach cat).roots := rfl
+    rw [hv]
+    exact unary_sound (fun M => M.filter fun r => c r)
+      (sideAt_transport b₀ p₀ F₀ hp₀ (by simp [reach])
+        fun _ e y hy => ⟨y, (Multiset.mem_filter.mp hy).1, fun _ _ => rfl⟩)
+      (sound hp₀ x hwf hc)
+  | last Φ x, hwf, hc => by
+    have hv : ((last Φ x).reach cat).view i₀ b₀ (X₀.reach cat).roots =
+        (x.reach cat).view i₀ b₀ (X₀.reach cat).roots := rfl
+    rw [hv]
+    exact unary_sound (bags (x.shape cat).key Φ)
+      (sideAt_transport b₀ p₀ F₀ hp₀ (by simp [reach]) fun hF e y hy => by
+        obtain ⟨z, hz, hyz⟩ := mem_bags hy
+        refine ⟨z, hz, fun n hn => hyz n ?_⟩
+        have := hF hn
+        simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape] at this
+        simpa using (Finset.mem_inter.mp this).2)
+      (sound hp₀ x hwf hc)
+  | pivot n C Φ x, hwf, hc => by
+    have hv : ((pivot n C Φ x).reach cat).view i₀ b₀ (X₀.reach cat).roots =
+        (x.reach cat).view i₀ b₀ (X₀.reach cat).roots := rfl
+    rw [hv]
+    exact unary_sound (bags ((x.shape cat).key.erase n) Φ)
+      (sideAt_transport b₀ p₀ F₀ hp₀ (by simp [reach]) fun hF e y hy => by
+        obtain ⟨z, hz, hyz⟩ := mem_bags hy
+        refine ⟨z, hz, fun n hn => hyz n ?_⟩
+        have := hF hn
+        simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape] at this
+        simpa using (Finset.mem_inter.mp this).2)
+      (sound hp₀ x hwf hc)
+  | window _ φ x, hwf, hc | unpivot _ _ φ x, hwf, hc => by
+    refine unary_sound (rowwise (x.shape cat).key φ)
+      (sideAt_transport b₀ p₀ F₀ hp₀ (by simp [reach]) fun hF e y hy => ?_)
+      (sound hp₀ x hwf.1 hc)
+    obtain ⟨z, hz, hyz⟩ := mem_rowwise hy
+    refine ⟨z, hz, fun n hn => hyz n ?_⟩
+    have := hF hn
+    simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape, Bool.false_eq_true,
+      ite_false, Finset.mem_inter, Finset.mem_insert] at this
+    rcases this.2 with rfl | h
+    · exact absurd (intact_subset cat x this.1) hwf.2
+    · exact h
+  | dense w fill pop x, hwf, hc => by
+    obtain ⟨hwp, hwx, hkey, hw⟩ := hwf
+    rw [show (dense w fill pop x).reach cat = Reach.dense (x.reach cat) (pop.reach cat)
+        ((x.shape cat).key.erase w) ((dense w fill pop x).shape cat) from rfl, Reach.view_dense,
+      Reach.view_merge _ _ (fun s hs => (splits_inv cat i₀ p₀ F₀ X₀ x hwx hc.2 s hs).1)
+        (fun s hs => (splits_inv cat i₀ p₀ F₀ X₀ pop hwp hc.1 s hs).1)]
+    refine merge_sound (fun X P => densify (x.shape cat).key (pop.shape cat).key fill P X) _
+      true false (fun _ hX hP e z hz => ?_) (fun h => by simp at h) (fun h => by simp at h)
+      (sound hp₀ x hwx hc.2) (sound hp₀ pop hwp hc.1)
+    simp only [sideAt]
+    split_ifs with hF
+    · simp only [Reach.dense_intact, shape] at hF
+      have hFx : F₀ ⊆ (x.reach cat).intact := fun n hn =>
+        (Finset.mem_filter.mp (Finset.mem_inter.mp (hF hn)).1).1
+      have hFp : F₀ ⊆ (pop.shape cat).key := by
+        rw [hkey]
+        intro n hn
+        exact Finset.mem_erase.mpr ⟨fun h => hw (h ▸ hFx hn), (Finset.mem_inter.mp (hF hn)).2⟩
+      have hFpi : F₀ ⊆ (pop.reach cat).intact := fun n hn =>
+        (Finset.mem_filter.mp (Finset.mem_inter.mp (hF hn)).1).2 (by rw [← hkey]; exact hFp hn)
+      rcases mem_densify hz with hz | ⟨r, hr, hzr⟩
+      · simpa [sideAt, hFx] using hX e z hz
+      · have := hP e r hr
+        simp only [sideAt, hFpi, ite_true] at this
+        rw [show (p₀ z == b₀) = (p₀ r == b₀) from (hp₀.beq b₀) z r fun n hn => hzr n (hFp hn)]
+        exact this
+    · rfl
 
 /-- **Soundness of reach, with no field-level hypothesis.**  For a well-typed pipeline
 `P`, if the checker records the split `i₀` (of `X₀` by `p₀`, read through `F₀`) as
@@ -1311,6 +1641,51 @@ theorem mixed_leaks :
     have := congrArg Multiset.card (h _ _ hag)
     simp [mixed, cohortPals, palsFriends, Pipe.den, palWorld, join, matching, isNorth, rowwise,
       Pipe.shape, palCat, glue, Multiset.filter_cons, Multiset.filter_singleton] at this
+
+/-- Fields `machine`, `w`, `site` as `0`, `1`, `2`; stores `readings` (`true`), keyed by
+`machine`, and `fleet` (`false`), keyed by `(machine, site)`. -/
+def fleetCat : Catalog (Fin 3) Bool :=
+  ⟨fun s => if s then {0} else {0, 2}, fun _ => ∅⟩
+
+/-- A pipeline over `fleetCat`, with one split. -/
+abbrev FleetPipe := Pipe (Fin 3) Bool Bool Unit
+
+/-- A population keyed by a `machine` computed from the site. -/
+def renamed : FleetPipe :=
+  .demote 2 (.promote 0 (.flatMap {0} (fun r => {![r 2, none, none]}) (.demote 0 (.store false))))
+
+/-- One window per reading. -/
+def windowed : FleetPipe := .window 1 (fun _ => {![none, some true, none]}) (.store true)
+
+/-- The grid completed over the renamed population. -/
+def grid : FleetPipe := .dense 1 (fun _ => {![none, some true, none]}) renamed windowed
+
+/-- The predicate `machine == true`. -/
+def isM : Rec (Fin 3) Bool → Bool := fun r => r 0 == some true
+
+/-- No readings, and a fleet with one machine `false` at site `true`, or none. -/
+def fleetWorld (b : Bool) : Env (Fin 3) Bool Bool := fun s =>
+  if s then 0 else if b then {![some false, none, some true]} else 0
+
+/-- **A filled row's key is the population's.**  `machine` is intact in the windowed
+readings, which is all the first `dense` rule asked, but the population computed it
+from the site: machine `false`'s fleet row fills a slot of machine `true`.  The
+amended rule keeps a residual field intact only if the population's is. -/
+theorem renamed_leaks :
+    0 ∈ (windowed.reach fleetCat).intact ∧ 0 ∉ (renamed.reach fleetCat).intact ∧
+    ¬ Confined (Pipe.Agree fleetCat true isM grid)
+      ((Pipe.side () true isM {0} grid).den fleetCat) := by
+  refine ⟨?_, ?_, fun h => ?_⟩
+  · simp [windowed, Pipe.reach, Reach.root, Reach.UOp.keepAttrs, Pipe.shape, fleetCat]
+  · simp [renamed, Pipe.reach, Reach.root, Reach.UOp.keepAttrs, Pipe.shape, fleetCat]
+  · have hag : Pipe.Agree fleetCat true isM grid (fleetWorld true) (fleetWorld false) := by
+      refine ⟨fun s _ => ?_, fun s hs => ?_⟩
+      · cases s <;> simp [fleetWorld, isM]
+      · exfalso; apply hs
+        cases s <;> simp [grid, renamed, windowed, Pipe.reach, Reach.root]
+    have := congrArg Multiset.card (h _ _ hag)
+    simp [grid, renamed, windowed, Pipe.den, fleetWorld, densify, isM, rowwise, Pipe.shape,
+      fleetCat, glue] at this
 
 end
 

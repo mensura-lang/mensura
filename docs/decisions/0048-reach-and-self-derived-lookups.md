@@ -22,7 +22,7 @@ rather than changes.  Backed by `formal/Mensura/SelfLookup.lean`,
 `formal/Mensura/ReachSound.lean`, which proves the rules sound for every
 pipeline (see "Formal status"), and `formal/Mensura/ReachFields.lean`,
 which mechanizes its field-level part.  Amended again by those proofs,
-which refuted five rules as first implemented ("Amendments at proof").
+which refuted six rules as first implemented ("Amendments at proof").
 
 ## Context
 
@@ -200,7 +200,9 @@ not confined.
   sides touched union, a population sharing a root with the input adds
   an opaque group, and the rule for two inputs applies with no aligned
   exception.  Its population's keys become rows, so a split is
-  supported only if both inputs are supported at it.
+  supported only if both inputs are supported at it, and a key field
+  stays intact only if the population key column it matches is intact
+  in the population: a filled row takes its key from there.
 - **Gather grade.**  Its fields are always the table's intact key
   fields; what the rules decide is whether a table is gathered at all.
   `demote` of a table with no groups whose roots are all row roots
@@ -338,13 +340,16 @@ hypotheses are theorems: rootedness (`Pipe.along`), predicate transport
 gather invariant `Reach.Inv`).  `Pipe.reach_sound` is the result: for a
 well-typed pipeline, a split recorded as touching only one side
 confines the table to it, and a supported one keeps every row on it,
-with no field-level hypothesis.  It covers stores, the sides of a
-split, `demote`, `promote`, `map_bags`, `flat_map`, `lookup`,
-`lookup_total`, and `union`; `pivot`, `unpivot`, `window`, `closed`,
-`last`, `dense`, `assume`, and `completeness_check` remain covered by
-`ReachSound` only.
+with no field-level hypothesis.  It covers every operator reach
+propagates through: stores, the sides of a split, `demote`, `promote`,
+`map_bags`, `flat_map`, `lookup`, `lookup_total`, `union`, `assume`,
+`completeness_check`, `closed`, `last`, `window`, `unpivot`, `pivot`,
+and `dense`.  The one restriction is `dense` with a population reached
+through a unit reference, which matches the residual key under other
+names; the model covers a population keyed by the residual fields
+themselves.
 
-The proofs refuted five of the rules as first implemented; they are
+The proofs refuted six of the rules as first implemented; they are
 amended in the decisions above and recorded under "Amendments at
 proof".
 
@@ -416,7 +421,7 @@ counterexample.
   both, and `assume { confined }` remains the escape.
 
 Mechanizing the field-level part (`formal/Mensura/ReachFields.lean`)
-found two more, both about a store a table reads only for values, which
+found three more.  Two are about a store a table reads only for values, which
 the rules treated as a fixed right table wherever it went.  The reach
 now records the row roots (decision 1) to tell such a store apart.
 
@@ -433,6 +438,17 @@ now records the row roots (decision 1) to tell such a store apart.
   cohort, then confined each side, though the north pals read the south
   cohort (`mixed_leaks`).  The union now adds an opaque group when one
   input reads for values a row root of the other (decision 3).
+
+It found a third in `dense`, about intact fields.
+
+- **A filled row's key came from the population.**  `dense` kept the
+  input's intact fields, but a filled row takes its residual key from
+  the population, which may have computed it: a `fleet` keyed by
+  `(machine_id, site)`, its `machine_id` rewritten from an `alias` and
+  promoted back, fills one machine's slots from another machine's row,
+  and a split by `machine_id` confined each side
+  (`renamed_leaks`).  A residual key field now stays intact only if the
+  population column it matches is (decision 3).
 
 Each has a regression test in `crates/mensura-types/src/pipe_check.rs`.
 
