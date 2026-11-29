@@ -5810,4 +5810,79 @@ mod tests {
         assert!(!reach.splits[&id].supported);
         assert!(reach.groups.is_empty());
     }
+
+    /// `cohorts`, keyed by `cohort`, and `pals`, patients who name a
+    /// friend cohort: a lookup by the friend reads `cohorts` at a key no
+    /// split of `pals` aligns with.
+    fn pal_sources() -> Sources {
+        let cohorts = from_cols(
+            "cohorts",
+            "Cohort",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("size", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+        );
+        let pals = from_cols(
+            "pals",
+            "Pal",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("friend", ColumnType::String, ColumnRole::Attr, false),
+            ],
+        );
+        sample_sources().with("cohorts", cohorts).with("pals", pals)
+    }
+
+    #[test]
+    fn a_statistic_read_through_a_reference_is_not_gathered() {
+        // Proof fix: `stat` at `north` sums the sizes of the pals' friend
+        // cohorts, `south` among them, so the north side read a south row.
+        let s = pal_sources();
+        let stat = "pals |> lookup_total cohorts (|k, r| r.friend) \
+                    |> demote id |> assume { complete } \
+                    |> map_bags |k, b| (.total = bag.sum b.size)";
+        assert_eq!(
+            table_of(pipe_ty(&s, stat).expect("ok"))
+                .qualifiers
+                .reach
+                .gather,
+            None
+        );
+        let t = view_side(
+            &s,
+            &format!(
+                "let (north, _) = cohorts |> split |k| k.cohort == \"north\"; \
+                 let stat = {stat}; \
+                 north |> lookup stat (|k, r| k.cohort)"
+            ),
+        );
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
+    #[test]
+    fn a_union_with_a_root_read_for_values_adds_an_opaque_group() {
+        // Proof fix: the north pals read the size of their friend cohort,
+        // whose row the union puts on the other side.
+        let s = pal_sources();
+        let (north, _) = pair_of(
+            pipe_ty(
+                &s,
+                "(pals |> lookup_total cohorts (|k, r| r.friend), \
+                  cohorts |> flat_map |k, r| (.id = 0, .friend = \"x\", .size = r.size) \
+                  |> promote id) \
+                 |> union |> split |k| k.cohort == \"north\"",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(
+            north.qualifiers.reach.groups,
+            BTreeSet::from([Group::Opaque])
+        );
+        assert_eq!(only_split(&north).1, Touched::Both);
+        // Recombining a split's sides reads no root for values.
+        let t = table_of(pipe_ty(&s, "pals |> split |k| k.id < 5 |> union").expect("ok"));
+        assert!(t.qualifiers.reach.groups.is_empty());
+    }
 }

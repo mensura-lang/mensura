@@ -110,6 +110,11 @@ pub struct Reach {
     /// The stores and registries the table reads, transitively, including
     /// through the right side of every lookup and a `dense` population.
     pub roots: BTreeSet<String>,
+    /// The roots whose rows are this table's rows: the stores reached
+    /// without passing a lookup's right side.  A root outside this set is
+    /// read only for values, at keys no split of these rows aligns with
+    /// unless a group says so.
+    pub row_roots: BTreeSet<String>,
     /// For each split whose input shares a root with the table, the sides
     /// whose rows the table's values depend on.  A split absent from the
     /// map is one whose rows the table does not depend on at all.
@@ -144,6 +149,7 @@ impl Reach {
         let key: BTreeSet<String> = key.into_iter().collect();
         Reach {
             roots: BTreeSet::from([store.to_string()]),
+            row_roots: BTreeSet::from([store.to_string()]),
             gather: Some(key.clone()),
             intact: key,
             ..Reach::default()
@@ -165,6 +171,14 @@ impl Reach {
         !self.roots.is_disjoint(roots)
     }
 
+    /// Whether a root this table reads only for values is a row root of
+    /// `other`.
+    fn reads_rows_of(&self, other: &Reach) -> bool {
+        self.roots
+            .difference(&self.row_roots)
+            .any(|r| other.row_roots.contains(r))
+    }
+
     /// Union of roots, groups, and the sides touched at each split.  The
     /// auxiliary facts are the caller's to set.
     ///
@@ -179,7 +193,8 @@ impl Reach {
     /// provider carries it.
     ///
     /// `View.merge` in `formal/Mensura/ReachSound.lean` is this function at
-    /// one split, proved sound there; keep the two in step.
+    /// one split, proved sound there, and `formal/Mensura/ReachFields.lean`
+    /// mirrors this whole type; keep them in step.
     fn merge(&self, other: &Reach, rows_from_other: bool, aligned: &BTreeSet<SplitId>) -> Reach {
         let mut splits = BTreeMap::new();
         for (id, mine) in &self.splits {
@@ -214,8 +229,13 @@ impl Reach {
             s.supported = false;
             splits.insert(*id, s);
         }
+        let mut row_roots = self.row_roots.clone();
+        if rows_from_other {
+            row_roots.extend(other.row_roots.iter().cloned());
+        }
         Reach {
             roots: self.roots.union(&other.roots).cloned().collect(),
+            row_roots,
             splits,
             groups: self.groups.union(&other.groups).cloned().collect(),
             gather: None,
@@ -247,7 +267,8 @@ impl Reach {
     /// A unary operation (decision 3, first bullet): roots, sides touched,
     /// and groups carry.  The strict per-key maps `flat_map` and
     /// `map_bags` and the content-identity stages keep a gather grade;
-    /// `demote` establishes one over a table with no groups.
+    /// `demote` establishes one over a table with no groups that reads
+    /// every root for its rows.
     ///
     /// The key moves keep a gather too, restricted to the key they leave
     /// (`demote`) or grown by an intact promoted field (`promote`): both
@@ -267,7 +288,12 @@ impl Reach {
             "flat_map" | "map_bags" | "assume" | "completeness_check" | "promote" => {
                 self.gather.is_some()
             }
-            "demote" => self.gather.is_some() || self.groups.is_empty(),
+            // A root read only for values is read at keys the gather does
+            // not follow, so it establishes none.
+            "demote" => {
+                self.gather.is_some()
+                    || (self.groups.is_empty() && self.roots.is_subset(&self.row_roots))
+            }
             _ => false,
         };
         let fields: BTreeSet<String> = shape.key.intersection(&out.intact).cloned().collect();
@@ -331,9 +357,14 @@ impl Reach {
     }
 
     /// `union` (decision 3): roots, groups, and the sides touched at each
-    /// split union; a field is intact only if it is on both sides.
+    /// split union; a field is intact only if it is on both sides.  When
+    /// one side read for values a root whose rows the other side carries,
+    /// those rows now feed values at unaligned keys: an opaque group.
     pub fn union(a: &Reach, b: &Reach, shape: &Shape) -> Reach {
         let mut out = a.merge(b, true, &BTreeSet::new());
+        if a.reads_rows_of(b) || b.reads_rows_of(a) {
+            out.groups.insert(Group::Opaque);
+        }
         out.intact = a.intact.intersection(&b.intact).cloned().collect();
         out.settle(shape, true);
         out
