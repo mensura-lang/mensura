@@ -301,14 +301,19 @@ derivable fact holds, for every pipeline the operators build.  The
 surface cases are `fitted_on_side_confined` and
 `aligned_statistic_confined`.
 
-The checker's state maps onto the judgment as follows: a side touched
-alone, or a split absent from a table sharing no root with its input,
-is `along true`; a predicate reading only intact fields, with every
-group aligned with it, is `along q` for that predicate; `supported` is
-`onSide q`.  That correspondence (the intact-field rule: a field
-carried only by key moves and value-preserving stages holds the root's
-values) is argued, not mechanized, since the development names no
-fields.
+The checker's record is mechanized too.  `View` is `Reach` at one split
+(the sides touched, whether the table shares a root with the split's
+input, and `supported`), `View.merge` is `Reach::merge` clause for
+clause, and `Checked.sound` proves that what the checker records holds
+over any pipeline: touching only this side means confined, and
+supported means every row lies on the side.  The first merge is refuted
+against the same record (`View.mergeOld_unsound`).  What stays argued
+rather than mechanized is the field-level part, the intact-field rule (a
+field carried only by key moves and value-preserving stages holds the
+root's values), since the development names no fields.  It enters
+`Checked` as three hypotheses: a split the checker lets confine has an
+input agreeing along its predicate, each stage moves the predicate to
+its output key, and a lookup the checker finds aligned is aligned.
 
 The proof refuted three of the rules as first implemented; they are
 amended in the decisions above and recorded under "Amendments at

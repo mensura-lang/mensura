@@ -847,6 +847,24 @@ agreeing environments give it the same value: noninterference.
   Induction on the derivation, one transfer lemma per rule.
 \end{proof}
 
+\begin{theorem}[The checker's record is sound]
+  \label{thm:checked-sound}
+  \lean{Mensura.Checked.sound}\leanok
+  \uses{def:reach-facts, thm:upstream-confined}
+  \texttt{View} is the checker's record at one split (the sides touched,
+  whether the table shares a root with the split's input, and
+  \texttt{supported}), and \texttt{View.merge} is \texttt{Reach::merge}
+  clause for clause.  Over any pipeline, the record holds: touching only
+  this side means confined, and supported means every row lies on the
+  side.  The field-level facts (intact fields and groups) are hypotheses.
+  The first merge, which read a split absent from one input as
+  independence, is refuted (\texttt{View.mergeOld\_unsound}).
+\end{theorem}
+\begin{proof}\leanok
+  Induction over the transfers; the merge by cases on which inputs mention
+  the split.
+\end{proof}
+
 \begin{theorem}[A union with the unsplit root is not confined]
   \label{thm:union-root-not-confined}
   \lean{Mensura.union_root_not_confined}\leanok

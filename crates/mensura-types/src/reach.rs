@@ -174,9 +174,12 @@ impl Reach {
     /// only a table sharing no root is independent of the split.  The one
     /// exception, the aligned statistic of a lookup, is `binary`'s to make,
     /// and it names the splits it keeps in `aligned`.  `rows_from_other`
-    /// says whether `other` contributes rows (`union`) or only values
-    /// (`lookup`, `dense`'s population is handled by its caller): a split's
-    /// `supported` survives only if every row provider carries it.
+    /// says whether `other` contributes rows (`union`, `dense`) or only
+    /// values (`lookup`): a split's `supported` survives only if every row
+    /// provider carries it.
+    ///
+    /// `View.merge` in `formal/Mensura/ReachSound.lean` is this function at
+    /// one split, proved sound there; keep the two in step.
     fn merge(&self, other: &Reach, rows_from_other: bool, aligned: &BTreeSet<SplitId>) -> Reach {
         let mut splits = BTreeMap::new();
         for (id, mine) in &self.splits {
