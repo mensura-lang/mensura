@@ -65,6 +65,13 @@ pub struct SplitReach {
     /// The key fields the split's predicate reads (over-approximated).
     pub reads: BTreeSet<String>,
     pub touched: Touched,
+    /// Every row of this table lies on the split's side it came from,
+    /// read through `reads` (`OnSide` in `formal/Mensura/ReachSound.lean`).
+    /// A split reading only intact fields establishes it; only the row
+    /// providers keep it, so a union with, or a lookup into, a table that
+    /// does not carry it loses it.  The aligned case of the upstream rule
+    /// needs it.
+    pub supported: bool,
 }
 
 /// One cross-row group: the key fields of the left table along which a
@@ -160,13 +167,49 @@ impl Reach {
 
     /// Union of roots, groups, and the sides touched at each split.  The
     /// auxiliary facts are the caller's to set.
-    fn merge(&self, other: &Reach) -> Reach {
-        let mut splits = self.splits.clone();
-        for (id, s) in &other.splits {
-            splits
-                .entry(*id)
-                .and_modify(|mine| mine.touched = mine.touched.union(s.touched))
-                .or_insert_with(|| s.clone());
+    ///
+    /// A split recorded on one input only is one the other input does not
+    /// descend from.  When the other input shares a root with that split's
+    /// input it depends on both of its sides, so the result touches both;
+    /// only a table sharing no root is independent of the split.  The one
+    /// exception, the aligned statistic of a lookup, is `binary`'s to make,
+    /// and it names the splits it keeps in `aligned`.  `rows_from_other`
+    /// says whether `other` contributes rows (`union`) or only values
+    /// (`lookup`, `dense`'s population is handled by its caller): a split's
+    /// `supported` survives only if every row provider carries it.
+    fn merge(&self, other: &Reach, rows_from_other: bool, aligned: &BTreeSet<SplitId>) -> Reach {
+        let mut splits = BTreeMap::new();
+        for (id, mine) in &self.splits {
+            let mut s = mine.clone();
+            match other.splits.get(id) {
+                Some(theirs) => {
+                    s.touched = s.touched.union(theirs.touched);
+                    if rows_from_other {
+                        s.supported &= theirs.supported;
+                    }
+                }
+                None => {
+                    if other.shares_root(&s.roots) && !aligned.contains(id) {
+                        s.touched = Touched::Both;
+                    }
+                    if rows_from_other {
+                        s.supported = false;
+                    }
+                }
+            }
+            splits.insert(*id, s);
+        }
+        for (id, theirs) in &other.splits {
+            if splits.contains_key(id) {
+                continue;
+            }
+            let mut s = theirs.clone();
+            if self.shares_root(&s.roots) {
+                s.touched = Touched::Both;
+            }
+            // The rows of `self` lie anywhere along this split.
+            s.supported = false;
+            splits.insert(*id, s);
         }
         Reach {
             roots: self.roots.union(&other.roots).cloned().collect(),
@@ -231,10 +274,15 @@ impl Reach {
 
     /// `split` (decision 2): record the split under its identity with its
     /// input's roots and its predicate's key reads.  Each side touches only
-    /// itself when every cross-row group of the input is aligned with the
-    /// predicate; otherwise both sides touch both.
+    /// itself when the predicate reads only intact fields and every
+    /// cross-row group of the input is aligned with it; otherwise both
+    /// sides touch both.  A predicate over a computed key field (one
+    /// entered by `window`, `unpivot`, or a `promote` of a computed column)
+    /// names no side of the roots' rows, so it confines nothing: a sliding
+    /// window, for one, puts the same reading on both sides.
     pub fn split(&self, id: SplitId, reads: BTreeSet<String>) -> (Reach, Reach) {
-        let aligned = self.groups.iter().all(|g| g.aligned(&reads));
+        let rooted = reads.is_subset(&self.intact);
+        let aligned = rooted && self.groups.iter().all(|g| g.aligned(&reads));
         let side = |s: Side| {
             let mut out = self.clone();
             out.gather = None;
@@ -249,6 +297,7 @@ impl Reach {
                     } else {
                         Touched::Both
                     },
+                    supported: rooted,
                 },
             );
             out
@@ -281,7 +330,7 @@ impl Reach {
     /// `union` (decision 3): roots, groups, and the sides touched at each
     /// split union; a field is intact only if it is on both sides.
     pub fn union(a: &Reach, b: &Reach, shape: &Shape) -> Reach {
-        let mut out = a.merge(b);
+        let mut out = a.merge(b, true, &BTreeSet::new());
         out.intact = a.intact.intersection(&b.intact).cloned().collect();
         out.settle(shape, true);
         out
@@ -312,7 +361,9 @@ impl Reach {
     /// rows exist.  It combines like a lookup with no gather: a population
     /// sharing a root with the input adds an opaque group.
     pub fn dense(input: &Reach, population: &Reach, shape: &Shape) -> Reach {
-        let mut out = Reach::binary(input, population, None);
+        // The population's keys become rows, so it is a row provider; it
+        // carries no gather, so no split is kept by alignment.
+        let mut out = input.merge(population, true, &BTreeSet::new());
         if population.shares_root(&input.roots) {
             out.groups.insert(Group::Opaque);
         }
@@ -323,26 +374,25 @@ impl Reach {
     }
 
     /// The part of a two-input stage shared by `lookup` and `dense`: merge
-    /// the inputs, then, for each split at which the left is confined and
-    /// which the right does not mention although it shares a root with that
-    /// split's input, account for the right having been computed upstream
-    /// of the split.  The confinement survives only when the right was
-    /// gathered along the lookup's field and the split reads only it.
+    /// the inputs (`merge`), where a split recorded on one input only and
+    /// sharing a root with the other touches both sides.  The exception is
+    /// a split at which the left is confined, whose rows all lie on that
+    /// side (`supported`), and which the right was computed upstream of
+    /// while gathered along the lookup's field, the split reading only that
+    /// field (`lookup_upstream_indep` in `formal/Mensura/ReachSound.lean`).
     fn binary(left: &Reach, right: &Reach, gathered: Option<&str>) -> Reach {
-        let mut out = left.merge(right);
-        for (id, s) in &left.splits {
-            let upstream = s.touched != Touched::Both
-                && !right.splits.contains_key(id)
-                && right.shares_root(&s.roots);
-            let aligned = gathered.is_some_and(|f| s.reads.iter().all(|r| r == f));
-            if upstream
-                && !aligned
-                && let Some(mine) = out.splits.get_mut(id)
-            {
-                mine.touched = Touched::Both;
-            }
-        }
-        out
+        let aligned: BTreeSet<SplitId> = left
+            .splits
+            .iter()
+            .filter(|(id, s)| {
+                s.touched != Touched::Both
+                    && s.supported
+                    && !right.splits.contains_key(id)
+                    && gathered.is_some_and(|f| s.reads.iter().all(|r| r == f))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        left.merge(right, false, &aligned)
     }
 }
 
@@ -495,6 +545,21 @@ mod tests {
         assert_eq!(proj("|k, r| k.cohort"), Some("cohort".to_string()));
         assert_eq!(proj("|k, r| r.cohort"), None);
         assert_eq!(proj("|k, r| f k.cohort"), None);
+    }
+
+    #[test]
+    fn a_split_over_a_computed_key_field_confines_nothing() {
+        // `w` is not a root's key column, so the predicate names no side of
+        // the roots' rows.
+        let mut r = Reach::root("readings", ["sensor".to_string()]);
+        let (a, b) = r.split(SplitId(3), set(&["w"]));
+        assert_eq!(a.touched(SplitId(3)), Some(Touched::Both));
+        assert_eq!(b.touched(SplitId(3)), Some(Touched::Both));
+        assert!(!a.splits[&SplitId(3)].supported);
+        r.intact.insert("w".to_string());
+        let (a, _) = r.split(SplitId(3), set(&["w"]));
+        assert_eq!(a.confined_to(SplitId(3)), Some(Side::Left));
+        assert!(a.splits[&SplitId(3)].supported);
     }
 
     #[test]

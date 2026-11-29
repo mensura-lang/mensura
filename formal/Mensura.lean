@@ -47,6 +47,9 @@ Module flatMap (each file imports only what it builds on):
                      rules: a transformed left side, row-wise stages
                      before the statistic, the upstream statistic, and
                      the gather through a store and the key moves
+  ReachSound         soundness of reach for every pipeline: confinement
+                     as noninterference, the rules as an inductive
+                     judgment, and why the amended rules are needed
   Units/
     Dimension        physical dimensions as the free abelian group over the
                      seven SI base dimensions, with decidable equality
@@ -95,6 +98,7 @@ public import Mensura.Completeness.BinaryJoins
 public import Mensura.Leak
 public import Mensura.SelfLookup
 public import Mensura.Reach
+public import Mensura.ReachSound
 public import Mensura.Units.Dimension
 public import Mensura.Units.Torsor
 public import Mensura.Expr.Missing

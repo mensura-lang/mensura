@@ -236,24 +236,34 @@ records which splits its *values* were computed from, and must survive
 a side of a split when its values depend on that side's rows only.
 
 - **Established.**  A store touches no split.  A `split` confines each
-  side to itself, unless a self-derived lookup upstream gathered values
-  across the predicate: then both sides touch both.
+  side to itself when its predicate reads only key fields carried
+  unchanged from a store, unless a self-derived lookup upstream gathered
+  values across the predicate: then both sides touch both.  A predicate
+  over a computed key field (a window start, an unpivoted name) confines
+  nothing: a sliding window puts the same reading on both sides.
 - **Exact, not a ban.**  A lookup against a statistic built from the same
   table by `demote` to the lookup key and a per-key reduction is leak-free
   on every split whose predicate reads only that key
   (`lookup_demote_aggregate_split` in `formal/Mensura/SelfLookup.lean`).
   Splitting the example by `k.cohort` instead confines each side, and a
   statistic fitted on `train` stays confined to `train`.
-- **Propagated.**  Unary stages carry it, `union` and the two-input stages
-  (`lookup`, `lookup_total`, `dense`) merge it, and a statistic computed
-  upstream of a split and looked up into one side makes that side touch
-  both, unless the split is aligned with it.
+- **Propagated.**  Unary stages carry it, and `union` and the two-input
+  stages (`lookup`, `lookup_total`, `dense`) merge it.  An input that
+  shares a store with a split's input but does not descend from the split
+  depends on both of its sides, so merging it makes the result touch both:
+  a side unioned with the unsplit store is not confined, and neither is a
+  statistic computed upstream of the split and looked up into one side.
+  The exception is a statistic aligned with the split, looked up into a
+  side whose rows all lie on it; a union with a foreign table keeps the
+  confinement but not that last fact.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
 Nothing rejects a confinement failure until the learning operations exist:
 building and splitting a contaminated table is not an error, and
-recombining its sides is the identity.  The ADR has the full rules.
+recombining its sides is the identity.  The ADR has the full rules, and
+`formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
+a confined table is the same whatever the other side's rows are.
 
 ## Decidability and the key-change cliff
 

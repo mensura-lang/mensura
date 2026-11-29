@@ -38,9 +38,8 @@ Each section discharges one obligation the ADR lists under "Formal status".
   (`CommutesAligned.then_promote`); growing it by an intact promoted field rests
   on the round trip `promote_demote` (`Mensura.Laws`).
 
-The soundness of reach as a whole, that a table confined to a side is a function
-of that side's rows for every pipeline the operator set can build, needs
-pipelines as syntax and stays open.
+The soundness of reach as a whole, for every pipeline the operators build, is
+`Mensura.ReachSound`.
 -/
 
 namespace Mensura

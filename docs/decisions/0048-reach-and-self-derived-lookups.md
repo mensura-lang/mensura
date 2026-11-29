@@ -18,8 +18,10 @@ and extends the account of
 `docs/language/08-lineage.md`, whose disjointness fact it complements
 rather than changes.  Backed by `formal/Mensura/SelfLookup.lean`,
 `formal/Mensura/Completeness/BinaryJoins.lean`,
-`formal/Mensura/Leak.lean`, and `formal/Mensura/Reach.lean`; the
-obligations still open are listed under "Formal status".
+`formal/Mensura/Leak.lean`, `formal/Mensura/Reach.lean`, and
+`formal/Mensura/ReachSound.lean`, which proves the rules sound for every
+pipeline (see "Formal status").  Amended again by that proof, which
+refuted three rules as first implemented ("Amendments at proof").
 
 ## Context
 
@@ -130,12 +132,17 @@ not confined.
 - A **`split`** records, under its stage's source position (the same
   identity lineage uses), its input's roots and the key fields its
   predicate reads.  Each side touches only itself at this split,
-  provided every cross-row group of the input is aligned with the split
-  (its fields include every key field the predicate reads; an opaque
-  group is aligned only with a predicate that reads no key field).
-  Otherwise both sides touch both sides of the split: the rows are
-  separated, but their values are not.  Sides touched at earlier splits
-  are carried unchanged.
+  provided the predicate reads only intact fields and every cross-row
+  group of the input is aligned with the split (its fields include
+  every key field the predicate reads; an opaque group is aligned only
+  with a predicate that reads no key field).  Otherwise both sides
+  touch both sides of the split: the rows are separated, but their
+  values are not.  A predicate over a computed key field names no side
+  of the roots' rows: a sliding window puts one reading in windows on
+  both sides, and a split on an unpivoted name sends one entity's cells
+  to both.  Each side is also **supported** at the split when the
+  predicate reads only intact fields: every row lies on that side.
+  Sides touched at earlier splits are carried unchanged.
 
 ### 3.  How reach propagates
 
@@ -145,13 +152,25 @@ not confined.
   groups, except that a group whose field is no longer intact becomes
   opaque.  A table's values never depend on rows its input did not
   depend on, so unlike lineage, reach survives `demote`; that is what
-  makes a statistic fitted on `train` confined to `train`.
+  makes a statistic fitted on `train` confined to `train`.  They keep
+  `supported` too; whether it still means anything is guarded where it
+  is used, by the intact fields.
+- **Two inputs, one split.**  A split recorded on one input of a
+  two-input stage only is one the other input does not descend from.
+  If the other input shares a root with the split's input, it depends
+  on both of the split's sides, and the result touches both; only an
+  input sharing no root is independent of the split.  The one
+  exception is the aligned statistic of a lookup, below.
 - **`union`** unions the roots and the groups, and takes the union of
-  the sides touched at each split; a field is intact only if it is
-  intact on both sides.  Recombining a split's two sides
-  therefore touches both, as it should.
+  the sides touched at each split, under the rule above; a field is
+  intact only if it is intact on both sides, and a split is supported
+  only if both sides are supported at it.  Recombining a split's two
+  sides therefore touches both, as it should, and so does a side
+  unioned with the unsplit store.
 - **`lookup` and `lookup_total`** union the roots, the groups, and the
-  sides touched of both inputs, with two adjustments:
+  sides touched of both inputs, under the rule above, with two
+  adjustments; the rows are the left's, so a split is supported exactly
+  when the left is supported at it:
   - If the right table shares a root with the left, a cross-row group
     is added.  Its fields are the lookup key's field when the key
     lambda is a single projection `k.f` of a left key field and the
@@ -162,17 +181,20 @@ not confined.
     and which the right table does not mention although it shares a
     root with `S`'s input, the right table was computed upstream of `S`
     and so depends on both sides.  The result keeps the left table's
-    confinement only if the right table is gathered along `k.f` and
-    `S`'s predicate reads only `f`; otherwise the result touches both
-    sides of `S`.  This is the "fitted on the whole, applied to one
-    side" leak, and the aligned case is the same theorem read from the
-    other end.
+    confinement only if the right table is gathered along `k.f`,
+    `S`'s predicate reads only `f`, and the left is supported at `S`;
+    otherwise the result touches both sides of `S`.  This is the
+    "fitted on the whole, applied to one side" leak, and the aligned
+    case is the same theorem read from the other end.  Support is
+    needed because the statistic is read at every left row: a foreign
+    row off the side would read the other side's statistic.
 - **`dense`** has two inputs: its population, a named table that may be
   a view or a split side, decides which rows exist.  It combines like a
   lookup whose right table carries no gather: the roots, groups, and
   sides touched union, a population sharing a root with the input adds
-  an opaque group, and the upstream rule above applies with no aligned
-  exception.
+  an opaque group, and the rule for two inputs applies with no aligned
+  exception.  Its population's keys become rows, so a split is
+  supported only if both inputs are supported at it.
 - **Gather grade.**  Its fields are always the table's intact key
   fields; what the rules decide is whether a table is gathered at all.
   `demote` of a table with no groups establishes a gather, and `demote`
@@ -237,10 +259,8 @@ Proved, with no `sorry` and only the standard axioms:
   `alignedDiagonal_biKeyLocal_iff_biFiberMap`: binary split-invariance,
   settling the book's open binary-join question.
 
-Drafted in `formal/Mensura/Reach.lean`, not yet checked by `lake
-build`.  The rules were implemented as written, ahead of their proofs,
-by the decision recorded at implementation; a rule whose proof fails is
-narrowed to what is proved:
+Proved in `formal/Mensura/Reach.lean`, the per-operator lemmas for the
+rules as first implemented, ahead of their proofs:
 
 - **A filtered left side.**  `selfJoin_split_left`,
   `lookup_self_split_left`, `lookupTotal_self_split_left`: the left
@@ -266,17 +286,33 @@ narrowed to what is proved:
   and `dense`'s population needs no theorem: its rule only ever adds
   sides touched.
 
-Open:
+Proved in `formal/Mensura/ReachSound.lean`, **soundness of reach as a
+whole**.  Fix one side of one split, and let two environments (the data
+of every store) agree when they hold the same rows on that side and the
+same data in every store the split's input does not read.  A table is
+confined when agreeing environments give it the same value
+(`Confined`): noninterference, so a statistic fitted on the training
+side is the one a world without the evaluation rows would have fitted.
+The rules are an inductive judgment (`Derives`) over two auxiliary
+facts, `Along q` (agreeing environments give the same rows on the keys
+`q` selects) and `OnSide q` (every row lies there); each operator
+enters by the shape it reads by, and `Derives.sound` proves every
+derivable fact holds, for every pipeline the operators build.  The
+surface cases are `fitted_on_side_confined` and
+`aligned_statistic_confined`.
 
-- **The intact-field rule**, that a field carried only by key moves
-  and value-preserving stages holds the root's values, is a fact about
-  whole pipelines rather than one operator, so it belongs with the
-  next item.
-- **Soundness of reach as a whole.**  That a table confined to a side of
-  `S` is a function of the rows on that side, for every pipeline the
-  operator set can build.  This needs pipelines as syntax in Lean, which
-  the development does not have yet; until then each propagation rule
-  above is backed per operator.
+The checker's state maps onto the judgment as follows: a side touched
+alone, or a split absent from a table sharing no root with its input,
+is `along true`; a predicate reading only intact fields, with every
+group aligned with it, is `along q` for that predicate; `supported` is
+`onSide q`.  That correspondence (the intact-field rule: a field
+carried only by key moves and value-preserving stages holds the root's
+values) is argued, not mechanized, since the development names no
+fields.
+
+The proof refuted three of the rules as first implemented; they are
+amended in the decisions above and recorded under "Amendments at
+proof".
 
 ## Consequences
 
@@ -316,6 +352,35 @@ source lacked, and the intact field was lost), breaking the ADR 0024
 round trip.  The store's trivial gather and the key moves' rules
 restore it.
 
+## Amendments at proof
+
+Proving the rules sound for whole pipeline found three that confined
+tables reading the other side's rows.  Each has a regression test in
+`crates/mensura-types/src/pipe_check.rs`, and the first two a Lean
+counterexample.
+
+- **A split absent from an input meant independence.**  `union`
+  inherited a side's confinement from one input when the other did not
+  mention the split, so `(north, patients) |> union` was confined to
+  `north` while carrying every other cohort's rows
+  (`union_root_not_confined`).  The lookup rule made the same mistake in
+  the other direction: `patients |> lookup fitted (...)`, with `fitted`
+  confined to `train`, was confined to `train`.  An input that shares a
+  root with the split's input and does not descend from it depends on
+  both sides; decision 3's rule for two inputs now says so.
+- **The aligned statistic needs the rows on the side.**  A side unioned
+  with a foreign table of the same unit kept its confinement, rightly,
+  and then a whole-table statistic aligned with the split was looked up
+  into it: the foreign rows of the other cohorts read that cohort's
+  statistic, computed from the other side
+  (`lookup_upstream_needs_onSide`).  The aligned exception now asks
+  that the left be supported at the split.
+- **A predicate over a computed key confined its sides.**  Without
+  groups, any split confined, but a predicate reading a key field no
+  store carries names no side of the stores' rows (a sliding window
+  puts one reading in windows on both sides).  Such a split now touches
+  both, and `assume { confined }` remains the escape.
+
 ## Alternatives considered
 
 - **Reject the unaligned split itself.**  Simpler, and what the first
@@ -336,9 +401,11 @@ restore it.
 
 - **Splits that cut an entity's cells.**  `unpivot` turns one row into
   several keys, and a split reading the name axis then sends one
-  entity's cells to both sides.  That is a group leak rather than a
-  value leak, and neither lineage nor reach catches it; M6's grouped
-  validation is the place to settle it.
+  entity's cells to both sides.  Reach now confines neither side of
+  such a split (the name is a computed key field), but that is
+  conservative rather than an account of the group leak; M6's grouped
+  validation is the place to settle it, and to say when a split over a
+  computed key (a tumbling window, say) can confine after all.
 - **Field identity across key moves.**  Alignment compares key fields by
   name, made sound by the intact-field rule, which drops a demoted
   field at any stage that can write an attribute.  That is stricter

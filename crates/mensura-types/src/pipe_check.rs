@@ -5440,6 +5440,73 @@ mod tests {
         assert_eq!(only_split(&lo).1, Touched::Left);
     }
 
+    /// A second store of patients, sharing no root with `patients`.
+    fn with_others(s: Sources) -> Sources {
+        let others = from_cols(
+            "others",
+            "Patient",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("age", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+        );
+        s.with("others", others)
+    }
+
+    #[test]
+    fn a_union_with_the_unsplit_root_touches_both_sides() {
+        // The root carries the other side's rows although it does not
+        // mention the split.
+        let s = patient_sources();
+        let t = view_side(
+            &s,
+            "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
+             (north, patients) |> union",
+        );
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
+    #[test]
+    fn a_union_with_a_foreign_table_stays_confined_but_unsupported() {
+        let s = with_others(patient_sources());
+        let t = view_side(
+            &s,
+            "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
+             (north, others) |> union",
+        );
+        let (id, touched) = only_split(&t);
+        assert_eq!(touched, Touched::Left);
+        assert!(!t.qualifiers.reach.splits[&id].supported);
+    }
+
+    #[test]
+    fn an_aligned_statistic_needs_the_rows_on_the_side() {
+        // The foreign rows of the south cohort would read the south mean,
+        // which the other side's rows computed.
+        let s = with_others(patient_sources());
+        let t = view_side(
+            &s,
+            "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
+             (north, others) |> union |> lookup cohort_mean (|k, r| k.cohort)",
+        );
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
+    #[test]
+    fn the_unsplit_root_joined_with_a_fitted_statistic_touches_both() {
+        // The rows come from both sides, whatever the right side touches.
+        let s = patient_sources();
+        let t = view_side(
+            &s,
+            "let (train, _) = patients |> split |k| k.id < 500; \
+             let fitted = train |> demote id |> assume { complete } \
+             |> map_bags |k, b| (.total_age = bag.sum b.age); \
+             patients |> lookup fitted (|k, r| k.cohort)",
+        );
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
     #[test]
     fn a_statistic_fitted_on_train_stays_confined_to_train() {
         // Reach survives `demote`, unlike lineage.
