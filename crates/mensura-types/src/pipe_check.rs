@@ -2641,10 +2641,11 @@ fn op_assume(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
                 ExprKind::Name(claim) if claim == "arranged" => {
                     table.qualifiers.arranged = Arranged::Assumed;
                 }
+                // ADR 0048 decision 5.
                 ExprKind::Name(claim) if claim == "confined" => errs.push(te(
                     "`confined` is a claim about a `split`'s two sides, so it \
                      belongs directly after the `split`, before the pair is \
-                     taken apart (ADR 0048 decision 5)",
+                     taken apart",
                     e.span,
                 )),
                 _ => errs.push(te(
