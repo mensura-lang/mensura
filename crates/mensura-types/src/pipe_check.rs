@@ -362,7 +362,25 @@ fn propagate_reach(
                 }
                 "dense" => {
                     let population = named(args.get(1)).unwrap_or_default();
-                    Reach::dense(&input, &population, &shape)
+                    // The handler matched the population's key to these
+                    // fields positionally (`population_matches`).
+                    let window = match args.first().map(|a| &a.kind) {
+                        Some(ExprKind::Name(w)) => w.as_str(),
+                        _ => "",
+                    };
+                    let pop_key = match args.get(1).map(|a| &a.kind) {
+                        Some(ExprKind::Name(name)) => match sources.get(name) {
+                            Some(PipeTy::Table(p)) => key_columns(p),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    let residual: Vec<(String, String)> = key_columns(&t)
+                        .into_iter()
+                        .filter(|c| c != window)
+                        .zip(pop_key)
+                        .collect();
+                    Reach::dense(&input, &population, &residual, &shape)
                 }
                 _ => input.unary(op, &shape),
             };
@@ -5718,6 +5736,53 @@ mod tests {
         let errs = pipe_ty(&s, "patients |> split |k| k.id < 5 |> assume { complete }")
             .expect_err("only `confined` over a pair");
         assert!(errs[0].message.contains("accepts only `confined`"));
+    }
+
+    #[test]
+    fn dense_over_a_computed_population_key_keeps_it_not_intact() {
+        // Proof fix: a filled row takes its key from the population, here
+        // a `machine_id` computed from `alias`, so a split by it names no
+        // side of the fleet's rows.
+        let fleet = TableType::from_store(&Schema {
+            store: "fleet".to_string(),
+            kind: StoreKind::Store,
+            unit: "Unit".to_string(),
+            columns: vec![
+                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("site", ColumnType::String, ColumnRole::Key, false),
+                scol("alias", ColumnType::String, ColumnRole::Attr, false),
+                scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
+            ],
+            cardinality: Cardinality::Singletons,
+            foreign_keys: Vec::new(),
+            lateness: Vec::new(),
+            span: Span::new(0, 0),
+        });
+        let s = windowed_sources(true).with("fleet", fleet);
+        let grid = |pop: &str| {
+            view_side(
+                &s,
+                &format!(
+                    "let pop = {pop}; \
+                     let (a, _) = readings \
+                     |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+                     |> demote taken_at |> closed \
+                     |> map_bags |k, b| (.n = #b.temperature) \
+                     |> dense w pop activated |> split |k| k.machine_id == \"m1\"; \
+                     a"
+                ),
+            )
+        };
+        let computed = grid(
+            "fleet |> demote machine_id \
+             |> flat_map |k, r| (.machine_id = r.alias, .activated = r.activated) \
+             |> promote machine_id |> demote site |> assume { complete } \
+             |> map_bags |k, b| (.activated = bag.min b.activated)",
+        );
+        assert_eq!(only_split(&computed).1, Touched::Both);
+        // A population keyed by a store's own column keeps it intact.
+        let stored = grid("machines");
+        assert_eq!(only_split(&stored).1, Touched::Left);
     }
 
     #[test]

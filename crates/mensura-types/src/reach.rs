@@ -393,15 +393,32 @@ impl Reach {
 
     /// `dense`: its population is a second input, which determines which
     /// rows exist.  It combines like a lookup with no gather: a population
-    /// sharing a root with the input adds an opaque group.
-    pub fn dense(input: &Reach, population: &Reach, shape: &Shape) -> Reach {
+    /// sharing a root with the input adds an opaque group.  `residual`
+    /// pairs each key field of the input but the window column with the
+    /// population key column it matches: a filled row takes its value from
+    /// there, so the field stays intact only if that column is.
+    pub fn dense(
+        input: &Reach,
+        population: &Reach,
+        residual: &[(String, String)],
+        shape: &Shape,
+    ) -> Reach {
         // The population's keys become rows, so it is a row provider; it
         // carries no gather, so no split is kept by alignment.
         let mut out = input.merge(population, true, &BTreeSet::new());
         if population.shares_root(&input.roots) {
             out.groups.insert(Group::Opaque);
         }
-        out.intact = input.intact.clone();
+        out.intact = input
+            .intact
+            .iter()
+            .filter(|f| {
+                residual
+                    .iter()
+                    .all(|(r, p)| r != *f || population.intact.contains(p))
+            })
+            .cloned()
+            .collect();
         // A filled row's attributes are fills, not a root's values.
         out.settle(shape, false);
         out
