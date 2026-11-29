@@ -5741,4 +5741,73 @@ mod tests {
         // A population from another store is fixed: no group.
         assert!(t.qualifiers.reach.groups.is_empty());
     }
+
+    #[test]
+    fn dense_through_a_reference_keeps_the_populations_side() {
+        // The readings reach their machine through a reference, and the
+        // population is one side of a split of `machines`: the filled grid
+        // is confined to that side, and its rows are not all the side's.
+        let schema = |store: &str, columns, lateness| Schema {
+            store: store.to_string(),
+            kind: StoreKind::Registry,
+            unit: store.to_string(),
+            columns,
+            cardinality: Cardinality::Singletons,
+            foreign_keys: Vec::new(),
+            lateness,
+            span: Span::new(0, 0),
+        };
+        let readings = schema(
+            "readings",
+            vec![
+                scol(
+                    "machine.machine_id",
+                    ColumnType::String,
+                    ColumnRole::Key,
+                    false,
+                ),
+                scol("taken_at", ColumnType::Instant, ColumnRole::Key, false),
+                scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+            vec![crate::model::Lateness {
+                column: "taken_at".to_string(),
+                bound: 600_000,
+                grain: vec!["machine.machine_id".to_string()],
+                span: Span::new(0, 0),
+            }],
+        );
+        let machines = schema(
+            "machines",
+            vec![
+                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
+            ],
+            Vec::new(),
+        );
+        let s = Sources::new()
+            .with("machines", TableType::from_store(&machines))
+            .with_ambient(ambient_with_modules(&["bag", "si"]))
+            .with_consts(BTreeMap::new(), modules_map(&["si"]));
+        let (north, _) =
+            pair_of(pipe_ty(&s, "machines |> split |k| k.machine_id == \"m1\"").expect("split"));
+        let (id, _) = only_split(&north);
+        let s = s
+            .with("readings", TableType::from_store(&readings))
+            .with("north", north);
+        let t = table_of(
+            pipe_ty(
+                &s,
+                "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+                 |> demote taken_at \
+                 |> closed \
+                 |> map_bags |k, b| (.n = #b.temperature) \
+                 |> dense w north activated",
+            )
+            .expect("ok"),
+        );
+        let reach = &t.qualifiers.reach;
+        assert_eq!(reach.confined_to(id), Some(Side::Left));
+        assert!(!reach.splits[&id].supported);
+        assert!(reach.groups.is_empty());
+    }
 }
