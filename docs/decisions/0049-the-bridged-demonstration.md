@@ -230,9 +230,34 @@ temperature is a plausible kelvin one.
    platform documents, and tightening it from the rejection log is
    work for the migration slice, not for this one.
 
-9. **The criterion is a test.**  An end-to-end test in
-   `crates/mensura-serve/tests/` runs the stand-in program over
-   synthetic rows and asserts each item of the criterion:
+9. **The criterion is a test, over a seeded generator.**  An
+   end-to-end test in `crates/mensura-serve/tests/` runs the stand-in
+   program over rows from a deterministic generator in the test code.
+   The generator models a few presses with a varying number of
+   sensors, one reading per sensor per second, temperatures following
+   the set point with noise, warm-up ramps, and set point changes, and
+   injects each defect the criterion names, every one paired with the
+   status the intake must answer:
+   - an outage whose buffered readings arrive within the bound
+     (accepted), and one that arrives past it (409, late);
+   - a re-sent reading with a different value (409, conflict);
+   - a reading from a sensor missing from `sensors` (409, violated
+     reference);
+   - an integer sent for a `real` (422);
+   - over-range and null bursts, which land in `faults` (accepted);
+   - a sensor that stops reporting, which must appear in
+     `silent_windows`.
+
+   Run at ten times the real rate against the compose bundle under
+   its memory limit, the same generator measures throughput and
+   memory before the shared host is touched.  It needs no toolchain
+   feature, since its output is JSON Lines, and it stays in the tests
+   until a manual rehearsal wants it as a command.  It is not the
+   rehearsal: a simulator finds only the defects it was given, and
+   criterion 1 asks for defects in the platform's own data, which is
+   what the replay of decision 7 supplies.
+
+   The test asserts each item of the criterion:
    1. a late row, a conflicting duplicate, a reading from a sensor
       missing from `sensors`, and a value that does not decode are each
       rejected with the status and message the bridge will log, and a
@@ -246,6 +271,16 @@ temperature is a plausible kelvin one.
    The live run on the platform's development stack is then a
    rehearsal of a tested contract, and what it adds is the rejection
    log of real data.
+
+10. **Visualization stays outside the toolchain.**  `mensura serve`
+    gains no user interface.  The demonstration reads its views with a
+    dashboard tool over `GET /<view>` and a read-only principal (a
+    JSON data source in a stock dashboard, running in the developer's
+    compose stack, not on the shared host), or with a page on the
+    platform's own frontend that calls Mensura from its server so the
+    token never reaches a browser.  A UI in `serve` would put a bearer
+    token in the browser, which ADR 0045 does not cover, and the end
+    user's own surface is the agent projection of slice 7.6.
 
 ## Consequences
 
@@ -292,6 +327,11 @@ temperature is a plausible kelvin one.
   year.
 - **The input unit per column.**  Decision 6's restated criterion
   waits on it; it lands with the payload contract of slice 7.4.
+- **Reads at scale.**  `GET /<view>` answers the whole table, and
+  `peaks` grows by 1440 rows per sensor per day, so a polling dashboard
+  slows every day.  Filtering by key range and paging are ADR 0045's
+  open question; decision 10's dashboard is its first consumer, and
+  the design belongs before the dashboard watches more than a day.
 - **Offline versus silent.**  Whether a view that reads both
   registries belongs in the stand-in, or waits for a consumer.
 
@@ -301,6 +341,8 @@ temperature is a plausible kelvin one.
   `docs/examples/press-monitoring.deploy.toml`, decision 2.
 - An amendment to ADR 0038 for decision 4, written when this ADR is
   accepted, with corpus accept and reject cases.
-- The end-to-end test of decision 9.
+- The end-to-end test and generator of decision 9.
+- A reads-at-scale design (filtering and paging, ADR 0045), wanted by
+  decision 10's dashboard.
 - The retention ADR, and typed schema migrations (which decision 8
   waits on).
