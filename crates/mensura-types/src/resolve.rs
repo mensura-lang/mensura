@@ -621,8 +621,9 @@ fn visit_view<'a>(
                 .join(" -> ");
             errors.push(ResolveError::new(
                 format!(
+                    // ADR 0042.
                     "view dependency cycle: {path}; a view is computed from its \
-                     sources, so none may read itself (ADR 0042)"
+                     sources, so none may read itself"
                 ),
                 span,
             ));
@@ -714,8 +715,9 @@ fn flatten_unit<'a>(
                         .join(" -> ");
                     errors.push(ResolveError::new(
                         format!(
+                            // ADR 0032.
                             "unit key-reference cycle: {path}; a compound key \
-                             must be a finite tree (ADR 0032)"
+                             must be a finite tree"
                         ),
                         f.span,
                     ));
@@ -841,9 +843,10 @@ fn resolve_lateness(
     }
     if s.kind != StoreKind::Registry {
         errors.push(ResolveError::new(
+            // ADR 0037.
             "`lateness` is an intake contract, so it belongs to a `registry`: \
              the sole append-only intake is what makes the bound enforceable, \
-             while a store's rows can be revised by anyone (ADR 0037)",
+             while a store's rows can be revised by anyone",
             s.lateness[0].span,
         ));
         return;
@@ -956,8 +959,9 @@ fn resolve_lateness(
             (ColumnType::Date, _) => {
                 errors.push(ResolveError::new(
                     format!(
+                        // ADR 0036 decision 4.
                         "`lateness` on `{column}` is not yet supported: \
-                         `diff(date)` is deferred (ADR 0036 decision 4)"
+                         `diff(date)` is deferred"
                     ),
                     entry.column.span,
                 ));
@@ -1061,8 +1065,9 @@ fn resolve_domains(
             if *tcard == Cardinality::Bag {
                 errors.push(ResolveError::new(
                     format!(
+                        // ADR 0032.
                         "a `domain` target must be a `singletons` store: \
-                         `{tname}` is a `bag` store (ADR 0032)"
+                         `{tname}` is a `bag` store"
                     ),
                     entry.store.span,
                 ));
@@ -1183,9 +1188,10 @@ fn declared_cardinality(attrs: &[Attr], what: &str, errors: &mut Vec<ResolveErro
             .expect("a mixed attribute list has an `attr*` block");
         errors.push(ResolveError::new(
             format!(
+                // ADR 0022.
                 "a {what} cannot mix `attr` and `attr*` blocks: an `attr` column \
                  inside a `bag` {what} is not yet supported; keep per-entity \
-                 constants in a companion `singletons` store (ADR 0022)"
+                 constants in a companion `singletons` store"
             ),
             star,
         ));
@@ -1356,7 +1362,7 @@ fn resolve_shape(
             errors.push(ResolveError::new(
                 format!(
                     "a unit-reference attribute in a shape is not yet supported \
-                     (references unit `{}`; ADR 0032)",
+                     (references unit `{}`)",
                     id.name
                 ),
                 f.ty.span(),
@@ -1913,8 +1919,9 @@ fn add_column(
                 // constraint per-column nullability cannot express.
                 errors.push(ResolveError::new(
                     format!(
+                        // ADR 0032.
                         "an optional unit-reference attribute is not yet \
-                         supported: drop the `?` on `{name}` (ADR 0032)"
+                         supported: drop the `?` on `{name}`"
                     ),
                     span,
                 ));
@@ -2258,8 +2265,9 @@ fn eval_tl_name(id: &Ident, env: &TlEnv) -> Result<TlValue, ResolveError> {
         // a type-level expression or an ascription, where it has no meaning.
         other if env.units.contains_key(other) => Err(ResolveError::new(
             format!(
+                // ADR 0032.
                 "`{other}` is a unit; a unit reference can only be the whole \
-                 type of a unit key field or a store attribute (ADR 0032)"
+                 type of a unit key field or a store attribute"
             ),
             id.span,
         )),
@@ -2331,7 +2339,8 @@ fn eval_backing(id: &Ident, env: &TlEnv) -> Result<TlBacking, ResolveError> {
     match name {
         "real" => Ok(TlBacking::Real),
         "int" => Err(ResolveError::new(
-            "`int` is never dimensioned (ADR 0014): the backing of a dimension must be `real`",
+            // ADR 0014.
+            "`int` is never dimensioned: the backing of a dimension must be `real`",
             id.span,
         )),
         other => Err(ResolveError::new(

@@ -703,6 +703,182 @@ table itself.
   key: under alignment both arguments of the join land on the same side.
 \end{proof}
 
+\begin{definition}[Commuting with every split]
+  \label{def:commutes-split}\lean{Mensura.CommutesSplit}\leanok
+  \uses{def:split}
+  A key-preserving operation commutes with every split when it of a side is
+  that side of it of the whole.  Every strict fiber map does
+  (\texttt{commutesSplit\_fiberMap}), hence \texttt{flatMap}, and so does
+  taking a side of another split (\texttt{commutesSplit\_splitFst}).
+\end{definition}
+
+\begin{theorem}[A transformed left side keeps the aligned case]
+  \label{thm:self-lookup-left}
+  \lean{Mensura.lookup_self_split_left}\leanok
+  \uses{def:commutes-split, thm:self-lookup-split}
+  If the left argument of a self-derived lookup is an operation of the
+  table that commutes with every split, the aligned-split theorem still
+  holds (\texttt{selfJoin\_split\_left} for any jointly strict binary
+  fiber map).  This is ADR 0048's ``filtered left side'' obligation.
+\end{theorem}
+\begin{proof}\leanok
+  Rewrite both arguments of each side through the commuting hypotheses,
+  then compare key by key as in \ref{thm:self-lookup-split}.
+\end{proof}
+
+\begin{theorem}[Row-wise stages before the statistic]
+  \label{thm:self-lookup-flatmap}
+  \lean{Mensura.lookup_flatMap_demote_aggregate_split}\leanok
+  \uses{def:commutes-split, def:commutes-aligned, thm:self-lookup-left}
+  Precomposing an aligned-commuting reference with an operation that
+  commutes with every split keeps it aligned-commuting
+  (\texttt{CommutesAligned.comp\_commutesSplit}).  So a \texttt{flat\_map},
+  then a per-group statistic of its result joined back to it, then a split
+  on the group key, is leak-free.
+\end{theorem}
+\begin{proof}\leanok
+  Compose the commuting equations.
+\end{proof}
+
+\begin{theorem}[A statistic fitted on the whole, applied to one side]
+  \label{thm:upstream-statistic}
+  \lean{Mensura.lookup_upstream_split}\leanok
+  \uses{def:commutes-aligned, def:bifibermap}
+  Looking up a reference computed from the whole table into one side of an
+  aligned split, of any table split by the same predicate, equals the
+  lookup with the reference computed on that side alone
+  (\texttt{biFiberMap\_upstream\_split} for any left-strict binary fiber
+  map).  This backs ADR 0048's aligned exception to the upstream rule.
+\end{theorem}
+\begin{proof}\leanok
+  Rewrite the reference of a side as that side of the reference; at a key
+  on the other side the left fiber is empty, and a left-strict map gives
+  nothing whatever the right fiber.
+\end{proof}
+
+\begin{theorem}[A store is its own trivial gather]
+  \label{thm:store-trivial-gather}
+  \lean{Mensura.lookup_self_split_along}\leanok
+  \uses{def:commutes-aligned, thm:self-lookup-split}
+  The identity commutes with the splits aligned along the identity
+  (\texttt{commutesAligned\_id}), and a strict reindexing map, such as
+  \texttt{promote}, commutes with the splits of its input read through its
+  reindexing (\texttt{reindexMap\_commutesAlong}).  So a store looked up
+  into a table that reindexes it is leak-free on every split read through
+  the lookup key (\texttt{selfJoin\_split\_along}).
+\end{theorem}
+\begin{proof}\leanok
+  Instantiate the self-join through a reindexing with the identity as the
+  reference.
+\end{proof}
+
+\begin{theorem}[The gather survives the key moves]
+  \label{thm:gather-key-moves}
+  \lean{Mensura.CommutesAligned.then_demote}\leanok
+  \uses{def:commutes-aligned}
+  Aligned-commuting references compose (\texttt{CommutesAligned.comp}), so a
+  gathered table stays gathered through a \texttt{demote}; and
+  \texttt{promote} carries the gather along the fields it already had
+  (\texttt{CommutesAligned.then\_promote}).
+\end{theorem}
+\begin{proof}\leanok
+  Route the split through the intermediate key and compose.
+\end{proof}
+
+\section{Soundness of reach}
+
+This section backs ADR 0048's reach as a whole.  Fix one side of one split,
+and let two environments (the data of every store) agree when they hold the
+same rows on that side and the same data in every store the split's input
+does not read.  A table, as a function of the environment, is confined when
+agreeing environments give it the same value: noninterference.
+
+\begin{definition}[Reading within a side]
+  \label{def:reads-within}
+  \lean{Mensura.ReadsWithin}\leanok
+  \uses{def:table}
+  An operation reads within $q$ to $q'$ when inputs with the same rows on
+  the keys $q$ selects give outputs with the same rows on the keys $q'$
+  selects (\texttt{keep}, \texttt{ReadsWithin\_2} for two inputs).  Every
+  operator is an instance by its shape: reindexing
+  (\texttt{readsWithin\_of\_reads}: the row-wise stages,
+  \texttt{promote}, \texttt{unpivot}, \texttt{window}, \texttt{dense}, a
+  side of another split), gathering (\texttt{readsWithin\_of\_gathers}:
+  \texttt{demote}, \texttt{pivot}), or binary
+  (\texttt{readsWithin\_2\_of\_reads}: \texttt{union}, the fixed and the
+  aligned lookups).
+\end{definition}
+
+\begin{definition}[The facts reach records]
+  \label{def:reach-facts}
+  \lean{Mensura.Confined}\leanok
+  \uses{def:reads-within}
+  \texttt{Along q F}: agreeing environments give $F$ the same rows on the
+  keys $q$ selects.  \texttt{Confined F}: they give it the same value,
+  the case $q = \mathrm{true}$.  \texttt{OnSide q F}: every row of $F$
+  lies on the keys $q$ selects.
+\end{definition}
+
+\begin{theorem}[The aligned upstream statistic]
+  \label{thm:upstream-confined}
+  \lean{Mensura.lookup_upstream_confined}\leanok
+  \uses{def:reach-facts}
+  A confined table whose rows lie on the side $p \circ \mathit{key}$,
+  joined with a statistic that agrees on the side $p$, is confined.
+  Without the rows on the side it is not
+  (\texttt{lookup\_upstream\_needs\_onSide}).
+\end{theorem}
+\begin{proof}\leanok
+  The confined table is the same in both environments and lies on the
+  side, so the join reads the statistic only on the side, where it
+  agrees.
+\end{proof}
+
+\begin{theorem}[Soundness of reach]
+  \label{thm:reach-sound}
+  \lean{Mensura.Derives.sound}\leanok
+  \uses{def:reach-facts, thm:upstream-confined}
+  Every fact derivable by the rules of reach (\texttt{Derives}: the stores,
+  each operator through its shape, the split, the row providers, and the
+  aligned upstream statistic) holds of the table, for every pipeline the
+  operators build.
+\end{theorem}
+\begin{proof}\leanok
+  Induction on the derivation, one transfer lemma per rule.
+\end{proof}
+
+\begin{theorem}[The checker's record is sound]
+  \label{thm:checked-sound}
+  \lean{Mensura.Checked.sound}\leanok
+  \uses{def:reach-facts, thm:upstream-confined}
+  \texttt{View} is the checker's record at one split (the sides touched,
+  whether the table shares a root with the split's input, and
+  \texttt{supported}), and \texttt{View.merge} is \texttt{Reach::merge}
+  clause for clause.  Over any pipeline, the record holds: touching only
+  this side means confined, and supported means every row lies on the
+  side.  The field-level facts (intact fields and groups) are hypotheses.
+  The first merge, which read a split absent from one input as
+  independence, is refuted (\texttt{View.mergeOld\_unsound}).
+\end{theorem}
+\begin{proof}\leanok
+  Induction over the transfers; the merge by cases on which inputs mention
+  the split.
+\end{proof}
+
+\begin{theorem}[A union with the unsplit root is not confined]
+  \label{thm:union-root-not-confined}
+  \lean{Mensura.union_root_not_confined}\leanok
+  \uses{def:reach-facts}
+  A side of a split, unioned with the root it was split from, is not
+  confined, although the root does not descend from the split.  A table
+  that shares a root with the split's input and does not descend from the
+  split depends on both sides.
+\end{theorem}
+\begin{proof}\leanok
+  A root with one row off the side agrees with the empty root, and the
+  two unions differ at that row.
+\end{proof}
+
 \section{The monoid-parameterized fold}
 
 This section is ADR 0029's Stage 1, the gate on the surface \texttt{fold}

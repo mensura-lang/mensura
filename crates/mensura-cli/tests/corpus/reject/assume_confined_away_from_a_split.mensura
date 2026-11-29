@@ -1,0 +1,17 @@
+// Rejected at resolve: `assume { confined }` is a claim about a `split`'s
+// two sides, so it must follow the `split` directly (ADR 0048 decision 5);
+// after the pair is taken apart there is no split to claim about.
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+view train_rows {
+  let (train, _) = patients |> split |k| k.id < 500;
+  train |> assume { confined }
+}

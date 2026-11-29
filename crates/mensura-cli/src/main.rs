@@ -69,7 +69,8 @@ enum Command {
         db: PathBuf,
     },
     /// Advance a registry's declared closure floor: the point through
-    /// which the deployment asserts the world is closed (ADR 0041).
+    /// which the deployment asserts the world is closed.
+    // ADR 0041.
     Floor {
         /// The Mensura source file declaring the registry.
         file: PathBuf,
@@ -85,14 +86,16 @@ enum Command {
         db: PathBuf,
     },
     /// Run a program as a service: intake, read, and materializer roles
-    /// over a database, from a runtime configuration (ADR 0045).
+    /// over a database, from a runtime configuration.
+    // ADR 0045.
     Serve {
         /// The runtime configuration file (TOML).
         #[arg(long)]
         config: PathBuf,
     },
     /// Compile a deploy configuration and its program into a bundle a
-    /// target's tooling brings up (ADR 0046).
+    /// target's tooling brings up.
+    // ADR 0046.
     Deploy {
         /// The deploy configuration file (TOML).
         config: PathBuf,

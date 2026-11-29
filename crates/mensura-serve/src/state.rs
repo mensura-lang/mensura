@@ -96,10 +96,11 @@ impl fmt::Display for StartError {
                 program,
             } => write!(
                 f,
+                // ADR 0045 decision 9.
                 "the namespace was created for a different program (fingerprint \
                  {stored}, this program {program}); the stored tables that differ: {}.  \
                  A changed store or registry needs a migration, which this slice \
-                 does not generate (ADR 0045 decision 9)",
+                 does not generate",
                 tables.join(", ")
             ),
             StartError::Refused(msg) => write!(f, "{msg}"),
@@ -131,10 +132,10 @@ pub fn open_backend(config: &Config) -> Result<SqliteBackend, StartError> {
     let DatabaseTarget::Sqlite(path) = config.database_target(base)?;
     if config.roles.len() < 3 {
         return Err(StartError::Refused(format!(
+            // ADR 0045 decision 2.
             "embedded SQLite serves only the all-in-one deployment, and this \
              instance is configured with {} of the three roles; separating \
-             roles across instances needs a database reached by address \
-             (ADR 0045 decision 2)",
+             roles across instances needs a database reached by address",
             config.roles.len()
         )));
     }

@@ -11,6 +11,7 @@ mod lower;
 pub mod model;
 mod modules;
 pub mod pipe_check;
+pub mod reach;
 pub mod record;
 pub mod resolve;
 mod suggest;
@@ -24,6 +25,7 @@ pub use model::{
     Column, ColumnRole, ColumnType, Lateness, ResolvedProgram, Schema, TableShape, ViewPlan,
 };
 pub use pipe_check::{PipeTy, Sources, type_pipeline, type_view, type_view_body};
+pub use reach::{Group, Reach, SplitReach, Touched};
 pub use resolve::{ResolveError, resolve};
 pub use table::{
     Branch, Cardinality, Completeness, Content, Exhaustive, Lineage, Qualifiers, Side, SplitId,

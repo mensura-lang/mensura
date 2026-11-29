@@ -1151,17 +1151,21 @@ over it, such as the linear-arithmetic fragment) is **deferred to M6**, where
 `fit`/`evaluate` become the first operations to consume disjointness; until
 then nothing consumes it, so the predicate fragment buys nothing.
 
-`assume` therefore carries **two** claims, and both are obligations something
-downstream consumes:
+`assume` therefore carries **three** claims, and each is an obligation
+something downstream consumes:
 
 | claim | admits | consumed by |
 | --- | --- | --- |
 | `complete` | every key's bag is whole | a reducing `map_bags` (ADR 0023) |
 | `arranged` | a scan's order keys are tie-free | `scan` / `prescan` (section 5.4) |
+| `confined` | each side of the `split` just made depends only on its own rows | the M6 learning operations (`08-lineage.md`, "Confinement") |
+
+`confined` is the one claim made over a pair, directly after the `split` it
+is about (ADR 0048 decision 5).
 
 `arranged` is the second claim ADR 0017 anticipated when it wrote that "the
 block form generalizes later without a surface change", and it is the home ADR
-0029 Decision 11 left open for its tier 3 hatch.  Neither claim is a fifth
+0029 Decision 11 left open for its tier 3 hatch.  No claim is a fifth
 qualifier axis in spirit: each records an assertion about the data, not a
 derived fact, and each is scoped to the pipeline stage that makes it.
 

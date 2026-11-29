@@ -1027,7 +1027,8 @@ fn retired_aggregate_hint(name: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!(
-        "`{name}` is no longer a builtin: it is {replacement} (ADR 0031)"
+        // ADR 0031.
+        "`{name}` is no longer a builtin: it is {replacement}"
     ))
 }
 
@@ -1407,8 +1408,9 @@ fn accumulator_domain(mapped: &Ty, what: &str, span: Span) -> Result<ColumnType,
     if opt == Optionality::Optional {
         return Err(vec![TypeError::new(
             format!(
+                // ADR 0039.
                 "{what} requires a total bag; this mapper may produce a missing value, \
-                 so discharge it with `??` upstream (ADR 0039)"
+                 so discharge it with `??` upstream"
             ),
             span,
         )]);
@@ -1552,9 +1554,10 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
             if *opt == Optionality::Optional {
                 return Err(vec![TypeError::new(
                     format!(
+                        // ADR 0039.
                         "{what}'s order key may produce a missing value, which \
                          has no position in the order; filter the bag or \
-                         discharge the key with `??` first (ADR 0039)"
+                         discharge the key with `??` first"
                     ),
                     span,
                 )]);
@@ -1578,8 +1581,7 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
         Ty::Record(_) => Err(vec![TypeError::new(
             format!(
                 "{what}'s order key must be a single orderable value; \
-                 lexicographic tuple keys are not yet supported (ADR 0031, \
-                 Decision 7)"
+                 lexicographic tuple keys are not yet supported"
             ),
             span,
         )]),
@@ -1683,11 +1685,11 @@ fn require_complete_fiber(
     }
     Err(vec![TypeError::new(
         format!(
+            // ADR 0037 decision 5.
             "{what} at `` `{}` `` contains its reduction (every output row \
              folds a prefix of the bag, and its last row is the fold itself), \
-             so it needs completeness over the current key like any reducer \
-             (ADR 0037 decision 5); establish it with \
-             `completeness_check {{ ... }}` or `assume {{ complete }}` first, \
+             so it needs completeness over the current key like any reducer; \
+             establish it with `completeness_check {{ ... }}` or `assume {{ complete }}` first, \
              after any `demote` (the fact does not survive a key coarsening)",
             row.spelling
         ),
@@ -1988,7 +1990,7 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         (BinOp::Sub, ColumnType::Instant, ColumnType::Instant) => lifted(duration),
         // Points do not add (ADR 0036 decision 3).
         (BinOp::Add, ColumnType::Instant, ColumnType::Instant) => reject(
-            "two instants do not add: points are not quantities (ADR 0036); \
+            "two instants do not add: points are not quantities; \
              subtract them for a `time[real]` duration, or translate one by a \
              duration"
                 .into(),
@@ -1998,15 +2000,16 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         // Translation writes the point on the left; a duration does not
         // left-translate (decision 4 has exactly two operation families).
         (BinOp::Add, rd, ColumnType::Instant) if *rd == duration => reject(
+            // ADR 0036.
             "translation writes the point first: `instant + duration`, not \
-             `duration + instant` (ADR 0036)"
+             `duration + instant`"
                 .into(),
         ),
         // The families never mix (decision 1).
         (_, ColumnType::Instant, ColumnType::Date) | (_, ColumnType::Date, ColumnType::Instant) => {
             reject(
                 "`instant` and `date` are different temporal families (absolute \
-                 versus civil, ADR 0036): no conversion relates them without a \
+                 versus civil): no conversion relates them without a \
                  zone, so they never share an operator"
                     .into(),
             )
@@ -2014,13 +2017,14 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         // `diff(date)` is deferred (ADR 0036 decision 4).
         (_, ColumnType::Date, _) | (_, _, ColumnType::Date) => reject(
             "`date` supports no arithmetic: its difference type is deferred \
-             (ADR 0036 decision 4) until a consumer settles it"
+             until a consumer settles it"
                 .into(),
         ),
         // Any other instant pairing: name what the domain does support.
         (_, ColumnType::Instant, other) | (_, other, ColumnType::Instant) => reject(format!(
+            // ADR 0036.
             "`instant` subtracts another instant (giving `time[real]`) or \
-             translates by a `time[real]` duration (ADR 0036); found {}",
+             translates by a `time[real]` duration; found {}",
             domain_name(other)
         )),
         // The numeric rule (ADR 0026): equal domains, dimension included.
@@ -2277,8 +2281,9 @@ fn type_membership(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<Type
         } => domain,
         Ty::Bag { .. } => {
             errs.push(TypeError::new(
+                // ADR 0039.
                 "`in` quantifies over the bag's values, so it requires a total \
-                 bag; discharge the elements with `??` upstream (ADR 0039)",
+                 bag; discharge the elements with `??` upstream",
                 rhs.span,
             ));
             return Err(errs);
@@ -2603,8 +2608,9 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
             opt: Optionality::Optional,
         }) => vec![TypeError::new(
             format!(
+                // ADR 0039.
                 "{what} may be missing; state the absent-row policy with \
-                 `?? true` or `?? false` (ADR 0039)"
+                 `?? true` or `?? false`"
             ),
             operand.span,
         )],

@@ -34,8 +34,7 @@ tabulated by several stores that carry different attributes and policies but
 agree on what the entity is.
 
 Key field types are the key-eligible primitives (`string`, `int`, `bool`,
-`date`) and named enums; a continuous `real` measurement cannot be a key
-(ADR 0014).
+`date`) and named enums; a continuous `real` measurement cannot be a key.
 
 ## Compound units
 
