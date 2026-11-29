@@ -401,8 +401,9 @@ enum JoinKind {
 /// `lookup` / `lookup_total right (|k, r| key)` (section 6.4, Tier A): join a fixed
 /// right table by a key over the left row. Adds the right table's non-key
 /// columns; `lookup` makes them optional, `lookup_total` keeps their totality.
-/// The right table is a store (`Singletons`, functional), so cardinality is
-/// preserved; completeness on the left and lineage are preserved. `lookup`
+/// A `singletons` right table preserves cardinality and the left's
+/// completeness; a `bag` right table multiplies rows in, so the result is a
+/// `bag`, whole only where both sides' fibers are. Lineage is preserved. `lookup`
 /// never drops a row, so it carries `exhaustive` (`lookup_exhaustive`);
 /// `lookup_total` can drop unmatched rows out of a fiber, destroying it
 /// (ADR 0020 section 2).
@@ -485,15 +486,31 @@ fn op_join(
         return Err(errs);
     }
 
+    // A bag on the right adds one output row per match (`lookup` in
+    // `Mensura.Core.Ops`), so the result is a bag, and a fiber is whole
+    // only when the left fiber and the right bags it gathers are whole.  A
+    // `singletons` table's fibers are whole trivially.
+    let whole = |t: &TableType| {
+        t.qualifiers.completeness == Completeness::Complete
+            || t.qualifiers.cardinality == Cardinality::Singletons
+    };
+    let (cardinality, completeness) = match right.qualifiers.cardinality {
+        Cardinality::Singletons => (left.qualifiers.cardinality, left.qualifiers.completeness),
+        Cardinality::Bag if whole(&left) && whole(right) => {
+            (Cardinality::Bag, Completeness::Complete)
+        }
+        Cardinality::Bag => (Cardinality::Bag, Completeness::Incomplete),
+    };
+
     Ok(PipeTy::Table(TableType {
         content: Content {
             key: left.content.key,
             columns,
         },
         qualifiers: Qualifiers {
-            cardinality: left.qualifiers.cardinality,
+            cardinality,
             totality,
-            completeness: left.qualifiers.completeness,
+            completeness,
             exhaustive: match kind {
                 JoinKind::Left => left.qualifiers.exhaustive,
                 JoinKind::Inner => Exhaustive::new(),
@@ -3613,6 +3630,62 @@ mod tests {
             pipe_ty(&s, "readings |> lookup_total machines (|_, r| r.machine)").expect("ok"),
         );
         assert!(t.qualifiers.totality.is_total("vendor"));
+    }
+
+    /// `sample_sources` with `machines` a bag (several rows per machine),
+    /// complete or not.
+    fn bag_machines(complete: bool) -> Sources {
+        let mut machines = from_cols(
+            "machines",
+            "Machine",
+            vec![
+                scol("machine", ColumnType::String, ColumnRole::Key, false),
+                scol("vendor", ColumnType::String, ColumnRole::Attr, false),
+            ],
+        );
+        machines.qualifiers.cardinality = Cardinality::Bag;
+        machines.qualifiers.completeness = if complete {
+            Completeness::Complete
+        } else {
+            Completeness::Incomplete
+        };
+        sample_sources().with("machines", machines)
+    }
+
+    #[test]
+    fn lookup_into_a_bag_is_a_bag() {
+        for op in ["lookup", "lookup_total"] {
+            let t = table_of(
+                pipe_ty(
+                    &bag_machines(true),
+                    &format!("readings |> {op} machines (|_, r| r.machine)"),
+                )
+                .expect("ok"),
+            );
+            assert_eq!(t.qualifiers.cardinality, Cardinality::Bag);
+            // A singletons left side and a complete right bag: whole.
+            assert_eq!(t.qualifiers.completeness, Completeness::Complete);
+        }
+    }
+
+    #[test]
+    fn lookup_into_a_partial_bag_is_partial() {
+        let t = table_of(
+            pipe_ty(
+                &bag_machines(false),
+                "readings |> lookup machines (|_, r| r.machine)",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(t.qualifiers.completeness, Completeness::Incomplete);
+        // So a reducer downstream carries the obligation.
+        let errs = pipe_ty(
+            &bag_machines(false),
+            "readings |> lookup machines (|_, r| r.machine) \
+             |> map_bags |k, b| (.n = #b.vendor)",
+        )
+        .expect_err("partial");
+        assert!(errs[0].message.contains("needs completeness"));
     }
 
     #[test]

@@ -4,7 +4,8 @@ Most programs need a value that lives in a different table: the region of the
 site a machine stands on, the hours of the machine a repair was made on, the
 average of the group a row belongs to.  `lookup` brings it in.  For each row
 of the input, it computes a key, finds the row with that key in another
-table, and adds that row's columns to the input row.  `lookup_total` does the
+table, and adds that row's columns to the input row (if the other table
+has several rows at the key, the input row is repeated once for each).  `lookup_total` does the
 same, but keeps only the rows that found a match.
 
 This part of the book is about splitting tables without leaking information
@@ -139,27 +140,60 @@ Dropping rows has one more consequence: the input's bags can lose rows.
 `lookup` keeps every row, so a fact like the `exhaustive` axis of
 [pivoting](../transforming/pivot.md) survives it, while `lookup_total`
 forfeits that fact.  Completeness (see
-[Views](../transforming/views.md#aggregating-over-a-bag)) survives both, so
-a reducing `map_bags` after either needs no new `assume` if none was needed
-before.
+[Views](../transforming/views.md#aggregating-over-a-bag)) survives both when
+the table looked into has one row per key, so a reducing `map_bags` after
+either needs no new `assume` if none was needed before.  Looking into a bag
+is the exception, covered [below](#looking-into-a-bag).
 
 ## What comes out
 
-- **The key is the input's key.**  The output has one row per input row
-  (`lookup`) or at most one (`lookup_total`), under the same key, so the
-  input's cardinality is kept.
+- **The key is the input's key.**  Every output row stays under the key of
+  the input row it came from.
 - **The looked-up table's non-key columns are added.**  Its key column is
   not, since the input already holds that value in whatever column the key
   lambda read (`site` above).
 - **Names must not clash.**  An added column may not share its name with
   any column of the input, key or not.
-- **The table looked into must have at most one row per key.**  A store or
-  registry with an `attr` block qualifies, and so does a view that reduces
-  each key to one row.  A bag (`attr*`, or a view that keeps several rows
-  per key) does not: a key that matches two rows has no single row to add.
-  The checker does not reject this yet, and `mensura run` fails with
-  `join target ... is not keyed` as soon as a looked-up key has two rows.
-  Reduce the bag with `map_bags` first.
+- **Cardinality depends on the table looked into.**  When it has at most
+  one row per key (a store or registry with an `attr` block, or a view that
+  reduces each key to one row), each input row matches at most once, and
+  the input's cardinality is kept.  When it is a bag, an input row is
+  repeated once per matching row, and the result is a bag.
+
+### Looking into a bag
+
+```mensura
+{{#include ../examples/lookup-bag.mensura}}
+```
+
+`inspections` holds several scores per site.  With scores 7.5 and 4.0 at
+`s1`, 9.0 at `s2`, and the machines of the first example:
+
+| `inspected`: id | site | score |
+| --- | --- | --- |
+| m1 | s1 | 7.5 |
+| m1 | s1 | 4.0 |
+| m2 | s2 | 9.0 |
+
+`m1` appears twice, once per inspection of its site, so `inspected` is a
+bag keyed by machine; `m3` is dropped because `lookup_total` found no
+match (`lookup` would keep it once, with `score` missing).  To get back to
+one row per machine, reduce the bag with `map_bags`, as
+`worst_inspection` does:
+
+| `worst_inspection`: id | worst |
+| --- | --- |
+| m1 | 4.0 |
+| m2 | 9.0 |
+
+A reducer needs every bag to be whole.  The bags of a lookup into a bag are
+whole when both tables' bags are: here `machines` has one row per machine
+and `inspections` is a registry, so `worst_inspection` needs no
+`assume { complete }`.  Look into a bag *store* instead and the reducer
+asks for one, because the store does not promise its bags are whole.
+
+If you want one value per key from the table looked into rather than one
+row per match, reduce it first and look into the reduced view.
 
 ### Adapting the table looked into
 

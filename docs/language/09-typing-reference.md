@@ -776,7 +776,9 @@ a non-functional right table multiplies rows in, raising the bound to `bag`.
 Totality:
 `lookup` makes the added right columns **optional** (an unmatched left row is
 kept with them missing); `lookup_total` drops unmatched rows and adds no
-optionality.  Completeness: preserved on the left.  Lineage: preserved.  Tier A
+optionality.  Completeness: preserved on the left when the right table is
+`singletons`; against a `bag`, the result is complete only when both sides'
+fibers are whole (complete, or `singletons`).  Lineage: preserved.  Tier A
 (`lookup_splitSafe`, `lookupTotal_splitSafe`, `lookup_preservesDisjoint`,
 `lookupTotal_preservesDisjoint`).
 
@@ -1190,7 +1192,7 @@ the full key.
 | `map_bags` | cols := return | `singletons` or `bag` (per return) | as ret. | pres.; **demanded** by the reducing shape on a `bag` input | carried | A | `fiberMap_splitSafe`, `fiberCompleteWrt_of_functional` |
 | `promote` | cols join key | graded: pres.; a fitting grading promotes `bag` -> `singletons` | pres. | re-derived: `Complete` at graded `singletons`, pres. at `bag` | carried | A | `promote_splitSafe`, `promote_functional`, `fiberCompleteWrt_of_functional` |
 | `demote` | key cols -> non-key | graded: **-> bag** on a genuine coarsening; a round trip re-derives `singletons` | pres. | re-derived: **cleared** on a genuine coarsening, `Complete` at graded `singletons` or when every demoted column is an `exhaustive` axis | **dropped** | B | `demote_not_preservesDisjoint`, `demote_promote`, `fiberCompleteWrt_of_functional`, `demote_fiberCompleteWrt_of_exhaustive`; the clearing arm is conservative (ADR 0035) |
-| `lookup` | + right cols | pres. if right `singletons`, else `bag` | right **optional** | pres. left | carried | A | `lookup_splitSafe` |
+| `lookup` | + right cols | pres. if right `singletons`, else `bag` | right **optional** | pres. left; against a `bag`, iff both sides whole | carried | A | `lookup_splitSafe` |
 | `lookup_total` | + right cols | pres. if right `singletons`, else `bag` | pres. | pres. left | carried | A | `lookupTotal_splitSafe` |
 | `split` | unchanged | unchanged | unchanged | unchanged | adds branches | A | `split_disjoint` |
 | `union` | unchanged | `singletons` if disjoint, else `bag` | pres. | iff both | unions tags | A | `union_split` |

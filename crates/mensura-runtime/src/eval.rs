@@ -1629,8 +1629,9 @@ enum JoinKind {
 }
 
 /// `lookup` / `lookup_total right (|k, r| key)` (section 6.4): join a fixed
-/// right table by a key computed over the left row.  The right table is a
-/// store (keyed, single key column), so at most one row matches.
+/// right table by a key computed over the left row.  The right table has a
+/// single key column; each of its rows at the key matches, so a bag right
+/// table yields one output row per match.
 fn eval_join(
     env: &BTreeMap<String, TableVal>,
     input: SourceTable,
@@ -1649,11 +1650,10 @@ fn eval_join(
     if right.key_len() != 1 {
         return internal("a join's right table must have a single key column");
     }
-    let mut by_key: BTreeMap<KeyVal, &[Value]> = BTreeMap::new();
+    // A bag right table holds several rows at a key; each one matches.
+    let mut by_key: BTreeMap<KeyVal, Vec<&[Value]>> = BTreeMap::new();
     for row in &right.rows {
-        if by_key.insert(key_of(&row[0])?, &row[1..]).is_some() {
-            return internal(format!("join target `{right_name}` is not keyed"));
-        }
+        by_key.entry(key_of(&row[0])?).or_default().push(&row[1..]);
     }
 
     let (params, key_body) = lambda_parts(&[key_arg], 2)?;
@@ -1662,10 +1662,12 @@ fn eval_join(
         let scope = row_scope(&input, params[0], params[1], row);
         let key = key_of(&eval_value(&scope, key_body)?)?;
         match (by_key.get(&key), kind) {
-            (Some(right_vals), _) => {
-                let mut out = row.clone();
-                out.extend(right_vals.iter().cloned());
-                rows.push(out);
+            (Some(matches), _) => {
+                for right_vals in matches {
+                    let mut out = row.clone();
+                    out.extend(right_vals.iter().cloned());
+                    rows.push(out);
+                }
             }
             (None, JoinKind::Left) => {
                 let mut out = row.clone();
@@ -3438,6 +3440,47 @@ mod tests {
         assert_eq!(rows[0][0], Value::String("m1".into()));
         // By name: hours, region, site.
         assert_eq!(rows[0][2], Value::String("north".into()));
+    }
+
+    #[test]
+    fn lookup_into_a_bag_adds_one_row_per_match() {
+        let stores = format!(
+            "{FLEET}
+            store site_log {{
+              unit {{ Site }}
+              attr* {{ note: string }}
+            }}"
+        );
+        let mut data = fleet_rows();
+        data.push((
+            "site_log",
+            vec![
+                vec![Value::String("s1".into()), Value::String("a".into())],
+                vec![Value::String("s1".into()), Value::String("b".into())],
+            ],
+        ));
+        let rows = eval_over(
+            &stores,
+            r#"view logged { machines |> lookup site_log (|_, r| r.site) }"#,
+            &data,
+        );
+        // `m1` matches both notes; `m2` matches none and keeps one row.
+        // By name: hours, note, site.
+        let notes: Vec<_> = rows.iter().map(|r| (r[0].clone(), r[2].clone())).collect();
+        assert_eq!(
+            notes,
+            vec![
+                (Value::String("m1".into()), Value::String("a".into())),
+                (Value::String("m1".into()), Value::String("b".into())),
+                (Value::String("m2".into()), Value::Missing),
+            ]
+        );
+        let total = eval_over(
+            &stores,
+            r#"view logged { machines |> lookup_total site_log (|_, r| r.site) }"#,
+            &data,
+        );
+        assert_eq!(total.len(), 2);
     }
 
     const READINGS: &str = r#"

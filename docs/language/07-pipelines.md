@@ -245,7 +245,10 @@ right table with several rows per key multiplies them in, raising the bound
 to `bag`.  Totality:
 `lookup` makes the added right columns **optional**, since an unmatched left
 row is kept with them missing; `lookup_total` drops unmatched rows, so it adds no
-optionality.  Completeness: preserved on the left.  Tier A
+optionality.  Completeness: preserved on the left when the right table is
+`singletons`; against a `bag`, the result is complete only when both sides'
+fibers are whole (complete, or `singletons`), since a partial right bag
+leaves holes in every fiber that gathers it.  Tier A
 (`lookup_splitSafe`, `lookupTotal_splitSafe`).
 
 ### `split` / `union` - partition and merge

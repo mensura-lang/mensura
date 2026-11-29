@@ -1,0 +1,33 @@
+// Accept: a lookup into a bag adds one row per match, so its result is a
+// bag.  Into a registry, whose bags are whole, a reducer downstream needs no
+// establish step; into a store, it needs one.
+import bag
+
+unit Site { code: string }
+unit Machine { id: string }
+
+store machines {
+  unit { Machine }
+  attr { site: string }
+}
+
+registry inspections {
+  unit { Site }
+  attr* { score: real }
+}
+
+store notes {
+  unit { Site }
+  attr* { text: string }
+}
+
+view worst_inspection {
+  machines |> lookup_total inspections (|_, r| r.site)
+           |> map_bags |k, b| (.worst = bag.min b.score)
+}
+
+view note_count {
+  machines |> lookup_total notes (|_, r| r.site)
+           |> assume { complete }
+           |> map_bags |k, b| (.n = #b.text)
+}
