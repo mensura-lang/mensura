@@ -250,9 +250,10 @@ impl Config {
         })?;
         if !addr.ip().is_loopback() && self.principals.is_empty() {
             return Err(ConfigError::Invalid(format!(
+                // ADR 0045.
                 "`listen` binds the non-loopback address {addr} but no principal is \
                  configured; every request but `health` needs a credential, so \
-                 this would serve nothing but expose the instance (ADR 0045)"
+                 this would serve nothing but expose the instance"
             )));
         }
         self.limits.min_position_wait()?;
@@ -308,8 +309,9 @@ impl DatabaseTarget {
     pub fn parse(address: &str) -> Result<DatabaseTarget, ConfigError> {
         if address.starts_with("postgres://") || address.starts_with("postgresql://") {
             return Err(ConfigError::Invalid(
+                // ADR 0045.
                 "`database` is a Postgres address; this build serves embedded SQLite \
-                 only, and the Postgres backend is the next slice (ADR 0045)"
+                 only, and the Postgres backend is the next slice"
                     .to_string(),
             ));
         }

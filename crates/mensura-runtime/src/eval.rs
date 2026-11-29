@@ -382,6 +382,10 @@ fn apply_op(
         )?)),
         "unpivot" => Ok(TableVal::Table(eval_unpivot(expect_table(input)?, args)?)),
         "pivot" => Ok(TableVal::Table(eval_pivot(expect_table(input)?, args)?)),
+        // `assume { confined }` follows a `split` and passes its pair
+        // through (ADR 0048 decision 5); every other claim is about one
+        // table.  Claims are compile-time facts, so the data is unchanged.
+        "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
         "assume" | "completeness_check" => Ok(TableVal::Table(expect_table(input)?)),
         "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
         "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
@@ -3327,6 +3331,19 @@ mod tests {
             rest,
             vec![Value::String("m2".into()), Value::String("m3".into())]
         );
+    }
+
+    #[test]
+    fn assume_confined_passes_the_pair_through() {
+        // ADR 0048 decision 5: a claim changes no data.
+        let ids = split_side_ids(
+            r#"view claimed {
+                 let (hit, _) = machines |> split |k| k.id == "m1"
+                                         |> assume { confined };
+                 hit
+               }"#,
+        );
+        assert_eq!(ids, vec![Value::String("m1".into())]);
     }
 
     #[test]

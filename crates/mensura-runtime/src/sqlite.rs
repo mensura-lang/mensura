@@ -225,9 +225,10 @@ impl StorageBackend for SqliteBackend {
             && grain < current
         {
             return Err(StorageError::Refused(format!(
+                // ADR 0041.
                 "a closure floor only advances: `{store}.{column}` already \
                  stands at {}, and lowering it to {point} would reopen \
-                 windows already reported final (ADR 0041)",
+                 windows already reported final",
                 render_point(&ColumnType::Instant, current)
             )));
         }
