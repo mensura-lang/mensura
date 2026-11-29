@@ -187,12 +187,17 @@ A disjointness fact is *consumed* by an operation that is only leak-free over
 disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
 (ADR 0023).  Two sites consume it:
 
-- The learning and validation operations (model `fit` on one table,
-  `evaluate`/`predict` on another) demand that the two tables are disjoint, so
-  that a metric computed on the evaluation table is not contaminated by the
-  training table.  These operations are not yet specified in the algebra
-  documents; when they are, the disjointness demand is their defining
-  precondition, the direct analogue of the reducer's completeness demand.
+- The learning and validation operations (model `fit` on a table `A`,
+  `evaluate`/`predict` on a table `B`) demand a split `S` at which `B`'s
+  rows lie on one side, disjoint from `A`, and `A` is **confined** to the
+  other (the next section), so that a metric computed on the evaluation
+  table is not contaminated by the training table.  The demand is
+  asymmetric: `B` may depend on `A`'s side, since applying statistics
+  fitted on the training side is what a fitted model does, but `A` may not
+  depend on `B`'s (`docs/decisions/0048-reach-and-self-derived-lookups.md`
+  decision 4).  These operations are not yet specified in the algebra
+  documents; when they are, this demand is their defining precondition,
+  the direct analogue of the reducer's completeness demand.
 - `union` consumes a disjointness fact to *preserve* a cardinality guarantee:
   binding disjoint inputs keeps `singletons`, binding overlapping inputs
   raises the bound to `bag` (`07-pipelines.md`, the `split` / `union` entry).
@@ -200,6 +205,55 @@ disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
 An operation that demands disjointness type-checks only when the fact is in
 scope, established by one of the four mechanisms above and propagated, intact,
 to the point of use.
+
+## Confinement
+
+Disjointness catches a key that lands on both sides of a split.  It does
+not catch the most common leak in practice, in which no key is shared at
+all: a statistic computed from the whole table, joined back, and then
+split.
+
+```mensura
+view cohort_mean {
+  patients |> demote id
+           |> assume { complete }
+           |> map_bags |k, b| (.total_age = bag.sum b.age)
+}
+
+view features {
+  let (train, test) = patients |> lookup cohort_mean (|k, r| k.cohort)
+                               |> split |k| k.id < 500;
+  train
+}
+```
+
+`train` and `test` are disjoint, yet every training row carries a value
+computed from test patients' ages.  The fact that sees this is **reach**
+(ADR 0048), a qualifier beside lineage.  Lineage records which splits a
+table's *rows* passed through, and is rightly dropped at `demote`; reach
+records which splits its *values* were computed from, and must survive
+`demote`, since that is how a statistic is built.  A table is confined to
+a side of a split when its values depend on that side's rows only.
+
+- **Established.**  A store touches no split.  A `split` confines each
+  side to itself, unless a self-derived lookup upstream gathered values
+  across the predicate: then both sides touch both.
+- **Exact, not a ban.**  A lookup against a statistic built from the same
+  table by `demote` to the lookup key and a per-key reduction is leak-free
+  on every split whose predicate reads only that key
+  (`lookup_demote_aggregate_split` in `formal/Mensura/SelfLookup.lean`).
+  Splitting the example by `k.cohort` instead confines each side, and a
+  statistic fitted on `train` stays confined to `train`.
+- **Propagated.**  Unary stages carry it, `union` and the two-input stages
+  (`lookup`, `lookup_total`, `dense`) merge it, and a statistic computed
+  upstream of a split and looked up into one side makes that side touch
+  both, unless the split is aligned with it.
+- **Claimed.**  `assume { confined }`, directly after the `split`, asserts
+  what the checker cannot derive.
+
+Nothing rejects a confinement failure until the learning operations exist:
+building and splitting a contaminated table is not an error, and
+recombining its sides is the identity.  The ADR has the full rules.
 
 ## Decidability and the key-change cliff
 

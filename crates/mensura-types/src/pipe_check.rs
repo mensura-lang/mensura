@@ -9,7 +9,7 @@
 //! Like `resolve` and `expr_check`, it collects all diagnostics rather than
 //! failing fast.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mensura_syntax::{BinOp, Block, Expr, ExprKind, RecordItem, Span, Stmt};
 
@@ -17,6 +17,7 @@ use crate::expr_check::{
     Context, Optionality, Ty, TypeError, combiner_has_identity, field_reduction, type_expr,
 };
 use crate::model::ColumnType;
+use crate::reach::{Reach, Shape, key_reads, single_projection};
 use crate::record::{Clash, Elaborated, elaborate, spread_path};
 use crate::suggest::suffix;
 use crate::table::{
@@ -202,6 +203,12 @@ fn dispatch_op(
     input: PipeTy,
     span: Span,
 ) -> Result<PipeTy, Vec<TypeError>> {
+    // Reach is computed centrally (ADR 0048): every handler carries its
+    // input's, and the rules below replace it, so one place holds them all.
+    let before = match &input {
+        PipeTy::Table(t) => (t.qualifiers.reach.clone(), None),
+        PipeTy::Pair(a, b) => (a.qualifiers.reach.clone(), Some(b.qualifiers.reach.clone())),
+    };
     let result = match op {
         "promote" => op_promote(input, args, span),
         "demote" => op_demote(input, args, span),
@@ -249,6 +256,7 @@ fn dispatch_op(
             ))
         }
     }?;
+    let result = propagate_reach(sources, op, args, before, result, span);
     // Gradings are transformed only where a witness backs the transform
     // (ADR 0024): the key moves derive cardinality from them, the
     // content-identity stages carry them, and `window` extends each of
@@ -276,6 +284,91 @@ fn dispatch_op(
         "map_bags" | "assume" | "completeness_check" | "dense" | "demote" => result,
         _ => clear_grid_facts(result),
     })
+}
+
+/// The identity of a `split` site: its stage's source position, which
+/// lineage and reach share.
+fn split_id(span: Span) -> SplitId {
+    SplitId(span.start as u32)
+}
+
+fn key_columns(table: &TableType) -> Vec<String> {
+    table.content.key.iter().map(|c| c.name.clone()).collect()
+}
+
+/// Replace the output's reach by the rule of ADR 0048 for `op`, from the
+/// reach of its input (`before`, two for a pair) and of the table it names,
+/// for `lookup`, `lookup_total`, and `dense`.  The handler has already
+/// checked the stage, so a lookup that fails here cannot happen; the
+/// fallbacks keep the function total rather than assert it.
+fn propagate_reach(
+    sources: &Sources,
+    op: &str,
+    args: &[&Expr],
+    before: (Reach, Option<Reach>),
+    output: PipeTy,
+    span: Span,
+) -> PipeTy {
+    let (input, second) = before;
+    let named = |arg: Option<&&Expr>| match arg.map(|a| &a.kind) {
+        Some(ExprKind::Name(name)) => match sources.get(name) {
+            Some(PipeTy::Table(t)) => Some(t.qualifiers.reach.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    match output {
+        PipeTy::Pair(mut a, mut b) => {
+            // `assume { confined }` set its sides itself; `split` is the
+            // only other stage that yields a pair.
+            if op == "split" {
+                let reads = match args {
+                    [arg] => match &arg.kind {
+                        ExprKind::Lambda { params, body, .. } if params.len() == 1 => {
+                            key_reads(&params[0].name, body, &key_columns(&a))
+                        }
+                        _ => BTreeSet::new(),
+                    },
+                    _ => BTreeSet::new(),
+                };
+                let (left, right) = input.split(split_id(span), reads);
+                a.qualifiers.reach = left;
+                b.qualifiers.reach = right;
+            }
+            PipeTy::Pair(a, b)
+        }
+        PipeTy::Table(mut t) => {
+            let shape = Shape {
+                key: t.key_names(),
+                columns: t
+                    .content
+                    .key
+                    .iter()
+                    .chain(&t.content.columns)
+                    .map(|c| c.name.clone())
+                    .collect(),
+            };
+            t.qualifiers.reach = match op {
+                "union" => Reach::union(&input, second.as_ref().unwrap_or(&input), &shape),
+                "lookup" | "lookup_total" => {
+                    let right = named(args.first()).unwrap_or_default();
+                    let projected = match args.get(1).map(|a| &a.kind) {
+                        Some(ExprKind::Lambda { params, body, .. }) if params.len() == 2 => {
+                            single_projection(&params[0].name, body, &key_columns(&t))
+                        }
+                        _ => None,
+                    };
+                    Reach::lookup(&input, &right, projected.as_deref(), &shape)
+                }
+                "dense" => {
+                    let population = named(args.get(1)).unwrap_or_default();
+                    Reach::dense(&input, &population, &shape)
+                }
+                _ => input.unary(op, &shape),
+            };
+            PipeTy::Table(t)
+        }
+    }
 }
 
 /// Drop the completed-grid and single-fold facts (ADR 0038), the
@@ -416,6 +509,8 @@ fn op_join(
             reductions: Reductions::new(),
             contracts: Vec::new(),
             lineage: left.qualifiers.lineage,
+            // Set by `dispatch_op` from both inputs (ADR 0048).
+            reach: left.qualifiers.reach,
         },
     }))
 }
@@ -475,6 +570,7 @@ fn op_flat_map(
             reductions: Reductions::new(),
             contracts: Vec::new(),
             lineage: table.qualifiers.lineage,
+            reach: table.qualifiers.reach,
         },
     }))
 }
@@ -896,6 +992,7 @@ fn op_map_bags(
             reductions,
             contracts: Vec::new(),
             lineage: table.qualifiers.lineage,
+            reach: table.qualifiers.reach,
         },
     }))
 }
@@ -1088,8 +1185,7 @@ fn op_split(
             body.span,
         ));
     }
-    let id = SplitId(span.start as u32);
-    let (left, right) = table.qualifiers.lineage.split(id);
+    let (left, right) = table.qualifiers.lineage.split(split_id(span));
     Ok(PipeTy::Pair(
         split_side(&table, left),
         split_side(&table, right),
@@ -1156,6 +1252,8 @@ fn op_union(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Typ
             reductions: Reductions::new(),
             contracts: Vec::new(),
             lineage: a.qualifiers.lineage.union(&b.qualifiers.lineage),
+            // Set by `dispatch_op` from both inputs (ADR 0048).
+            reach: a.qualifiers.reach,
         },
     }))
 }
@@ -1180,6 +1278,8 @@ fn split_side(table: &TableType, lineage: Lineage) -> TableType {
             reductions: Reductions::new(),
             contracts: Vec::new(),
             lineage,
+            // Set by `dispatch_op` with the split's facts (ADR 0048).
+            reach: table.qualifiers.reach.clone(),
         },
     }
 }
@@ -2516,12 +2616,15 @@ fn op_pivot(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Typ
 /// `complete`. In M1 the only consumable obligation is completeness, so that is
 /// the only claim accepted.
 fn op_assume(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<TypeError>> {
-    let mut table = expect_table(input, span)?;
     let [block_arg] = args else {
         return Err(error("`assume` takes a `{ ... }` block of claims", span));
     };
     let ExprKind::Block(block) = &block_arg.kind else {
         return Err(error("`assume` expects a `{ ... }` block", block_arg.span));
+    };
+    let mut table = match input {
+        PipeTy::Pair(a, b) => return assume_confined(a, b, block, span),
+        PipeTy::Table(t) => t,
     };
     let mut errs = Vec::new();
     for stmt in &block.stmts {
@@ -2538,8 +2641,15 @@ fn op_assume(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
                 ExprKind::Name(claim) if claim == "arranged" => {
                     table.qualifiers.arranged = Arranged::Assumed;
                 }
+                ExprKind::Name(claim) if claim == "confined" => errs.push(te(
+                    "`confined` is a claim about a `split`'s two sides, so it \
+                     belongs directly after the `split`, before the pair is \
+                     taken apart (ADR 0048 decision 5)",
+                    e.span,
+                )),
                 _ => errs.push(te(
-                    "`assume` accepts the claims `complete` and `arranged`",
+                    "`assume` accepts the claims `complete`, `arranged`, and, \
+                     directly after a `split`, `confined`",
                     e.span,
                 )),
             },
@@ -2559,6 +2669,57 @@ fn op_assume(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
     }
     if errs.is_empty() {
         Ok(PipeTy::Table(table))
+    } else {
+        Err(errs)
+    }
+}
+
+/// `assume { confined }` directly after a `split` (ADR 0048 decision 5):
+/// each side touches only itself at that split, a fact the checker could
+/// not derive because a cross-row group of the input is not aligned with
+/// the predicate.  The only claim a pair admits: the others are about one
+/// table.
+fn assume_confined(
+    mut a: TableType,
+    mut b: TableType,
+    block: &Block,
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
+    let mut errs = Vec::new();
+    let mut claimed = false;
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(e) if matches!(&e.kind, ExprKind::Name(c) if c == "confined") => {
+                claimed = true;
+            }
+            Stmt::Expr(e) => errs.push(te(
+                "over a pair, `assume` accepts only `confined`; claim the \
+                 others of each side once the pair is taken apart",
+                e.span,
+            )),
+            Stmt::Let { value, .. } | Stmt::LetPair { value, .. } => errs.push(te(
+                "`assume` blocks hold claims, not `let` bindings",
+                value.span,
+            )),
+            Stmt::Assert(e) => errs.push(te(
+                "use `completeness_check` for `assert`, not `assume`",
+                e.span,
+            )),
+        }
+    }
+    if claimed && errs.is_empty() {
+        match Reach::assume_confined(&a.qualifiers.reach, &b.qualifiers.reach) {
+            Ok((left, right)) => {
+                a.qualifiers.reach = left;
+                b.qualifiers.reach = right;
+            }
+            Err(message) => errs.push(te(message, span)),
+        }
+    } else if !claimed && errs.is_empty() {
+        errs.push(te("`assume` over a pair claims `confined`", block.span));
+    }
+    if errs.is_empty() {
+        Ok(PipeTy::Pair(a, b))
     } else {
         Err(errs)
     }
@@ -2805,7 +2966,8 @@ pub fn type_view(sources: &Sources, body: &Block) -> Result<TableType, Vec<TypeE
 mod tests {
     use super::*;
     use crate::model::{Column as StorageColumn, ColumnRole, ColumnType, Schema};
-    use crate::table::Cardinality;
+    use crate::reach::{Group, Touched};
+    use crate::table::{Cardinality, Side};
     use mensura_syntax::StoreKind;
 
     fn scol(name: &str, ty: ColumnType, role: ColumnRole, optional: bool) -> StorageColumn {
@@ -5150,5 +5312,278 @@ mod tests {
                 errs.iter().map(|e| &e.message).collect::<Vec<_>>()
             );
         }
+    }
+
+    // ---- Reach (ADR 0048) ----
+
+    /// `patients` keyed by `(cohort, id)`, the ADR 0048 Context store, with
+    /// `cohort_mean`, the per-cohort statistic built from it, as a view.
+    fn patient_sources() -> Sources {
+        let patients = from_cols(
+            "patients",
+            "Patient",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("age", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+        );
+        let s = sample_sources().with("patients", patients);
+        let mean = table_of(pipe_ty(&s, COHORT_MEAN).expect("the statistic checks"));
+        s.with("cohort_mean", mean)
+    }
+
+    const COHORT_MEAN: &str = "patients |> demote id |> assume { complete } \
+                               |> map_bags |k, b| (.total_age = bag.sum b.age)";
+
+    /// The one split a table's values depend on, and the sides touched.
+    fn only_split(t: &TableType) -> (SplitId, Touched) {
+        let splits = &t.qualifiers.reach.splits;
+        assert_eq!(splits.len(), 1, "expected one split, got {splits:?}");
+        let (id, s) = splits.iter().next().expect("one split");
+        (*id, s.touched)
+    }
+
+    fn view_side(s: &Sources, body: &str) -> TableType {
+        let body = view_body(&format!("view v {{ {body} }}"));
+        type_view(s, &body).expect("the view checks")
+    }
+
+    fn pair_of(pipe: PipeTy) -> (TableType, TableType) {
+        match pipe {
+            PipeTy::Pair(a, b) => (a, b),
+            PipeTy::Table(_) => panic!("expected a pair"),
+        }
+    }
+
+    #[test]
+    fn a_store_is_its_own_root_and_touches_nothing() {
+        let s = patient_sources();
+        let t = table_of(pipe_ty(&s, "patients").expect("ok"));
+        let r = &t.qualifiers.reach;
+        assert_eq!(r.roots, BTreeSet::from(["patients".to_string()]));
+        assert!(r.splits.is_empty() && r.groups.is_empty());
+        assert_eq!(
+            r.intact,
+            BTreeSet::from(["cohort".to_string(), "id".to_string()])
+        );
+    }
+
+    #[test]
+    fn the_statistic_carries_a_gather_through_assume() {
+        // Review fix: the content-identity stages keep the gather, or the
+        // Context's own `cohort_mean` would get an opaque group.
+        let s = patient_sources();
+        let t = table_of(pipe_ty(&s, COHORT_MEAN).expect("ok"));
+        assert_eq!(
+            t.qualifiers.reach.gather,
+            Some(BTreeSet::from(["cohort".to_string()]))
+        );
+    }
+
+    #[test]
+    fn a_whole_table_statistic_split_by_entity_touches_both_sides() {
+        // The Context leak: disjoint, and not confined.
+        let s = patient_sources();
+        let (train, test) = pair_of(
+            pipe_ty(
+                &s,
+                "patients |> lookup cohort_mean (|k, r| k.cohort) |> split |k| k.id < 500",
+            )
+            .expect("building and splitting a contaminated table is not an error"),
+        );
+        assert!(train.qualifiers.lineage.disjoint(&test.qualifiers.lineage));
+        assert_eq!(only_split(&train).1, Touched::Both);
+        assert_eq!(only_split(&test).1, Touched::Both);
+        assert_eq!(
+            train.qualifiers.reach.groups,
+            BTreeSet::from([Group::Fields(BTreeSet::from(["cohort".to_string()]))])
+        );
+    }
+
+    #[test]
+    fn a_split_aligned_with_the_statistic_confines_each_side() {
+        // `lookup_demote_aggregate_split`: split by the lookup key, each
+        // side's means come only from its own cohorts.
+        let s = patient_sources();
+        let (north, rest) = pair_of(
+            pipe_ty(
+                &s,
+                "patients |> lookup cohort_mean (|k, r| k.cohort) \
+                 |> split |k| k.cohort == \"north\"",
+            )
+            .expect("ok"),
+        );
+        let (id, touched) = only_split(&north);
+        assert_eq!(touched, Touched::Left);
+        assert_eq!(north.qualifiers.reach.confined_to(id), Some(Side::Left));
+        assert_eq!(rest.qualifiers.reach.confined_to(id), Some(Side::Right));
+    }
+
+    #[test]
+    fn a_fixed_right_table_adds_no_group() {
+        // `lookup_splitSafe`: a right table sharing no root is fixed.
+        let s = sample_sources();
+        let (lo, _) = pair_of(
+            pipe_ty(
+                &s,
+                "readings |> lookup machines (|k, r| r.machine) |> split |k| k.ts > 100",
+            )
+            .expect("ok"),
+        );
+        let r = &lo.qualifiers.reach;
+        assert!(r.groups.is_empty());
+        assert_eq!(
+            r.roots,
+            BTreeSet::from(["machines".to_string(), "readings".to_string()])
+        );
+        assert_eq!(only_split(&lo).1, Touched::Left);
+    }
+
+    #[test]
+    fn a_statistic_fitted_on_train_stays_confined_to_train() {
+        // Reach survives `demote`, unlike lineage.
+        let s = patient_sources();
+        let prelude = "let (train, test) = patients |> split |k| k.id < 500; \
+                       let fitted = train |> demote id |> assume { complete } \
+                       |> map_bags |k, b| (.total_age = bag.sum b.age);";
+        let fitted = view_side(&s, &format!("{prelude} fitted"));
+        assert_eq!(fitted.qualifiers.lineage, Lineage::root());
+        assert_eq!(only_split(&fitted).1, Touched::Left);
+        // Applied to its own side, still confined.
+        let train = view_side(
+            &s,
+            &format!("{prelude} train |> lookup fitted (|k, r| k.cohort)"),
+        );
+        assert_eq!(only_split(&train).1, Touched::Left);
+        // Applied to the other side, it touches both: which the demand of
+        // decision 4 allows, since that is what a fitted model does.
+        let test = view_side(
+            &s,
+            &format!("{prelude} test |> lookup fitted (|k, r| k.cohort)"),
+        );
+        assert_eq!(only_split(&test).1, Touched::Both);
+    }
+
+    #[test]
+    fn a_statistic_from_the_whole_applied_to_one_side_touches_both() {
+        // Decision 3, the upstream-statistic rule.
+        let s = patient_sources();
+        let by_entity = view_side(
+            &s,
+            "let (train, _) = patients |> split |k| k.id < 500; \
+             train |> lookup cohort_mean (|k, r| k.cohort)",
+        );
+        assert_eq!(only_split(&by_entity).1, Touched::Both);
+        // On a split aligned with the statistic's gather, the confinement
+        // survives: the same theorem read from the other end.
+        let by_cohort = view_side(
+            &s,
+            "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
+             north |> lookup cohort_mean (|k, r| k.cohort)",
+        );
+        assert_eq!(only_split(&by_cohort).1, Touched::Left);
+    }
+
+    #[test]
+    fn a_reused_key_name_is_not_the_gathered_field() {
+        // Review fix: `demote cohort`, rewrite it, `promote cohort` reuses
+        // the name for other values, so the split by it is not aligned
+        // with the statistic gathered along the original `cohort`.
+        let s = patient_sources();
+        let (a, _) = pair_of(
+            pipe_ty(
+                &s,
+                "patients |> demote cohort \
+                 |> flat_map |k, r| (...r, .cohort = \"x\") \
+                 |> promote cohort \
+                 |> lookup cohort_mean (|k, r| k.cohort) \
+                 |> split |k| k.cohort == \"north\"",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(a.qualifiers.reach.groups, BTreeSet::from([Group::Opaque]));
+        assert_eq!(only_split(&a).1, Touched::Both);
+    }
+
+    #[test]
+    fn rewriting_a_groups_field_makes_the_group_opaque() {
+        // A `demote` alone keeps the field intact, so the group survives a
+        // round trip; a stage that can rewrite the attribute ends it.
+        let s = patient_sources();
+        let group = |src: &str| {
+            table_of(pipe_ty(&s, src).expect("ok"))
+                .qualifiers
+                .reach
+                .groups
+        };
+        let joined = "patients |> lookup cohort_mean (|k, r| k.cohort) |> demote cohort";
+        assert_eq!(
+            group(&format!("{joined} |> promote cohort")),
+            BTreeSet::from([Group::Fields(BTreeSet::from(["cohort".to_string()]))])
+        );
+        assert_eq!(
+            group(&format!(
+                "{joined} |> flat_map |k, r| (...r, .cohort = \"x\")"
+            )),
+            BTreeSet::from([Group::Opaque])
+        );
+    }
+
+    #[test]
+    fn recombining_the_sides_touches_both() {
+        let s = patient_sources();
+        let t = table_of(pipe_ty(&s, "patients |> split |k| k.id < 500 |> union").expect("ok"));
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
+    #[test]
+    fn assume_confined_claims_what_the_split_cannot_derive() {
+        let s = patient_sources();
+        let (train, test) = pair_of(
+            pipe_ty(
+                &s,
+                "patients |> lookup cohort_mean (|k, r| k.cohort) \
+                 |> split |k| k.id < 500 |> assume { confined }",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(only_split(&train).1, Touched::Left);
+        assert_eq!(only_split(&test).1, Touched::Right);
+    }
+
+    #[test]
+    fn assume_confined_must_follow_the_split() {
+        let s = patient_sources();
+        let errs = pipe_ty(&s, "(patients, patients) |> assume { confined }")
+            .expect_err("a tuple is not a split");
+        assert!(errs[0].message.contains("follow the `split` directly"));
+        let errs = pipe_ty(&s, "patients |> assume { confined }").expect_err("not a pair");
+        assert!(errs[0].message.contains("before the pair is taken apart"));
+        let errs = pipe_ty(&s, "patients |> split |k| k.id < 5 |> assume { complete }")
+            .expect_err("only `confined` over a pair");
+        assert!(errs[0].message.contains("accepts only `confined`"));
+    }
+
+    #[test]
+    fn dense_takes_the_populations_reach() {
+        let s = windowed_sources(true);
+        let t = table_of(
+            pipe_ty(
+                &s,
+                "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+                 |> demote taken_at \
+                 |> closed \
+                 |> map_bags |k, b| (.n = #b.temperature) \
+                 |> dense w machines activated",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(
+            t.qualifiers.reach.roots,
+            BTreeSet::from(["machines".to_string(), "readings".to_string()])
+        );
+        // A population from another store is fixed: no group.
+        assert!(t.qualifiers.reach.groups.is_empty());
     }
 }

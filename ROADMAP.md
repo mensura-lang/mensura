@@ -386,8 +386,8 @@ computes.
 
 - Design doc first: ML signatures and validation.
 - Taken ahead of order: destructuring a split pair so a side can be
-  named (ADR 0047, accepted and implemented), and, proposed, the reach
-  fact that separates
+  named (ADR 0047, accepted and implemented), and the reach
+  fact (accepted and implemented) that separates
   confinement from disjointness, under which a lookup against a table's
   own statistic is leak-free exactly on splits aligned with the lookup
   key (ADR 0048, backed by `formal/Mensura/SelfLookup.lean`).  The

@@ -1,0 +1,42 @@
+// Accepted: building and splitting a table that carries a whole-table
+// statistic is not an error (ADR 0048 decision 4).  Reach records that each
+// side of the entity split depends on both sides' rows, the split by cohort
+// confines each side, and `assume { confined }` claims what the checker
+// cannot derive.  Only fitting on one side and evaluating on the other will
+// be rejected, by the learning operations of M6.
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+view cohort_total {
+  patients |> demote id
+           |> assume { complete }
+           |> map_bags |k, b| (.total_age = bag.sum b.age)
+}
+
+view by_entity {
+  let (train, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+                            |> split |k| k.id < 500;
+  train
+}
+
+view by_cohort {
+  let (north, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+                            |> split |k| k.cohort == "north";
+  north
+}
+
+view claimed {
+  let (train, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+                            |> split |k| k.id < 500
+                            |> assume { confined };
+  train
+}

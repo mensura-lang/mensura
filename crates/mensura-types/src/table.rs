@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mensura_syntax::{BinOp, StoreKind};
 
 use crate::model::{ColumnRole, ColumnType, Lateness, Schema};
+use crate::reach::Reach;
 
 /// Table-scoped cardinality qualifier: the two-value chain
 /// `Singletons` (card <= 1) <= `Bag` (card 0..many) (`09` section 3.2).
@@ -329,6 +330,9 @@ pub struct Qualifiers {
     /// registry's intake rather than about a derived table.
     pub contracts: Vec<Lateness>,
     pub lineage: Lineage,
+    /// What the table's values were computed from (ADR 0048); see
+    /// [`Reach`].
+    pub reach: Reach,
 }
 
 /// `Table<Qs, C>`: structure plus scoped qualifiers (ADR 0013).
@@ -508,6 +512,14 @@ impl TableType {
                 // one.
                 contracts: schema.lateness.clone(),
                 lineage: Lineage::root(),
+                reach: Reach::root(
+                    &schema.store,
+                    schema
+                        .columns
+                        .iter()
+                        .filter(|c| c.role == ColumnRole::Key)
+                        .map(|c| c.name.clone()),
+                ),
             },
         };
         // A `singletons` store seeds its key as a grading (ADR 0024): the
@@ -632,6 +644,7 @@ mod tests {
                 reductions: Reductions::new(),
                 contracts: Vec::new(),
                 lineage: Lineage::root(),
+                reach: Reach::default(),
             },
         };
         assert_eq!(t.content.key.len(), 1);
