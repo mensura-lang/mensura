@@ -984,7 +984,8 @@ impl<'a> Parser<'a> {
     /// met without parentheses.
     fn mixing_error(&self, left: &str, right: &str) -> ParseError {
         self.error(format!(
-            "mixing `{left}` with `{right}` needs parentheses (ADR 0040)"
+            // ADR 0040.
+            "mixing `{left}` with `{right}` needs parentheses"
         ))
     }
 
@@ -2421,7 +2422,7 @@ mod tests {
         for src in ["a << b >> c", "a ?? b << c", "a <: b :> c"] {
             let err = expr_err(src);
             assert!(err.message.contains("mixing"), "{src}: {}", err.message);
-            assert!(err.message.contains("ADR 0040"), "{src}: {}", err.message);
+            assert!(!err.message.contains("ADR"), "{src}: {}", err.message);
         }
         let err = expr_err("a << b >> c");
         assert!(err.message.contains("`<<`"), "{}", err.message);
@@ -2536,7 +2537,7 @@ mod tests {
         for src in ["a or b and c", "a and b or c"] {
             let err = expr_err(src);
             assert!(err.message.contains("mixing"), "{src}: {}", err.message);
-            assert!(err.message.contains("ADR 0040"), "{src}: {}", err.message);
+            assert!(!err.message.contains("ADR"), "{src}: {}", err.message);
         }
         let err = expr_err("a and b or c");
         assert!(err.message.contains("`and`"), "{}", err.message);

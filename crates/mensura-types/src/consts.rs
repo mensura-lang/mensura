@@ -631,7 +631,8 @@ impl<'a> Evaluator<'a> {
                     ),
                 }
             }
-            (BinOp::Div, Int(_), Int(_)) => self.fail("`/` is real-only (ADR 0014)", lspan),
+            // ADR 0014.
+            (BinOp::Div, Int(_), Int(_)) => self.fail("`/` is real-only", lspan),
             (
                 BinOp::Add | BinOp::Sub,
                 Real {

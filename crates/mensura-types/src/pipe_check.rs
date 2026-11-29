@@ -919,8 +919,9 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
             domain: ColumnType::Bool,
             opt: Optionality::Optional,
         }) => error(
+            // ADR 0039.
             "an `if` condition may be missing; state the absent-row policy \
-             with `?? true` or `?? false` (ADR 0039)",
+             with `?? true` or `?? false`",
             cond.span,
         ),
         Ok(_) => error("an `if` condition must be a known boolean", cond.span),
@@ -1468,8 +1469,9 @@ fn op_window(
         if is_group_prefix(&table.content.key, p) || is_group_prefix(&table.content.columns, p) {
             return Err(error(
                 format!(
+                    // ADR 0032.
                     "`{p}` is a unit-reference group; windows over its \
-                     components are not yet supported (ADR 0032)"
+                     components are not yet supported"
                 ),
                 p_arg.span,
             ));
@@ -1753,8 +1755,9 @@ fn op_closed(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
             ));
         }
         return Err(error(
+            // ADR 0037.
             "`closed` needs a window column in the key, established by a \
-             `window` stage upstream (ADR 0037): there is none here, so there \
+             `window` stage upstream: there is none here, so there \
              is no grid whose windows could be open or closed",
             span,
         ));
@@ -1803,10 +1806,11 @@ fn op_closed(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
     let Some(contract) = &fact.contract else {
         return Err(error(
             format!(
+                // ADR 0037.
                 "`closed` needs a `lateness` contract on `{}` to know when a \
                  window can no longer receive a row; the source declares \
                  none, so there is no mechanism here and the claim must be \
-                 made visibly with `assume {{ complete }}` instead (ADR 0037)",
+                 made visibly with `assume {{ complete }}` instead",
                 fact.point
             ),
             span,
@@ -1825,8 +1829,9 @@ fn op_closed(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
         let names: Vec<String> = missing.iter().map(|g| format!("`{g}`")).collect();
         return Err(error(
             format!(
+                // ADR 0041.
                 "`closed` needs the contract's watermark grain in the key, and \
-                 {} {} no longer there: a watermark is per grain (ADR 0041), so \
+                 {} {} no longer there: a watermark is per grain, so \
                  without it a row cannot be measured against the producer it \
                  came from",
                 names.join(", "),
@@ -1893,10 +1898,11 @@ fn op_dense(
     let mut table = expect_table(input, span)?;
     let [w_arg, pop_arg, bound_arg] = args else {
         return Err(error(
+            // ADR 0038 decision 3.
             "`dense` takes a window column, the store whose rows are the \
              population, and that store's lower-bound column, as in `dense w \
              machines activated`; the last two are policy and are never \
-             inferred (ADR 0038 decision 3)",
+             inferred",
             span,
         ));
     };
@@ -1921,9 +1927,10 @@ fn op_dense(
     let Some(fact) = table.qualifiers.windows.get(window).cloned() else {
         return Err(error(
             format!(
+                // ADR 0038 decision 5.
                 "`{window}` carries no window fact, so its values are not known \
                  to lie on a grid: `dense` completes what a `window` stage \
-                 built (ADR 0038 decision 5), and over a raw order key there \
+                 built, and over a raw order key there \
                  is no step to complete against"
             ),
             w_arg.span,
@@ -1931,19 +1938,20 @@ fn op_dense(
     };
     if !fact.closed {
         return Err(error(
+            // ADR 0038 decision 3.
             "`dense` bounds the grid above by closedness, so `closed` must run \
              upstream: without it the stage would fill windows past the \
              watermark, declaring a future that has not happened confirmed \
-             empty (ADR 0038 decision 3)",
+             empty",
             span,
         ));
     }
     if table.qualifiers.cardinality != Cardinality::Singletons {
         return Err(error(
             "`dense` completes reduced rows, one per (entity, window), and this \
-             table is still a bag: reduce it with `map_bags` first (ADR 0038 \
-             decision 1 fills after the reduction, so no lambda ever faces an \
-             empty bag)",
+             table is still a bag: reduce it with `map_bags` first (the grid is \
+             filled after the reduction, so no lambda ever faces an empty \
+             bag)",
             span,
         ));
     }
@@ -2072,7 +2080,7 @@ fn op_dense(
     if bound_col.domain != window_col.domain {
         let extra = if bound_col.domain == ColumnType::Date {
             ": a calendar bound needs the zone-dependent `date` to `instant` \
-             conversion ADR 0036 defers, so record the bound as the absolute \
+             conversion, which is deferred, so record the bound as the absolute \
              event it is"
         } else {
             ""
@@ -2170,8 +2178,9 @@ fn const_extent(
         )),
         (ColumnType::Date, _) => Err(error(
             format!(
+                // ADR 0036 decision 4.
                 "a window over `{}` is not yet supported: `diff(date)` is \
-                 deferred (ADR 0036 decision 4)",
+                 deferred",
                 point.name
             ),
             arg.span,
@@ -2206,8 +2215,9 @@ fn promote_to_key(table: &mut TableType, col: &str, span: Span) -> Result<(), Ty
         if is_group_prefix(&table.content.columns, col) {
             return Err(te(
                 format!(
+                    // ADR 0032.
                     "`{col}` is a unit-reference group; key moves on its \
-                     components are not yet supported (ADR 0032)"
+                     components are not yet supported"
                 ),
                 span,
             ));
@@ -2267,8 +2277,9 @@ fn op_demote(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Ty
             if is_group_prefix(&table.content.key, col) {
                 errs.push(te(
                     format!(
+                        // ADR 0032.
                         "`{col}` is a unit-reference group; key moves on its \
-                         components are not yet supported (ADR 0032)"
+                         components are not yet supported"
                     ),
                     arg.span,
                 ));
@@ -5092,7 +5103,7 @@ mod tests {
                  |> map_bags |k, b| (.n = #b.temperature, .peak = bag.max b.temperature) \
                  |> dense w machines activated",
             )
-            .expect("the ADR 0038 worked example"),
+            .expect("the dense worked example"),
         );
         // Decision 2: `#b` is a fold at `+`, which has an identity, so `n`
         // stays total and fills with zero; `bag.max` has none, so `peak` is
@@ -5200,7 +5211,7 @@ mod tests {
             ),
             (
                 format!("{reduced} |> dense w machines commissioned"),
-                "ADR 0036 defers".to_string(),
+                "which is deferred".to_string(),
             ),
         ] {
             let errs = pipe_ty(&s, &src).expect_err(&src);
