@@ -703,6 +703,88 @@ table itself.
   key: under alignment both arguments of the join land on the same side.
 \end{proof}
 
+\begin{definition}[Commuting with every split]
+  \label{def:commutes-split}\lean{Mensura.CommutesSplit}\leanok
+  \uses{def:split}
+  A key-preserving operation commutes with every split when it of a side is
+  that side of it of the whole.  Every strict fiber map does
+  (\texttt{commutesSplit\_fiberMap}), hence \texttt{flatMap}, and so does
+  taking a side of another split (\texttt{commutesSplit\_splitFst}).
+\end{definition}
+
+\begin{theorem}[A transformed left side keeps the aligned case]
+  \label{thm:self-lookup-left}
+  \lean{Mensura.lookup_self_split_left}\leanok
+  \uses{def:commutes-split, thm:self-lookup-split}
+  If the left argument of a self-derived lookup is an operation of the
+  table that commutes with every split, the aligned-split theorem still
+  holds (\texttt{selfJoin\_split\_left} for any jointly strict binary
+  fiber map).  This is ADR 0048's ``filtered left side'' obligation.
+\end{theorem}
+\begin{proof}\leanok
+  Rewrite both arguments of each side through the commuting hypotheses,
+  then compare key by key as in \ref{thm:self-lookup-split}.
+\end{proof}
+
+\begin{theorem}[Row-wise stages before the statistic]
+  \label{thm:self-lookup-flatmap}
+  \lean{Mensura.lookup_flatMap_demote_aggregate_split}\leanok
+  \uses{def:commutes-split, def:commutes-aligned, thm:self-lookup-left}
+  Precomposing an aligned-commuting reference with an operation that
+  commutes with every split keeps it aligned-commuting
+  (\texttt{CommutesAligned.comp\_commutesSplit}).  So a \texttt{flat\_map},
+  then a per-group statistic of its result joined back to it, then a split
+  on the group key, is leak-free.
+\end{theorem}
+\begin{proof}\leanok
+  Compose the commuting equations.
+\end{proof}
+
+\begin{theorem}[A statistic fitted on the whole, applied to one side]
+  \label{thm:upstream-statistic}
+  \lean{Mensura.lookup_upstream_split}\leanok
+  \uses{def:commutes-aligned, def:bifibermap}
+  Looking up a reference computed from the whole table into one side of an
+  aligned split, of any table split by the same predicate, equals the
+  lookup with the reference computed on that side alone
+  (\texttt{biFiberMap\_upstream\_split} for any left-strict binary fiber
+  map).  This backs ADR 0048's aligned exception to the upstream rule.
+\end{theorem}
+\begin{proof}\leanok
+  Rewrite the reference of a side as that side of the reference; at a key
+  on the other side the left fiber is empty, and a left-strict map gives
+  nothing whatever the right fiber.
+\end{proof}
+
+\begin{theorem}[A store is its own trivial gather]
+  \label{thm:store-trivial-gather}
+  \lean{Mensura.lookup_self_split_along}\leanok
+  \uses{def:commutes-aligned, thm:self-lookup-split}
+  The identity commutes with the splits aligned along the identity
+  (\texttt{commutesAligned\_id}), and a strict reindexing map, such as
+  \texttt{promote}, commutes with the splits of its input read through its
+  reindexing (\texttt{reindexMap\_commutesAlong}).  So a store looked up
+  into a table that reindexes it is leak-free on every split read through
+  the lookup key (\texttt{selfJoin\_split\_along}).
+\end{theorem}
+\begin{proof}\leanok
+  Instantiate the self-join through a reindexing with the identity as the
+  reference.
+\end{proof}
+
+\begin{theorem}[The gather survives the key moves]
+  \label{thm:gather-key-moves}
+  \lean{Mensura.CommutesAligned.then_demote}\leanok
+  \uses{def:commutes-aligned}
+  Aligned-commuting references compose (\texttt{CommutesAligned.comp}), so a
+  gathered table stays gathered through a \texttt{demote}; and
+  \texttt{promote} carries the gather along the fields it already had
+  (\texttt{CommutesAligned.then\_promote}).
+\end{theorem}
+\begin{proof}\leanok
+  Route the split through the intermediate key and compose.
+\end{proof}
+
 \section{The monoid-parameterized fold}
 
 This section is ADR 0029's Stage 1, the gate on the surface \texttt{fold}

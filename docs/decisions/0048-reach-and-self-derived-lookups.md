@@ -17,9 +17,9 @@ split's sides usable.  Adds a qualifier to `Qs`
 and extends the account of
 `docs/language/08-lineage.md`, whose disjointness fact it complements
 rather than changes.  Backed by `formal/Mensura/SelfLookup.lean`,
-`formal/Mensura/Completeness/BinaryJoins.lean`, and
-`formal/Mensura/Leak.lean`; the obligations still open are listed under
-"Formal status".
+`formal/Mensura/Completeness/BinaryJoins.lean`,
+`formal/Mensura/Leak.lean`, and `formal/Mensura/Reach.lean`; the
+obligations still open are listed under "Formal status".
 
 ## Context
 
@@ -237,29 +237,41 @@ Proved, with no `sorry` and only the standard axioms:
   `alignedDiagonal_biKeyLocal_iff_biFiberMap`: binary split-invariance,
   settling the book's open binary-join question.
 
-Open.  The rules below were implemented as written, ahead of their
-proofs, by the decision recorded at implementation; the proofs follow
-in the same change, and a rule whose proof fails is narrowed to what
-is proved:
+Drafted in `formal/Mensura/Reach.lean`, not yet checked by `lake
+build`.  The rules were implemented as written, ahead of their proofs,
+by the decision recorded at implementation; a rule whose proof fails is
+narrowed to what is proved:
 
-- **A filtered left side.**  The self-join theorem with the left
-  argument a strict key-local map of the same table, `lookup key (g T)
-  (f T)`, so that rows filtered or extended before the lookup keep the
-  aligned case.
-- **Row-wise stages before the `demote`.**  The gather grade surviving a
-  `flat_map` before the `demote`.  This is a `gatherMap` with a composed
-  combiner, so it should follow from `gatherMap_commutesAligned`.
-- **The upstream-statistic rule.**  Decision 3's second bullet: a fixed
-  right table computed from the whole, looked up into one side of an
-  aligned split, equals the same lookup with the statistic computed on
-  that side.  A corollary of `lookup_self_split` and the split-safety of
-  the fixed-right lookup.
-- **The amendments.**  The trivial gather of a store and the gather
-  kept through `promote` and `demote` (both reindexings that commute
-  with every split reading only the fields kept); the intact-field
-  rule, that a field carried by key moves and value-preserving stages
-  only holds the root's values; and `dense`'s population as a second
-  input.
+- **A filtered left side.**  `selfJoin_split_left`,
+  `lookup_self_split_left`, `lookupTotal_self_split_left`: the left
+  argument may be any operation of the table that commutes with every
+  split (`CommutesSplit`), which every strict fibre map does
+  (`commutesSplit_fiberMap`, `commutesSplit_flatMap`), and so does
+  taking a side of another split (`commutesSplit_splitFst`).
+- **Row-wise stages before the `demote`.**
+  `CommutesAligned.comp_commutesSplit`, with the surface instance
+  `lookup_flatMap_demote_aggregate_split`.
+- **The upstream-statistic rule.**  `biFiberMap_upstream_split`,
+  `lookup_upstream_split`, `lookupTotal_upstream_split`, for any left
+  table split by the same aligned predicate.
+- **The amendments.**  The trivial gather of a store
+  (`commutesAligned_id`) and a store looked up into a table that
+  reindexes it (`selfJoin_split_along`, `lookup_self_split_along`, via
+  `reindexMap_commutesAlong` and `promote_commutesAlong`); the gather
+  through `demote` (`CommutesAligned.comp`,
+  `CommutesAligned.then_demote`) and through `promote` along the
+  fields it had (`CommutesAligned.then_promote`).  Growing it by an
+  intact promoted field rests on the round trip `promote_demote`.
+  `assume` and `completeness_check` keep it as the identity on data,
+  and `dense`'s population needs no theorem: its rule only ever adds
+  sides touched.
+
+Open:
+
+- **The intact-field rule**, that a field carried only by key moves
+  and value-preserving stages holds the root's values, is a fact about
+  whole pipelines rather than one operator, so it belongs with the
+  next item.
 - **Soundness of reach as a whole.**  That a table confined to a side of
   `S` is a function of the rows on that side, for every pipeline the
   operator set can build.  This needs pipelines as syntax in Lean, which
