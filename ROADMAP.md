@@ -187,8 +187,14 @@ mensura/
   configuration per instance, a service with a memory limit, a named
   data volume, and a readiness check), with `mensura token` and
   `mensura health` beside it, and CI publishes the toolchain image.
-  The bridged demonstration (M7.3) is next, designed in
-  `docs/decisions/0049-the-bridged-demonstration.md` (proposed).
+- **The bridged demonstration's Mensura side is implemented** (M7.3,
+  ADR 0049, accepted): the stand-in program
+  `docs/examples/press-monitoring.mensura` and its deploy configuration,
+  `dense` over a population reached through a unit reference (amending
+  ADR 0038), and an end-to-end test that replays a seeded generator
+  through the HTTP projection and asserts each item of the criterion.
+  What remains of 7.3 is on the platform's side: the bridge, the replay
+  of its exports, and the rehearsal on its development stack.
 - **Design docs still to write** (each ahead of its milestone, per specs
   first): incremental refresh (`on_change`, the changelog, the plan IR,
   and the DBSP lowering) and the sampling qualifier that per-window
@@ -487,7 +493,7 @@ the service in the hands of the end user's agent.
      table is refused by the schema guard with a diagnostic naming the
      table.
   Designed in `docs/decisions/0049-the-bridged-demonstration.md`
-  (proposed), which restates the unit item of the first criterion: the
+  (accepted, Mensura side implemented), which restates the unit item of the first criterion: the
   bridge converts to base units, so the intake catches a wrong unit
   only once the payload contract declares one per column (7.4).
 - **7.4 MQTT intake and provenance.**  The MQTT projection of `append`

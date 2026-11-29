@@ -599,7 +599,11 @@ are arguments:
   windows.  It cannot be inferred from the windowed bag, which by
   construction knows nothing of an entity that never sent a row, and that
   entity is the case the stage exists to expose.  It must be `singletons`
-  and keyed like the windowed rows without the window column;
+  and keyed like the windowed rows without the window column, either
+  directly or through one unit reference: rows keyed by `sensor.plant`,
+  `sensor.serial` beside `w` match a population keyed by `plant`,
+  `serial`, since the dotted columns are the referenced unit's key
+  (`docs/decisions/0049-the-bridged-demonstration.md` decision 4);
 - **the per-entity lower bound**, a total column of that store in the
   window column's domain.  Each entity's first slot is the smallest grid
   multiple at or above its bound: the slot *containing* the bound is

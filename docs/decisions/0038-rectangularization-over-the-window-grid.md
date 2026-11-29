@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted.  Takes the window-grid case out of the `resample` stage that
+Accepted; decision 3's population match amended by ADR 0049 decision 4
+(a population reached through a unit reference).  Takes the window-grid
+case out of the `resample` stage that
 `docs/decisions/0037-streaming-windows-and-closedness.md` decision 6
 defers, and ships it as a narrow mechanism with a consumer.  Leaves
 the general case (an arbitrary step over a raw order key) deferred
@@ -217,6 +219,24 @@ never be inferred:
   by construction knows nothing of an entity that never sent a row.
   It comes from the store the registry's unit references, named in
   the stage (the `machines` argument above).
+
+  *Amended by `docs/decisions/0049-the-bridged-demonstration.md`
+  decision 4 (2026-11-29).*  The population is keyed like the windowed
+  rows without the window column in one of two spellings.  Directly:
+  the two keys agree column by column in name and domain.  Through a
+  reference: the residual key is exactly the flattening of one
+  unit-reference field `f`, so each residual column is `f.c` for the
+  population's key column `c`, in order and in the same domain
+  (`sensor.plant`, `sensor.serial` against `plant`, `serial`).
+  ADR 0032 defines the dotted columns as the referenced unit's key, so
+  the match is a renaming and the completed grid is the same rectangle;
+  decision 4's establishment and its survival across `demote w` are
+  unchanged.  Without it, a registry had to choose between a `domain`
+  reference, which refuses a reading from an entity the population does
+  not list, and the dense grid.  Every other mismatch is still rejected
+  (`accept/dense_population_through_a_reference.mensura`,
+  `reject/dense_reference_to_another_unit.mensura`,
+  `reject/dense_reference_beside_another_key.mensura`).
 - **Per-entity lower bound: given.**  The grid runs back to the
   domain origin.  Something must say where each entity's history
   starts (the `activated` argument above), and the natural answer is

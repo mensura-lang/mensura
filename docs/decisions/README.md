@@ -47,7 +47,7 @@ both rows.
 | 0035 | A coarsening `demote` clears completeness | Accepted |
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
-| 0038 | `dense` completes the window grid | Accepted |
+| 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
 | 0039 | Operators lift over `T?`; `??` discharges late | Accepted |
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
@@ -58,4 +58,4 @@ both rows.
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
 | 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Proposed |
-| 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference | Proposed |
+| 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |

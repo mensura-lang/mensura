@@ -207,7 +207,10 @@ Two rules follow, and both have diagnostics that name them:
 - it is **keyed like the windowed rows without the window column**, here
   `machine_id`.  That is how a population row says *which* grid it bounds.
   Naming `readings` instead, keyed `(machine_id, taken_at)`, describes no
-  population of machines and is rejected.
+  population of machines and is rejected.  When the readings name their
+  machine through a unit reference, so their key is `machine.site`,
+  `machine.serial` beside `w`, a population keyed `site`, `serial` matches
+  too: those dotted columns *are* the machine's key, renamed.
 
 Because it is an argument rather than a rule, it can be narrowed:
 

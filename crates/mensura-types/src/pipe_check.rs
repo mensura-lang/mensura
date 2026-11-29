@@ -1887,21 +1887,15 @@ fn op_dense(
 
     // The population is keyed like the windowed rows minus the window
     // column, which is the only way a population row can say which grid it
-    // bounds.  Compared by name and domain, as a join compares its key.
+    // bounds.  Compared by name and domain, as a join compares its key, or
+    // reached through one unit reference (ADR 0049 decision 4).
     let residual: Vec<&Column> = table
         .content
         .key
         .iter()
         .filter(|c| &c.name != window)
         .collect();
-    let matches = population.content.key.len() == residual.len()
-        && population
-            .content
-            .key
-            .iter()
-            .zip(&residual)
-            .all(|(p, r)| p.name == r.name && p.domain == r.domain);
-    if !matches {
+    if !population_matches(&population.content.key, &residual) {
         let residual_names: Vec<String> =
             residual.iter().map(|c| format!("`{}`", c.name)).collect();
         let pop_names: Vec<String> = population
@@ -2011,6 +2005,41 @@ fn op_dense(
     table.qualifiers.completeness = Completeness::Complete;
     table.qualifiers.rectangles.insert(window.clone());
     Ok(PipeTy::Table(table))
+}
+
+/// Whether `dense`'s population is keyed like the windowed rows without the
+/// window column (ADR 0038 decision 3).
+///
+/// Two spellings of the same key match.  The direct one: the residual key
+/// and the population's key agree column by column in name and domain.  The
+/// reference one (ADR 0049 decision 4): the residual key is exactly the
+/// flattening of one unit-reference field `f`, so each residual column is
+/// `f.<c>` for the population's key column `c`, in order and in the same
+/// domain.  ADR 0032 defines those dotted columns as the referenced unit's
+/// key, so the match is a renaming and the completed grid is the same
+/// rectangle.  A prefix shared by only some of the columns, or two
+/// different prefixes, is no single reference and is still rejected.
+fn population_matches(population: &[Column], residual: &[&Column]) -> bool {
+    if population.len() != residual.len() {
+        return false;
+    }
+    let direct = population
+        .iter()
+        .zip(residual)
+        .all(|(p, r)| p.name == r.name && p.domain == r.domain);
+    if direct {
+        return true;
+    }
+    let Some((field, _)) = residual.first().and_then(|r| r.name.split_once('.')) else {
+        return false;
+    };
+    population.iter().zip(residual).all(|(p, r)| {
+        r.name
+            .strip_prefix(field)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|rest| rest == p.name)
+            && p.domain == r.domain
+    })
 }
 
 /// One `window` extent: a const expression of the point's difference type
@@ -4915,6 +4944,53 @@ mod tests {
                 errs.iter().map(|e| &e.message).collect::<Vec<_>>()
             );
         }
+    }
+
+    /// ADR 0049 decision 4: a population matches the residual key directly
+    /// or as the flattening of exactly one unit reference, in order and
+    /// domain; every other shape is still a mismatch.
+    #[test]
+    fn dense_population_matches_directly_or_through_one_reference() {
+        let col = |name: &str, domain: ColumnType| Column {
+            name: name.to_string(),
+            domain,
+        };
+        let population = [
+            col("plant", ColumnType::String),
+            col("sensor", ColumnType::Int),
+        ];
+        let check = |residual: &[Column]| {
+            population_matches(&population, &residual.iter().collect::<Vec<_>>())
+        };
+        assert!(check(&population));
+        assert!(check(&[
+            col("sensor.plant", ColumnType::String),
+            col("sensor.sensor", ColumnType::Int),
+        ]));
+        // Two prefixes are two references, not one.
+        assert!(!check(&[
+            col("sensor.plant", ColumnType::String),
+            col("probe.sensor", ColumnType::Int),
+        ]));
+        // Out of order, a different domain, or a column beside the reference.
+        assert!(!check(&[
+            col("sensor.sensor", ColumnType::Int),
+            col("sensor.plant", ColumnType::String),
+        ]));
+        assert!(!check(&[
+            col("sensor.plant", ColumnType::String),
+            col("sensor.sensor", ColumnType::String),
+        ]));
+        assert!(!check(&[
+            col("sensor.plant", ColumnType::String),
+            col("sensor.sensor", ColumnType::Int),
+            col("channel", ColumnType::Int),
+        ]));
+        // A prefix that is only a prefix of the name, not a field.
+        assert!(!check(&[
+            col("sensorx.plant", ColumnType::String),
+            col("sensor.sensor", ColumnType::Int),
+        ]));
     }
 
     #[test]

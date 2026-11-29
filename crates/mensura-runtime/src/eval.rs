@@ -1425,10 +1425,23 @@ fn eval_dense(
     else {
         return internal(format!("`{pop_name}` has no column `{bound}`"));
     };
+    // The grain columns are named as the windowed rows name them, which is
+    // not how the population names them when it is reached through a unit
+    // reference (`sensor.plant` against `plant`, ADR 0049 decision 4), so
+    // each is found in the residual key and read at the same position of
+    // the population's.
+    let residual_names: Vec<&str> = table
+        .key
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != at)
+        .map(|(_, c)| c.name.as_str())
+        .collect();
     let grain_at: Vec<usize> = contract
         .grain
         .iter()
-        .filter_map(|g| population.key.iter().position(|c| &c.name == g))
+        .filter_map(|g| residual_names.iter().position(|n| n == g))
+        .filter(|&i| i < pop_nkeys)
         .collect();
     if grain_at.len() != contract.grain.len() {
         return internal("`dense` without the watermark grain the checker required");
@@ -1957,8 +1970,10 @@ fn eval_mapped(scope: &Scope, mapper: &Expr, bag: &Expr) -> Result<Vec<Value>, E
         return internal("a mapper that does not take exactly one element");
     };
     let mut out = Vec::new();
+    // One copy of the scope, the parameter rebound per element: the scope
+    // holds the bag itself, so a copy per element would be quadratic in it.
+    let mut inner = scope.clone();
     for element in mapper_elements(scope, bag)? {
-        let mut inner = scope.clone();
         inner.insert(param.name.clone(), element);
         match eval_scalar(&inner, body)? {
             RtVal::V(v) => out.push(v),
@@ -2128,8 +2143,9 @@ fn apply_row_fn(
         return internal(format!("{what} that does not take exactly one row"));
     };
     let mut out = Vec::with_capacity(elements.len());
+    // One copy of the scope, as in `eval_mapped`.
+    let mut inner = scope.clone();
     for element in elements {
-        let mut inner = scope.clone();
         inner.insert(param.name.clone(), element.clone());
         match eval_scalar(&inner, body)? {
             RtVal::V(v) => out.push(v),
