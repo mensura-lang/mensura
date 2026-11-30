@@ -397,7 +397,10 @@ computes.
   confinement from disjointness, under which a lookup against a table's
   own statistic is leak-free exactly on splits aligned with the lookup
   key (ADR 0048, backed by `formal/Mensura/SelfLookup.lean`, and
-  proved sound for every pipeline in `formal/Mensura/ReachSound.lean`).  The
+  proved sound for every pipeline in `formal/Mensura/ReachSound.lean`,
+  with the field-level part mechanized over named fields in
+  `formal/Mensura/ReachFields.lean` for every operator, a `dense`
+  population reached through a unit reference aside).  The
   learning operations consume it; their typing is still this
   milestone's design doc.
 - Model signatures (`fit`, `predict`, `evaluate`) as typed primitives

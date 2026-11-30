@@ -20,8 +20,9 @@ rather than changes.  Backed by `formal/Mensura/SelfLookup.lean`,
 `formal/Mensura/Completeness/BinaryJoins.lean`,
 `formal/Mensura/Leak.lean`, `formal/Mensura/Reach.lean`, and
 `formal/Mensura/ReachSound.lean`, which proves the rules sound for every
-pipeline (see "Formal status").  Amended again by that proof, which
-refuted three rules as first implemented ("Amendments at proof").
+pipeline (see "Formal status"), and `formal/Mensura/ReachFields.lean`,
+which mechanizes its field-level part.  Amended again by those proofs,
+which refuted six rules as first implemented ("Amendments at proof").
 
 ## Context
 
@@ -84,7 +85,9 @@ Each table type carries a **reach**: what its values were computed
 from, at the granularity of splits.  It has three parts.
 
 - **Roots**: the stores and registries the table reads, transitively,
-  including through the right side of every lookup.
+  including through the right side of every lookup.  The **row roots**
+  are the roots whose rows are the table's rows, reached without passing
+  a lookup's right side; a root outside them is read only for values.
 - **Sides touched**: for each split `S` whose input shares a root with
   the table, the set of `S`'s sides (`{left}`, `{right}`, or both) whose
   rows the table's values depend on.  A table is **confined** to a side
@@ -166,7 +169,10 @@ not confined.
   intact only if it is intact on both sides, and a split is supported
   only if both sides are supported at it.  Recombining a split's two
   sides therefore touches both, as it should, and so does a side
-  unioned with the unsplit store.
+  unioned with the unsplit store.  When one input reads for values a
+  store that is a row root of the other, an opaque group is added: that
+  store's rows are now rows of the result, read at keys no split of them
+  aligns with.  The row roots union.
 - **`lookup` and `lookup_total`** union the roots, the groups, and the
   sides touched of both inputs, under the rule above, with two
   adjustments; the rows are the left's, so a split is supported exactly
@@ -194,11 +200,14 @@ not confined.
   sides touched union, a population sharing a root with the input adds
   an opaque group, and the rule for two inputs applies with no aligned
   exception.  Its population's keys become rows, so a split is
-  supported only if both inputs are supported at it.
+  supported only if both inputs are supported at it, and a key field
+  stays intact only if the population key column it matches is intact
+  in the population: a filled row takes its key from there.
 - **Gather grade.**  Its fields are always the table's intact key
   fields; what the rules decide is whether a table is gathered at all.
-  `demote` of a table with no groups establishes a gather, and `demote`
-  of a gathered table keeps it at the key it leaves.  `promote` keeps
+  `demote` of a table with no groups whose roots are all row roots
+  establishes a gather, and `demote` of a gathered table keeps it at
+  the key it leaves.  `promote` keeps
   it, growing it by an intact promoted field.  `flat_map` and
   `map_bags` keep it (they are strict per-key maps,
   `CommutesAligned.fiberMap`), and so do `assume` and
@@ -307,15 +316,40 @@ input, and `supported`), `View.merge` is `Reach::merge` clause for
 clause, and `Checked.sound` proves that what the checker records holds
 over any pipeline: touching only this side means confined, and
 supported means every row lies on the side.  The first merge is refuted
-against the same record (`View.mergeOld_unsound`).  What stays argued
-rather than mechanized is the field-level part, the intact-field rule (a
-field carried only by key moves and value-preserving stages holds the
-root's values), since the development names no fields.  It enters
-`Checked` as three hypotheses: a split the checker lets confine has an
-input agreeing along its predicate, each stage moves the predicate to
-its output key, and a lookup the checker finds aligned is aligned.
+against the same record (`View.mergeOld_unsound`).  There the
+field-level part, the intact-field rule (a field carried only by key
+moves and value-preserving stages holds the root's values), enters
+`Checked` as three hypotheses, since that development names no fields:
+a split the checker lets confine has an input agreeing along its
+predicate, each stage moves the predicate to its output key, and a
+lookup the checker finds aligned is aligned.
 
-The proof refuted three of the rules as first implemented; they are
+Proved in `formal/Mensura/ReachFields.lean`, **the field-level part**.
+Pipelines are syntax over named fields (`Pipe`), with the shape the
+type checker computes and a denotation as the multiset of their rows,
+each a record of every column, key fields included.  A side is a
+predicate on rows, which is what lets a `demote f |> ... |> promote f`
+round trip keep a row on its side while `f` is an attribute.  Two
+environments agree on a side when each row root of the split's input
+holds the same rows on it and every other store the same data.  The
+checker's reach is a Lean function of the syntax (`Pipe.reach`), its
+operations mirrored from `reach.rs` clause for clause, and its record
+at one split is `View.merge` (`Reach.view_merge`).  The three
+hypotheses are theorems: rootedness (`Pipe.along`), predicate transport
+(`Pipe.sideAt_transport`), and lookup alignment (`join_side`, with the
+gather invariant `Reach.Inv`).  `Pipe.reach_sound` is the result: for a
+well-typed pipeline, a split recorded as touching only one side
+confines the table to it, and a supported one keeps every row on it,
+with no field-level hypothesis.  It covers every operator reach
+propagates through: stores, the sides of a split, `demote`, `promote`,
+`map_bags`, `flat_map`, `lookup`, `lookup_total`, `union`, `assume`,
+`completeness_check`, `closed`, `last`, `window`, `unpivot`, `pivot`,
+and `dense`.  The one restriction is `dense` with a population reached
+through a unit reference, which matches the residual key under other
+names; the model covers a population keyed by the residual fields
+themselves.
+
+The proofs refuted six of the rules as first implemented; they are
 amended in the decisions above and recorded under "Amendments at
 proof".
 
@@ -385,6 +419,38 @@ counterexample.
   store carries names no side of the stores' rows (a sliding window
   puts one reading in windows on both sides).  Such a split now touches
   both, and `assume { confined }` remains the escape.
+
+Mechanizing the field-level part (`formal/Mensura/ReachFields.lean`)
+found three more.  Two are about a store a table reads only for values, which
+the rules treated as a fixed right table wherever it went.  The reach
+now records the row roots (decision 1) to tell such a store apart.
+
+- **A statistic read through a reference was gathered.**  `demote`
+  established a gather over any table with no groups, so
+  `pals |> lookup_total cohorts (|k, r| r.friend) |> demote id` was
+  gathered along `cohort`.  Looked up into the north side of a split of
+  `cohorts` by cohort, it kept that side's confinement while reading
+  the south cohort's row through a north pal's friend
+  (`friendStat_leaks`).  A gather now needs every root to be a row root.
+- **A union put a value-only store's rows beside its readers.**  A
+  lookup into `cohorts` from `pals` adds no group, since the two share
+  no root; a union of that table with `cohorts`'s own rows, split by
+  cohort, then confined each side, though the north pals read the south
+  cohort (`mixed_leaks`).  The union now adds an opaque group when one
+  input reads for values a row root of the other (decision 3).
+
+It found a third in `dense`, about intact fields.
+
+- **A filled row's key came from the population.**  `dense` kept the
+  input's intact fields, but a filled row takes its residual key from
+  the population, which may have computed it: a `fleet` keyed by
+  `(machine_id, site)`, its `machine_id` rewritten from an `alias` and
+  promoted back, fills one machine's slots from another machine's row,
+  and a split by `machine_id` confined each side
+  (`renamed_leaks`).  A residual key field now stays intact only if the
+  population column it matches is (decision 3).
+
+Each has a regression test in `crates/mensura-types/src/pipe_check.rs`.
 
 ## Alternatives considered
 

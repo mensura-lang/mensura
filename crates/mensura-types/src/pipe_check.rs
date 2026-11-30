@@ -362,7 +362,25 @@ fn propagate_reach(
                 }
                 "dense" => {
                     let population = named(args.get(1)).unwrap_or_default();
-                    Reach::dense(&input, &population, &shape)
+                    // The handler matched the population's key to these
+                    // fields positionally (`population_matches`).
+                    let window = match args.first().map(|a| &a.kind) {
+                        Some(ExprKind::Name(w)) => w.as_str(),
+                        _ => "",
+                    };
+                    let pop_key = match args.get(1).map(|a| &a.kind) {
+                        Some(ExprKind::Name(name)) => match sources.get(name) {
+                            Some(PipeTy::Table(p)) => key_columns(p),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    let residual: Vec<(String, String)> = key_columns(&t)
+                        .into_iter()
+                        .filter(|c| c != window)
+                        .zip(pop_key)
+                        .collect();
+                    Reach::dense(&input, &population, &residual, &shape)
                 }
                 _ => input.unary(op, &shape),
             };
@@ -5721,6 +5739,53 @@ mod tests {
     }
 
     #[test]
+    fn dense_over_a_computed_population_key_keeps_it_not_intact() {
+        // Proof fix: a filled row takes its key from the population, here
+        // a `machine_id` computed from `alias`, so a split by it names no
+        // side of the fleet's rows.
+        let fleet = TableType::from_store(&Schema {
+            store: "fleet".to_string(),
+            kind: StoreKind::Store,
+            unit: "Unit".to_string(),
+            columns: vec![
+                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("site", ColumnType::String, ColumnRole::Key, false),
+                scol("alias", ColumnType::String, ColumnRole::Attr, false),
+                scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
+            ],
+            cardinality: Cardinality::Singletons,
+            foreign_keys: Vec::new(),
+            lateness: Vec::new(),
+            span: Span::new(0, 0),
+        });
+        let s = windowed_sources(true).with("fleet", fleet);
+        let grid = |pop: &str| {
+            view_side(
+                &s,
+                &format!(
+                    "let pop = {pop}; \
+                     let (a, _) = readings \
+                     |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+                     |> demote taken_at |> closed \
+                     |> map_bags |k, b| (.n = #b.temperature) \
+                     |> dense w pop activated |> split |k| k.machine_id == \"m1\"; \
+                     a"
+                ),
+            )
+        };
+        let computed = grid(
+            "fleet |> demote machine_id \
+             |> flat_map |k, r| (.machine_id = r.alias, .activated = r.activated) \
+             |> promote machine_id |> demote site |> assume { complete } \
+             |> map_bags |k, b| (.activated = bag.min b.activated)",
+        );
+        assert_eq!(only_split(&computed).1, Touched::Both);
+        // A population keyed by a store's own column keeps it intact.
+        let stored = grid("machines");
+        assert_eq!(only_split(&stored).1, Touched::Left);
+    }
+
+    #[test]
     fn dense_takes_the_populations_reach() {
         let s = windowed_sources(true);
         let t = table_of(
@@ -5809,5 +5874,80 @@ mod tests {
         assert_eq!(reach.confined_to(id), Some(Side::Left));
         assert!(!reach.splits[&id].supported);
         assert!(reach.groups.is_empty());
+    }
+
+    /// `cohorts`, keyed by `cohort`, and `pals`, patients who name a
+    /// friend cohort: a lookup by the friend reads `cohorts` at a key no
+    /// split of `pals` aligns with.
+    fn pal_sources() -> Sources {
+        let cohorts = from_cols(
+            "cohorts",
+            "Cohort",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("size", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+        );
+        let pals = from_cols(
+            "pals",
+            "Pal",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("friend", ColumnType::String, ColumnRole::Attr, false),
+            ],
+        );
+        sample_sources().with("cohorts", cohorts).with("pals", pals)
+    }
+
+    #[test]
+    fn a_statistic_read_through_a_reference_is_not_gathered() {
+        // Proof fix: `stat` at `north` sums the sizes of the pals' friend
+        // cohorts, `south` among them, so the north side read a south row.
+        let s = pal_sources();
+        let stat = "pals |> lookup_total cohorts (|k, r| r.friend) \
+                    |> demote id |> assume { complete } \
+                    |> map_bags |k, b| (.total = bag.sum b.size)";
+        assert_eq!(
+            table_of(pipe_ty(&s, stat).expect("ok"))
+                .qualifiers
+                .reach
+                .gather,
+            None
+        );
+        let t = view_side(
+            &s,
+            &format!(
+                "let (north, _) = cohorts |> split |k| k.cohort == \"north\"; \
+                 let stat = {stat}; \
+                 north |> lookup stat (|k, r| k.cohort)"
+            ),
+        );
+        assert_eq!(only_split(&t).1, Touched::Both);
+    }
+
+    #[test]
+    fn a_union_with_a_root_read_for_values_adds_an_opaque_group() {
+        // Proof fix: the north pals read the size of their friend cohort,
+        // whose row the union puts on the other side.
+        let s = pal_sources();
+        let (north, _) = pair_of(
+            pipe_ty(
+                &s,
+                "(pals |> lookup_total cohorts (|k, r| r.friend), \
+                  cohorts |> flat_map |k, r| (.id = 0, .friend = \"x\", .size = r.size) \
+                  |> promote id) \
+                 |> union |> split |k| k.cohort == \"north\"",
+            )
+            .expect("ok"),
+        );
+        assert_eq!(
+            north.qualifiers.reach.groups,
+            BTreeSet::from([Group::Opaque])
+        );
+        assert_eq!(only_split(&north).1, Touched::Both);
+        // Recombining a split's sides reads no root for values.
+        let t = table_of(pipe_ty(&s, "pals |> split |k| k.id < 5 |> union").expect("ok"));
+        assert!(t.qualifiers.reach.groups.is_empty());
     }
 }

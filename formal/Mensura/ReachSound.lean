@@ -46,7 +46,7 @@ What stays a hypothesis is the field-level part, which the development does
 not name (the intact fields and groups of ADR 0048): that a split the checker
 lets confine has an input agreeing along its predicate, that each stage moves
 the predicate to its output key, and that a lookup it finds aligned is
-aligned.
+aligned.  `Mensura.ReachFields` proves them over pipelines with named fields.
 
 Two counterexamples show that the rules as first written were unsound, and
 why the amended ones are needed: a union with the unsplit root is not confined
