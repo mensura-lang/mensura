@@ -201,10 +201,11 @@ disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
   depend on `B`'s (`docs/decisions/0048-reach-and-self-derived-lookups.md`
   decision 4).  These operations are not yet specified in the algebra
   documents; when they are, this demand is their defining precondition,
-  the direct analogue of the reducer's completeness demand.  A proposed
-  `holdout` item makes the same demand of a training and evaluation
-  table that leave the program for an external learner
-  (`docs/decisions/0050-holdout-demands-confinement.md`).
+  the direct analogue of the reducer's completeness demand.  The
+  proposed `partition` item and `require` operation make the demand
+  explicit before then: a named partition declares which part may read
+  which, and a view requires its table confined to a part and its rows
+  in it (`docs/decisions/0050-partitions-and-required-flow.md`).
 - `union` consumes a disjointness fact to *preserve* a cardinality guarantee:
   binding disjoint inputs keeps `singletons`, binding overlapping inputs
   raises the bound to `bag` (`07-pipelines.md`, the `split` / `union` entry).
@@ -268,8 +269,8 @@ a side of a split when its values depend on that side's rows only.
 
 Nothing rejects a confinement failure until the learning operations exist:
 building and splitting a contaminated table is not an error, and
-recombining its sides is the identity (the proposed `holdout` of
-`docs/decisions/0050-holdout-demands-confinement.md` is the first
+recombining its sides is the identity (the proposed `require` of
+`docs/decisions/0050-partitions-and-required-flow.md` is the first
 consumer).  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
 a confined table is the same whatever the other side's rows are.
