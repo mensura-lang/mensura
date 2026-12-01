@@ -434,3 +434,34 @@ partition:
   part parameters in its signature: label polymorphism, in the terms of
   security-typed languages.  Without it, every such helper either loses
   its guarantee or is written once per partition.
+
+A sketch of k-fold validation in these terms.  The syntax is
+illustrative, not proposed:
+
+```
+scheme kfold[k: int] {
+  source { s }
+  family { f in 0 .. k }              // one partition per fold f
+  fold   { |key| hash key.id % k }    // each row's fold, a function of its key
+  parts {
+    test:  |key| fold key == f
+    train: otherwise
+  }
+  flow { train -> test }
+}
+
+partition cv = kfold[5] patients
+
+view fold_2_train { cv[2].train |> require { confined cv[2].train } }
+```
+
+Each row's fold is a function of its key, so member `f`'s test part is
+exactly the rows assigned `f`, and the test parts of the family cover
+`patients` exactly once by construction: the fact a cross-validation
+consumer demands, with nothing to prove per program.  Folding on
+`key.id` rather than the whole key is the grouped variant: all rows of
+one patient land in one fold.  `cv[2]` is the application `kfold[5]
+patients` at `f = 2`, so its identity, and its reach label, is the same
+wherever it is written.  A cross-validation operator would take `cv`
+and a part-polymorphic function, apply it at each `f`, and combine the
+scores.
