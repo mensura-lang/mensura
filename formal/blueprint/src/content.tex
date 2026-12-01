@@ -902,7 +902,9 @@ holds the same rows on the side, and every other store the same data.
   \texttt{last}, \texttt{window}, \texttt{unpivot}, \texttt{pivot}, and
   \texttt{dense}, its population keyed by the residual fields), with its
   shape as the type checker computes it and its denotation as a multiset
-  of records.  \texttt{Pipe.reach} is the checker's reach of it, mirrored
+  of records.  A lookup's key is a labelled record over the right table's
+  key fields, one or several, and a right row matches when its key is
+  that record.  \texttt{Pipe.reach} is the checker's reach of it, mirrored
   from \texttt{reach.rs} clause for clause.
 \end{definition}
 
@@ -917,8 +919,9 @@ holds the same rows on the side, and every other store the same data.
 \begin{proof}\leanok
   Induction on the pipeline.  Each stage commutes with the side; a
   lookup's right side is fixed when it shares no root with the left, and
-  agrees on the side when it is gathered along the lookup field, since a
-  gathered table has no group and reads every root for its rows.
+  agrees on the side when it is gathered along the field a one-label key
+  projects, since a gathered table has no group and reads every root for
+  its rows.  Every other key is the two-input merge.
 \end{proof}
 
 \begin{theorem}[The view is the record at one split]
