@@ -1,0 +1,212 @@
+# 0051: Lookup keys are labelled records
+
+## Status
+
+Proposed.  Widens what `lookup` and `lookup_total` accept as a right
+table and as a key, in `docs/language/07-pipelines.md` and
+`docs/language/09-typing-reference.md` section 6.4.  The aligned-lookup
+rule of `docs/decisions/0048-reach-and-self-derived-lookups.md` is
+unchanged and is not extended to the new keys (decision 5).
+
+## Context
+
+A lookup joins each left row to the right table's row at a key computed
+from the left row.  Two restrictions in the checker, neither stated in
+the specification, narrow it today:
+
+- **The right table must have a single key column**: "a join's right
+  table must have a single key column".  A store of a compound unit, or
+  any table keyed by `(machine, ts)`, cannot be looked into.
+- **The key must be a single known value**: "a join key must be a single
+  known value".  An optional value, a unit reference, and a record are
+  all rejected.
+
+The obvious repair, a positional tuple `|k, r| (k.cohort, k.id)`, is not
+available and would be wrong if it were.  `( , )` is a collection of
+like values, the form a `flat_map` body uses to emit several rows, so
+the tuple would read as two keys rather than one composite key; and a
+value tuple has no type.  More fundamentally, a key in Mensura is not a
+sequence: `k` is already a record of named fields, and a compound key
+flattens to named columns.  Matching by position would bring declaration
+order into a place where only names carry meaning.
+
+## Decision
+
+### 1.  The key is a labelled record of the right table's key fields
+
+The key lambda may return a labelled record whose labels are **exactly**
+the right table's key fields, each with a value of that field's type:
+
+```mensura
+patients |> lookup visits (|k, r| (.cohort = k.cohort, .id = k.id))
+```
+
+- **By name, not position.**  Each label names one key field of the right
+  table; the order of the labels is free.
+- **Exactly the key.**  No label may be missing and none may be extra.
+- **Typed per field.**  Each value must be total and of the field's
+  domain (for a dimensioned field, its dimension).  A missing value has
+  no key to match, so it is discharged with `??` before the lookup, as
+  today.
+- **A single-field key keeps its bare form.**  When the right table's key
+  has one field, the key may be the bare value, as now, or the record
+  with one label.  Both say the same thing; the bare form stays because
+  it is unambiguous and already in use.
+
+Renaming is visible where it happens: `(.id = k.patient_id)` states the
+correspondence in the program.  When the left and right keys share their
+field names, the key is the left key itself, `|k, _| k`.
+
+### 2.  A unit reference is the record of its unit's key
+
+A unit reference value (`r.machine`, `k.sensor`) stands for the referenced
+row, and its value is the record of the referenced unit's key fields.  So
+it is accepted wherever that record is:
+
+- **As the whole key**, when the right table's key fields are the
+  referenced unit's key fields: `readings |> lookup machines (|k, _|
+  k.machine)` looks up the machine a reading refers to.
+- **As one field's value**, when that key field of the right table is
+  itself a reference to the same unit: `(.sensor = k.sensor, .taken_at =
+  t)` into a table keyed by `(sensor, taken_at)`.
+
+The table type carries no nominal unit, so "the referenced unit's key"
+is checked structurally, by name: the reference's flattened columns are
+`f.c` for each key field `c` of the unit, and the right table's key must
+be exactly those `c`, in the same domains.  Unlike `dense` through a
+reference (`docs/decisions/0049-the-bridged-demonstration.md` decision 4),
+which pairs columns by position, the match is by name, which the labels
+make available here.
+
+### 3.  The record covers the full key: no prefix match
+
+A record that names only some of the right table's key fields is
+rejected, even though, with a `bag` right side now admitted, it would
+have a meaning (every right row sharing the named fields).  That meaning
+changes the result's cardinality behind a missing field.  The explicit
+form already exists: `demote` the unnamed fields on the right table
+first, then look up into the resulting bag.  The diagnostic says so.
+
+### 4.  Everything else is unchanged
+
+Cardinality, totality, completeness, `exhaustive`, and lineage follow
+the rules of section 6.4 as they stand, which depend on the right table's
+cardinality and not on the shape of the key.  The added columns are the
+right table's non-key columns, as now; a multi-field key adds none of its
+key fields.  The runtime joins on every key column.
+
+### 5.  Reach: conservative until proved
+
+ADR 0048's aligned lookup, the one that keeps a split side confined when
+the statistic is grouped along the split's field, recognizes a key that
+is a **single projection** `k.f`.  This ADR does not widen it.  A record
+key, or a reference key, is treated as unaligned: the right side's
+dependence merges into the left's, so a lookup of a composite statistic
+into one side of a split aligned with it is reported as touching both
+sides.  That is sound (it only withholds confinement) and loses precision
+in exactly the case below.
+
+The intended generalization, recorded so it is not lost: a record key
+whose labels project a set `F` of intact left fields, into a right side
+gathered along exactly `F`, is aligned for a split whose predicate reads
+a subset of `F`.  It lands only with its proof (see "Formal status").
+
+### 6.  Diagnostics
+
+Messages name the field, not a position:
+
+- "the key record is missing `id`, a key field of `visits`"
+- "`visits` has no key field `name`; its key fields are `cohort`, `id`"
+- "`cohort` is a `string` key field of `visits`, but the record gives an
+  `int`"
+- "`ts` is part of `readings`' key: name it in the key record, or `demote
+  ts` on `readings` first to look up every row of a machine"
+- "`k.machine` refers to a `Machine`, but `sites` is keyed by `code`"
+
+The last replaces "a join key must be a single known value" for
+references.  Messages carry no decision numbers.
+
+## Worked examples
+
+**A composite key.**  Visits keyed by `(cohort, id)`:
+
+```mensura
+patients |> lookup visits (|k, _| (.cohort = k.cohort, .id = k.id))
+```
+
+**Renaming.**  The left calls the patient `patient_id`:
+
+```mensura
+admissions |> lookup patients (|k, _| (.cohort = k.cohort, .id = k.patient_id))
+```
+
+**The identity key.**  Two tables keyed by the same fields:
+
+```mensura
+patients |> lookup risk_scores (|k, _| k)
+```
+
+**Through a reference.**  Readings keyed by `(machine, taken_at)` with
+`machine: Machine`, looking up the machine's site:
+
+```mensura
+readings |> lookup machines (|k, _| k.machine)
+```
+
+**A prefix (rejected).**  Every reading of a machine, by machine alone:
+
+```mensura
+machines |> lookup readings (|k, _| (.machine = k))   // missing `taken_at`
+```
+
+Here `k` is `machines`' key, the same record a `Machine` reference
+stands for, so it is a valid value for the reference field `machine`;
+what is wrong is the missing `taken_at`.  Rejected with the `demote`
+hint.  The explicit form demotes first:
+
+```mensura
+let per_machine = readings |> demote taken_at;
+machines |> lookup per_machine (|k, _| (.machine = k))
+```
+
+## Formal status
+
+The unaligned rule the new keys use is the two-input merge, which
+`formal/Mensura/ReachSound.lean` proves for an arbitrary key function
+(`lookup_rows_congr`, `readsWithin₂_of_reads`), so a record-valued key
+is covered there.  `formal/Mensura/ReachFields.lean` models a lookup
+keyed by one right field (`join` with a single `g`); its `join` is to be
+generalized to a set of right key fields with a record-valued key
+function, for the unaligned case, as part of the implementation, so that
+`Pipe.reach_sound` keeps holding with no field-level hypothesis.  The
+aligned generalization of decision 5 needs `join_side` restated over a
+set of fields first.
+
+The Lean `lookup` and `lookupTotal` in `formal/Mensura/Core/Ops.lean`
+already take any key function into the right table's key type, so the
+split-safety, exhaustiveness, and disjointness lemmas of section 6.4 hold
+for composite keys unchanged.
+
+## Consequences
+
+- Compound-unit stores, and any table keyed by more than one field, can
+  be looked into.
+- Unit references become usable as lookup keys, which removes the most
+  common reason to flatten a reference by hand.
+- The book's lookup page gains a section on composite and reference keys
+  when this is implemented.
+- `dense` through a reference keeps its positional pairing; moving it to
+  the by-name match of decision 2 is a natural follow-up, not part of
+  this decision.
+
+## Alternatives considered
+
+- **Positional tuples.**  `( , )` already means a collection of rows,
+  value tuples have no type, and position is not how keys are identified.
+- **Implicit matching on shared names** (a natural join).  The key the
+  lookup uses would depend on which field names the two tables happen to
+  share, and a later added field could silently change it.
+- **Prefix matching into a bag.**  Rejected by decision 3: the `demote`
+  makes the change of cardinality visible.
+- **Structural matching by order**, as `dense` does.  Fragile to
+  declaration order, and unnecessary when labels are available.
