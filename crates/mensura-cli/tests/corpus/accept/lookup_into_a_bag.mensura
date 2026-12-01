@@ -22,12 +22,12 @@ store notes {
 }
 
 view worst_inspection {
-  machines |> lookup_total inspections (|_, r| (.code = r.site))
+  machines |> lookup_total inspections |_, r| (.code = r.site)
            |> map_bags |k, b| (.worst = bag.min b.score)
 }
 
 view note_count {
-  machines |> lookup_total notes (|_, r| (.code = r.site))
+  machines |> lookup_total notes |_, r| (.code = r.site)
            |> assume { complete }
            |> map_bags |k, b| (.n = #b.text)
 }

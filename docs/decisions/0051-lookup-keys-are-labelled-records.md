@@ -58,7 +58,7 @@ The key lambda may return a labelled record whose labels are **exactly**
 the right table's key fields, each with a value of that field's type:
 
 ```mensura
-patients |> lookup visits (|k, r| (.cohort = k.cohort, .id = k.id))
+patients |> lookup visits |k, r| (.cohort = k.cohort, .id = k.id)
 ```
 
 - **By name, not position.**  Each label names one key field of the right
@@ -87,8 +87,8 @@ row, and its value is the record of the referenced unit's key fields.  So
 it is accepted wherever that record is:
 
 - **As the whole key**, when the right table's key fields are the
-  referenced unit's key fields: `readings |> lookup machines (|k, _|
-  k.machine)` looks up the machine a reading refers to.
+  referenced unit's key fields: `readings |> lookup machines |k, _|
+  k.machine` looks up the machine a reading refers to.
 - **As one field's value**, when that key field of the right table is
   itself a reference to the same unit: `(.sensor = k.sensor, .taken_at =
   t)` into a table keyed by `(sensor, taken_at)`.
@@ -161,7 +161,7 @@ Messages carry no decision numbers.
 **A single key field.**  Machines looking up their site, keyed by `code`:
 
 ```mensura
-machines |> lookup sites (|_, r| (.code = r.site))
+machines |> lookup sites |_, r| (.code = r.site)
 ```
 
 The bare `|_, r| r.site` is rejected, with this record as the
@@ -170,32 +170,32 @@ suggestion.
 **A composite key.**  Visits keyed by `(cohort, id)`:
 
 ```mensura
-patients |> lookup visits (|k, _| (.cohort = k.cohort, .id = k.id))
+patients |> lookup visits |k, _| (.cohort = k.cohort, .id = k.id)
 ```
 
 **Renaming.**  The left calls the patient `patient_id`:
 
 ```mensura
-admissions |> lookup patients (|k, _| (.cohort = k.cohort, .id = k.patient_id))
+admissions |> lookup patients |k, _| (.cohort = k.cohort, .id = k.patient_id)
 ```
 
 **The identity key.**  Two tables keyed by the same fields:
 
 ```mensura
-patients |> lookup risk_scores (|k, _| k)
+patients |> lookup risk_scores |k, _| k
 ```
 
 **Through a reference.**  Readings keyed by `(machine, taken_at)` with
 `machine: Machine`, looking up the machine's site:
 
 ```mensura
-readings |> lookup machines (|k, _| k.machine)
+readings |> lookup machines |k, _| k.machine
 ```
 
 **A prefix (rejected).**  Every reading of a machine, by machine alone:
 
 ```mensura
-machines |> lookup readings (|k, _| (.machine = k))   // missing `taken_at`
+machines |> lookup readings |k, _| (.machine = k)   // missing `taken_at`
 ```
 
 Here `k` is `machines`' key, the same record a `Machine` reference
@@ -205,7 +205,7 @@ hint.  The explicit form demotes first:
 
 ```mensura
 let per_machine = readings |> demote taken_at;
-machines |> lookup per_machine (|k, _| (.machine = k))
+machines |> lookup per_machine |k, _| (.machine = k)
 ```
 
 ## Formal status

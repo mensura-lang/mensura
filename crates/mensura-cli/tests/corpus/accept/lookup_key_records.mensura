@@ -28,17 +28,17 @@ store visits {
 }
 
 view composite {
-  visits |> lookup slots (|k, _| (.day = k.day, .code = k.site.code))
+  visits |> lookup slots |k, _| (.day = k.day, .code = k.site.code)
 }
 
 view by_reference {
-  visits |> lookup_total sites (|k, _| k.site)
+  visits |> lookup_total sites |k, _| k.site
 }
 
 view identity {
-  slots |> lookup shifts (|k, _| k)
+  slots |> lookup shifts |k, _| k
 }
 
 view one_field {
-  slots |> lookup sites (|k, _| (.code = k.code))
+  slots |> lookup sites |k, _| (.code = k.code)
 }

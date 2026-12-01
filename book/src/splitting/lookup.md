@@ -24,7 +24,7 @@ one it lands on.  This page covers the lookup itself.
 machine:
 
 ```mensura,ignore
-machines |> lookup sites (|_, r| (.code = r.site))
+machines |> lookup sites |_, r| (.code = r.site)
 ```
 
 Read it as "for each row of `machines`, look up the row of `sites` whose
@@ -66,8 +66,9 @@ A lookup takes two arguments, in this order:
 2. **The key lambda** `|k, r| key`, which receives the current input row
    and returns the key to look up.  As everywhere else in a pipeline, `k`
    holds the row's key columns and `r` its other columns, and `_` ignores a
-   parameter you do not need.  The examples write the lambda in
-   parentheses.
+   parameter you do not need.  The lambda is the last argument, so it
+   needs no parentheses of its own: its body ends at the next `|>`.  The
+   parentheses in `(.code = r.site)` are the record's.
 
 The key is a **record** that names the key fields of the table looked into
 and gives a value for each: `(.code = r.site)` says "the row whose `code` is
@@ -129,7 +130,7 @@ optional value gives an optional result, and a `??` supplies a value for the
 missing case:
 
 ```mensura,ignore
-machines |> lookup sites (|_, r| (.code = r.site))
+machines |> lookup sites |_, r| (.code = r.site)
          |> flat_map |k, r| (...r, .region = r.region ?? "unassigned")
 ```
 
@@ -226,7 +227,7 @@ A table keyed by several fields is looked into with a record that names
 all of them:
 
 ```mensura,ignore
-visits |> lookup slots (|k, _| (.code = k.site.code, .day = k.day))
+visits |> lookup slots |k, _| (.code = k.site.code, .day = k.day)
 ```
 
 When the input's key fields have the same names as the key of the table

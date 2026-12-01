@@ -1628,7 +1628,7 @@ enum JoinKind {
     Inner,
 }
 
-/// `lookup` / `lookup_total right (|k, r| key)` (section 6.4): join a fixed
+/// `lookup` / `lookup_total right |k, r| (.f = ...)` (section 6.4): join a fixed
 /// right table by a key computed over the left row.  The right table has a
 /// single key column; each of its rows at the key matches, so a bag right
 /// table yields one output row per match.
@@ -3463,7 +3463,7 @@ mod tests {
     fn lookup_keeps_unmatched_rows_with_missing() {
         let rows = eval_over(
             FLEET,
-            r#"view located { machines |> lookup sites (|_, r| (.code = r.site)) }"#,
+            r#"view located { machines |> lookup sites |_, r| (.code = r.site) }"#,
             &fleet_rows(),
         );
         // By name: hours, region, site.
@@ -3536,7 +3536,7 @@ mod tests {
         let rows = eval_over(
             stores,
             r#"view crewed {
-              visits |> lookup_total slots (|k, _| (.day = k.day, .code = k.site.code))
+              visits |> lookup_total slots |k, _| (.day = k.day, .code = k.site.code)
             }"#,
             &data,
         );
@@ -3552,7 +3552,7 @@ mod tests {
         // A reference is the record of its unit's key.
         let rows = eval_over(
             stores,
-            r#"view regions { visits |> lookup_total sites (|k, _| k.site) }"#,
+            r#"view regions { visits |> lookup_total sites |k, _| k.site }"#,
             &data,
         );
         assert_eq!(rows.len(), 2);
@@ -3566,7 +3566,7 @@ mod tests {
     fn lookup_total_drops_unmatched_rows() {
         let rows = eval_over(
             FLEET,
-            r#"view located { machines |> lookup_total sites (|_, r| (.code = r.site)) }"#,
+            r#"view located { machines |> lookup_total sites |_, r| (.code = r.site) }"#,
             &fleet_rows(),
         );
         assert_eq!(rows.len(), 1);
@@ -3594,7 +3594,7 @@ mod tests {
         ));
         let rows = eval_over(
             &stores,
-            r#"view logged { machines |> lookup site_log (|_, r| (.code = r.site)) }"#,
+            r#"view logged { machines |> lookup site_log |_, r| (.code = r.site) }"#,
             &data,
         );
         // `m1` matches both notes; `m2` matches none and keeps one row.
@@ -3610,7 +3610,7 @@ mod tests {
         );
         let total = eval_over(
             &stores,
-            r#"view logged { machines |> lookup_total site_log (|_, r| (.code = r.site)) }"#,
+            r#"view logged { machines |> lookup_total site_log |_, r| (.code = r.site) }"#,
             &data,
         );
         assert_eq!(total.len(), 2);

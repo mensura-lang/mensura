@@ -66,7 +66,7 @@ Three forms thread operations together, all from the expression sublanguage:
 
 - **`|>`**, the pipe: `data |> op` applies `op` to `data`.  An op is an
   ordinary curried function, so a partially applied stage such as
-  `lookup machines (|_, r| (.id = r.machine))` is the `Table -> Table`
+  `lookup machines |_, r| (.id = r.machine)` is the `Table -> Table`
   value the pipe feeds.  The pipe is reversed application, `x |> g` means `g x`, so a stage
   may always be written either way; the equivalence and its two-class
   consequence are spelled out in `06-expressions.md` and recorded in
@@ -234,7 +234,7 @@ alone (`demote_not_preservesDisjoint`).
 ### `lookup` / `lookup_total` - join a fixed table
 
 ```
-readings |> lookup machines (|_, r| (.id = r.machine))
+readings |> lookup machines |_, r| (.id = r.machine)
 ```
 
 Joins the current table against a fixed right table; the key-first lambda

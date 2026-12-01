@@ -766,7 +766,7 @@ makes the operation Tier B (`demote_not_preservesDisjoint`).
 ### 6.4  `lookup` / `lookup_total` (join a fixed table) -- Tier A
 
 ```
-readings |> lookup machines (|_, r| (.id = r.machine))
+readings |> lookup machines |_, r| (.id = r.machine)
 ```
 
 Joins against a fixed right table; the key-first lambda maps a left row (key `k`,

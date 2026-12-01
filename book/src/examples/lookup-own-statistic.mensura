@@ -14,6 +14,6 @@ view cohort_mean {
            |> map_bags |k, b| (.mean_age = bag.sum b.age / to_real (#b.age))
 }
 view age_gap {
-  patients |> lookup_total cohort_mean (|k, _| (.cohort = k.cohort))
+  patients |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
            |> flat_map |k, r| (...r, .gap = r.age - r.mean_age)
 }

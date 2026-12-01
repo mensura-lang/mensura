@@ -26,8 +26,8 @@ store repairs {
   attr { cost: real }
 }
 view machine_regions {
-  machines |> lookup_total sites (|_, r| r.home)
+  machines |> lookup_total sites |_, r| r.home
 }
 view repair_hours {
-  repairs |> lookup_total machines (|k, _| k.machine)
+  repairs |> lookup_total machines |k, _| k.machine
 }

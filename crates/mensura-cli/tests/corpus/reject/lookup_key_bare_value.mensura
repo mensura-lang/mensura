@@ -15,5 +15,5 @@ store machines {
 }
 
 view located {
-  machines |> lookup sites (|_, r| r.site)
+  machines |> lookup sites |_, r| r.site
 }

@@ -15,6 +15,6 @@ store notes {
 }
 
 view note_count {
-  machines |> lookup_total notes (|_, r| (.code = r.site))
+  machines |> lookup_total notes |_, r| (.code = r.site)
            |> map_bags |k, b| (.n = #b.text)
 }

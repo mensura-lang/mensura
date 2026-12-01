@@ -15,7 +15,7 @@ registry inspections {
   attr* { score: real }
 }
 view inspected {
-  machines |> lookup_total inspections (|_, r| (.code = r.site))
+  machines |> lookup_total inspections |_, r| (.code = r.site)
 }
 view worst_inspection {
   inspected |> map_bags |k, b| (.worst = bag.min b.score)

@@ -16,5 +16,5 @@ store slots {
 }
 
 view crews {
-  sites |> lookup slots (|k, _| (.code = k.code))
+  sites |> lookup slots |k, _| (.code = k.code)
 }

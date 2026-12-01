@@ -229,7 +229,7 @@ view cohort_mean {
 }
 
 view features {
-  let (train, test) = patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort))
+  let (train, test) = patients |> lookup cohort_mean |k, r| (.cohort = k.cohort)
                                |> split |k| k.id < 500;
   train
 }

@@ -429,7 +429,7 @@ enum JoinKind {
     Inner,
 }
 
-/// `lookup` / `lookup_total right (|k, r| key)` (section 6.4, Tier A): join a fixed
+/// `lookup` / `lookup_total right |k, r| (.f = ...)` (section 6.4, Tier A): join a fixed
 /// right table by a key over the left row. Adds the right table's non-key
 /// columns; `lookup` makes them optional, `lookup_total` keeps their totality.
 /// A `singletons` right table preserves cardinality and the left's
@@ -3812,7 +3812,7 @@ mod tests {
         let t = table_of(
             pipe_ty(
                 &s,
-                "readings |> lookup machines (|_, r| (.machine = r.machine))",
+                "readings |> lookup machines |_, r| (.machine = r.machine)",
             )
             .expect("ok"),
         );
@@ -3827,7 +3827,7 @@ mod tests {
         let t = table_of(
             pipe_ty(
                 &s,
-                "readings |> lookup_total machines (|_, r| (.machine = r.machine))",
+                "readings |> lookup_total machines |_, r| (.machine = r.machine)",
             )
             .expect("ok"),
         );
@@ -3875,7 +3875,7 @@ mod tests {
         let t = table_of(
             pipe_ty(
                 &bag_machines(false),
-                "readings |> lookup machines (|_, r| (.machine = r.machine))",
+                "readings |> lookup machines |_, r| (.machine = r.machine)",
             )
             .expect("ok"),
         );
@@ -3883,7 +3883,7 @@ mod tests {
         // So a reducer downstream carries the obligation.
         let errs = pipe_ty(
             &bag_machines(false),
-            "readings |> lookup machines (|_, r| (.machine = r.machine)) \
+            "readings |> lookup machines |_, r| (.machine = r.machine) \
              |> map_bags |k, b| (.n = #b.vendor)",
         )
         .expect_err("partial");
@@ -3894,7 +3894,7 @@ mod tests {
     fn join_key_domain_must_match() {
         let s = sample_sources();
         // `ts` is a number, but `machines` is keyed by a string.
-        let errs = pipe_ty(&s, "readings |> lookup machines (|k, r| (.machine = k.ts))")
+        let errs = pipe_ty(&s, "readings |> lookup machines |k, r| (.machine = k.ts)")
             .expect_err("domain");
         assert!(
             errs[0].message.contains(
@@ -3958,24 +3958,24 @@ mod tests {
             "(.id = k.id, .cohort = k.cohort)",
         ] {
             let t =
-                table_of(pipe_ty(&s, &format!("pals |> lookup visits (|k, _| {key})")).expect(key));
+                table_of(pipe_ty(&s, &format!("pals |> lookup visits |k, _| {key}")).expect(key));
             assert!(t.content.columns.iter().any(|c| c.name == "score"));
         }
         pipe_ty(
             &s,
-            "admissions |> lookup visits (|k, _| (.cohort = k.cohort, .id = k.patient_id))",
+            "admissions |> lookup visits |k, _| (.cohort = k.cohort, .id = k.patient_id)",
         )
         .expect("renamed");
         // The left key itself, when the field names agree.
-        pipe_ty(&s, "pals |> lookup visits (|k, _| k)").expect("identity");
+        pipe_ty(&s, "pals |> lookup visits |k, _| k").expect("identity");
         // A reference is the record of its unit's key.
-        pipe_ty(&s, "homes |> lookup sites (|_, r| r.home)").expect("reference");
+        pipe_ty(&s, "homes |> lookup sites |_, r| r.home").expect("reference");
     }
 
     #[test]
     fn a_bare_lookup_key_is_rejected_with_the_record_to_write() {
         let s = record_key_sources();
-        let errs = pipe_ty(&s, "pals |> lookup cohorts (|_, r| r.friend)").expect_err("bare");
+        let errs = pipe_ty(&s, "pals |> lookup cohorts |_, r| r.friend").expect_err("bare");
         assert!(
             errs[0].message.contains("write `(.cohort = ...)`"),
             "{}",
@@ -3988,7 +3988,7 @@ mod tests {
         let s = record_key_sources();
         // A prefix: the plain missing field gets the `demote` hint.
         let errs =
-            pipe_ty(&s, "pals |> lookup visits (|k, _| (.cohort = k.cohort))").expect_err("prefix");
+            pipe_ty(&s, "pals |> lookup visits |k, _| (.cohort = k.cohort)").expect_err("prefix");
         assert!(
             errs[0].message.contains("`demote id` on `visits`"),
             "{}",
@@ -3997,7 +3997,7 @@ mod tests {
         // An extra field names the right key's fields.
         let errs = pipe_ty(
             &s,
-            "pals |> lookup visits (|k, r| (.cohort = k.cohort, .id = k.id, .friend = r.friend))",
+            "pals |> lookup visits |k, r| (.cohort = k.cohort, .id = k.id, .friend = r.friend)",
         )
         .expect_err("extra");
         assert!(
@@ -4006,7 +4006,7 @@ mod tests {
             "{errs:?}"
         );
         // An optional value has no key to match.
-        let errs = pipe_ty(&s, "admissions |> lookup sites (|_, r| (.code = r.ward))")
+        let errs = pipe_ty(&s, "admissions |> lookup sites |_, r| (.code = r.ward)")
             .expect_err("optional");
         assert!(
             errs[0].message.contains("discharge it with `??`"),
@@ -4015,7 +4015,7 @@ mod tests {
         );
         pipe_ty(
             &s,
-            "admissions |> lookup sites (|_, r| (.code = r.ward ?? \"none\"))",
+            "admissions |> lookup sites |_, r| (.code = r.ward ?? \"none\")",
         )
         .expect("discharged");
     }
@@ -4028,7 +4028,7 @@ mod tests {
         let (north, _) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
+                "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) \
                  |> split |k| k.cohort == \"north\"",
             )
             .expect("ok"),
@@ -5039,7 +5039,7 @@ mod tests {
         let kept = table_of(
             pipe_ty(
                 &s,
-                "wide |> unpivot metric reading |> lookup machines (|_, r| (.machine = r.reading))",
+                "wide |> unpivot metric reading |> lookup machines |_, r| (.machine = r.reading)",
             )
             .expect("ok"),
         );
@@ -5047,7 +5047,7 @@ mod tests {
         let dropped = table_of(
             pipe_ty(
                 &s,
-                "wide |> unpivot metric reading |> lookup_total machines (|_, r| (.machine = r.reading))",
+                "wide |> unpivot metric reading |> lookup_total machines |_, r| (.machine = r.reading)",
             )
             .expect("ok"),
         );
@@ -5234,13 +5234,14 @@ mod tests {
     fn application_equals_pipe_for_join() {
         let s = sample_sources();
         assert_eq!(
+            // Not the last argument, so the lambda keeps its parentheses.
             pipe_ty(
                 &s,
                 "lookup machines (|_, r| (.machine = r.machine)) readings"
             ),
             pipe_ty(
                 &s,
-                "readings |> lookup machines (|_, r| (.machine = r.machine))"
+                "readings |> lookup machines |_, r| (.machine = r.machine)"
             ),
         );
     }
@@ -5896,7 +5897,7 @@ mod tests {
         let (train, test) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) |> split |k| k.id < 500",
+                "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) |> split |k| k.id < 500",
             )
             .expect("building and splitting a contaminated table is not an error"),
         );
@@ -5917,7 +5918,7 @@ mod tests {
         let (north, rest) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
+                "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) \
                  |> split |k| k.cohort == \"north\"",
             )
             .expect("ok"),
@@ -5935,7 +5936,7 @@ mod tests {
         let (lo, _) = pair_of(
             pipe_ty(
                 &s,
-                "readings |> lookup machines (|k, r| (.machine = r.machine)) |> split |k| k.ts > 100",
+                "readings |> lookup machines |k, r| (.machine = r.machine) |> split |k| k.ts > 100",
             )
             .expect("ok"),
         );
@@ -6013,7 +6014,7 @@ mod tests {
         let t = view_side(
             &s,
             "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
-             (north, others) |> union |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
+             (north, others) |> union |> lookup cohort_mean |k, r| (.cohort = k.cohort)",
         );
         assert_eq!(only_split(&t).1, Touched::Both);
     }
@@ -6027,7 +6028,7 @@ mod tests {
             "let (train, _) = patients |> split |k| k.id < 500; \
              let fitted = train |> demote id |> assume { complete } \
              |> map_bags |k, b| (.total_age = bag.sum b.age); \
-             patients |> lookup fitted (|k, r| (.cohort = k.cohort))",
+             patients |> lookup fitted |k, r| (.cohort = k.cohort)",
         );
         assert_eq!(only_split(&t).1, Touched::Both);
     }
@@ -6045,14 +6046,14 @@ mod tests {
         // Applied to its own side, still confined.
         let train = view_side(
             &s,
-            &format!("{prelude} train |> lookup fitted (|k, r| (.cohort = k.cohort))"),
+            &format!("{prelude} train |> lookup fitted |k, r| (.cohort = k.cohort)"),
         );
         assert_eq!(only_split(&train).1, Touched::Left);
         // Applied to the other side, it touches both: which the demand of
         // decision 4 allows, since that is what a fitted model does.
         let test = view_side(
             &s,
-            &format!("{prelude} test |> lookup fitted (|k, r| (.cohort = k.cohort))"),
+            &format!("{prelude} test |> lookup fitted |k, r| (.cohort = k.cohort)"),
         );
         assert_eq!(only_split(&test).1, Touched::Both);
     }
@@ -6064,7 +6065,7 @@ mod tests {
         let by_entity = view_side(
             &s,
             "let (train, _) = patients |> split |k| k.id < 500; \
-             train |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
+             train |> lookup cohort_mean |k, r| (.cohort = k.cohort)",
         );
         assert_eq!(only_split(&by_entity).1, Touched::Both);
         // On a split aligned with the statistic's gather, the confinement
@@ -6072,7 +6073,7 @@ mod tests {
         let by_cohort = view_side(
             &s,
             "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
-             north |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
+             north |> lookup cohort_mean |k, r| (.cohort = k.cohort)",
         );
         assert_eq!(only_split(&by_cohort).1, Touched::Left);
     }
@@ -6089,7 +6090,7 @@ mod tests {
                 "patients |> demote cohort \
                  |> flat_map |k, r| (...r, .cohort = \"x\") \
                  |> promote cohort \
-                 |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
+                 |> lookup cohort_mean |k, r| (.cohort = k.cohort) \
                  |> split |k| k.cohort == \"north\"",
             )
             .expect("ok"),
@@ -6109,8 +6110,7 @@ mod tests {
                 .reach
                 .groups
         };
-        let joined =
-            "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) |> demote cohort";
+        let joined = "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) |> demote cohort";
         assert_eq!(
             group(&format!("{joined} |> promote cohort")),
             BTreeSet::from([Group::Fields(BTreeSet::from(["cohort".to_string()]))])
@@ -6136,7 +6136,7 @@ mod tests {
         let (train, test) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
+                "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) \
                  |> split |k| k.id < 500 |> assume { confined }",
             )
             .expect("ok"),
@@ -6325,7 +6325,7 @@ mod tests {
         // Proof fix: `stat` at `north` sums the sizes of the pals' friend
         // cohorts, `south` among them, so the north side read a south row.
         let s = pal_sources();
-        let stat = "pals |> lookup_total cohorts (|k, r| (.cohort = r.friend)) \
+        let stat = "pals |> lookup_total cohorts |k, r| (.cohort = r.friend) \
                     |> demote id |> assume { complete } \
                     |> map_bags |k, b| (.total = bag.sum b.size)";
         assert_eq!(
@@ -6340,7 +6340,7 @@ mod tests {
             &format!(
                 "let (north, _) = cohorts |> split |k| k.cohort == \"north\"; \
                  let stat = {stat}; \
-                 north |> lookup stat (|k, r| (.cohort = k.cohort))"
+                 north |> lookup stat |k, r| (.cohort = k.cohort)"
             ),
         );
         assert_eq!(only_split(&t).1, Touched::Both);
@@ -6354,7 +6354,7 @@ mod tests {
         let (north, _) = pair_of(
             pipe_ty(
                 &s,
-                "(pals |> lookup_total cohorts (|k, r| (.cohort = r.friend)), \
+                "(pals |> lookup_total cohorts |k, r| (.cohort = r.friend), \
                   cohorts |> flat_map |k, r| (.id = 0, .friend = \"x\", .size = r.size) \
                   |> promote id) \
                  |> union |> split |k| k.cohort == \"north\"",
