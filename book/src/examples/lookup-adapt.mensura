@@ -20,5 +20,5 @@ store machines {
 }
 view staffed {
   let site_info = sites |> flat_map |k, r| (.region = r.region, .site_hours = r.hours);
-  machines |> lookup site_info (|_, r| r.site ?? "none")
+  machines |> lookup site_info (|_, r| (.code = r.site ?? "none"))
 }

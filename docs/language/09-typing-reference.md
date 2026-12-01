@@ -766,12 +766,16 @@ makes the operation Tier B (`demote_not_preservesDisjoint`).
 ### 6.4  `lookup` / `lookup_total` (join a fixed table) -- Tier A
 
 ```
-readings |> lookup machines (|k, r| r.machine)
+readings |> lookup machines (|_, r| (.id = r.machine))
 ```
 
 Joins against a fixed right table; the key-first lambda maps a left row (key `k`,
-value `r`) to the right table's key.  Content: the right table's columns are
-added.  Cardinality: preserved when the right table is functional (`singletons`);
+value `r`) to the right table's key: a labelled record whose flattened fields
+are exactly the right table's key columns, each total and of that column's
+domain, so a unit reference (the record of its unit's key) qualifies and a
+bare value does not (ADR 0051).  Content: the right table's non-key columns
+are added.  Reach treats only a one-label record `(.g = k.f)` as a
+projection for the aligned rule; every other key is unaligned.  Cardinality: preserved when the right table is functional (`singletons`);
 a non-functional right table multiplies rows in, raising the bound to `bag`.
 Totality:
 `lookup` makes the added right columns **optional** (an unmatched left row is

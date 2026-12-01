@@ -24,11 +24,11 @@ one it lands on.  This page covers the lookup itself.
 machine:
 
 ```mensura,ignore
-machines |> lookup sites (|_, r| r.site)
+machines |> lookup sites (|_, r| (.code = r.site))
 ```
 
-Read it as "for each row of `machines`, look up `sites` at the key
-`r.site`".  With these rows in the two stores:
+Read it as "for each row of `machines`, look up the row of `sites` whose
+`code` is `r.site`".  With these rows in the two stores:
 
 | `sites`: code | region |
 | --- | --- |
@@ -69,37 +69,44 @@ A lookup takes two arguments, in this order:
    parameter you do not need.  The examples write the lambda in
    parentheses.
 
-The key lambda is an ordinary expression, so the key can be computed rather
-than read straight from a column.  Three rules apply to what it returns:
+The key is a **record** that names the key fields of the table looked into
+and gives a value for each: `(.code = r.site)` says "the row whose `code` is
+`r.site`".  The record is written even when the key has one field, so a
+lookup always says which field each value is matched against.  Four rules
+apply:
 
-- **It must be one value.**  The table looked into must have a single key
-  column, and the lambda returns a value for it.  A table whose key has two
-  or more columns cannot be looked into (see
-  [When the key has several columns](#when-the-key-has-several-columns)).
-- **Its type must match that key column.**  `machines` keys `sites` by
-  `r.site`, a `string`, because the key column `code` of `Site` is a
-  `string`.  Looking `sites` up by `r.hours`, an `int`, is an error.
-  The match is on the value's type, not on column names: `site` and `code`
-  need not share a name.
-- **It must be total.**  An optional value cannot be a key, because a row
+- **The labels are exactly the key fields.**  Every key field of the table
+  looked into is named once, and nothing else is.  The order of the labels
+  does not matter.
+- **Each value has its field's type.**  `code` is a `string`, so
+  `(.code = r.hours)`, an `int`, is an error.  The left side's column need
+  not share the field's name: `site` on `machines` matches `code` on
+  `sites`, and the label is where you say so.
+- **Each value is total.**  An optional value cannot be a key, because a row
   whose key is missing has nothing to look up.  Supply a default with `??`
   (below) to make it total.
+- **The whole key is named.**  A record that names only some of the key
+  fields is an error, even though it could match several rows (see
+  [When the key has several fields](#when-the-key-has-several-fields)).
+
+The values are ordinary expressions, so a key can be computed rather than
+read straight from a column.
 
 ### Keys that are unit references
 
-When the key to follow is a unit reference, in a compound key or in an
-attribute resolved through `domain`, descend to the referenced unit's key
-field with a dot:
+A unit reference, in a compound key or in an attribute resolved through
+`domain`, already stands for the referenced unit's key, so it can be the
+key on its own:
 
 ```mensura
 {{#include ../examples/lookup-unit-refs.mensura}}
 ```
 
-`r.home` is a `Site`, and `r.home.code` is its `string` key, which is what
-`sites` is keyed by.  Likewise `k.machine` is the `Machine` part of a
-repair's key, and `k.machine.id` is the value `machines` is keyed by.
-Writing `r.home` or `k.machine` alone is rejected: the lookup needs the key
-value itself, not the reference.
+`r.home` refers to a `Site`, and a `Site` is identified by its `code`, which
+is what `sites` is keyed by; `r.home` is the record `(.code = ...)` already.
+Likewise `k.machine` is the `Machine` part of a repair's key, and it is the
+key of `machines`.  A reference can also be one field's value in a larger
+record, when that key field is itself a reference to the same unit.
 
 Both views use `lookup_total`, and here the choice costs nothing: `domain`
 guarantees that every `home` is a site in `sites` and every repaired machine
@@ -122,7 +129,7 @@ optional value gives an optional result, and a `??` supplies a value for the
 missing case:
 
 ```mensura,ignore
-machines |> lookup sites (|_, r| r.site)
+machines |> lookup sites (|_, r| (.code = r.site))
          |> flat_map |k, r| (...r, .region = r.region ?? "unassigned")
 ```
 
@@ -149,9 +156,9 @@ is the exception, covered [below](#looking-into-a-bag).
 
 - **The key is the input's key.**  Every output row stays under the key of
   the input row it came from.
-- **The looked-up table's non-key columns are added.**  Its key column is
-  not, since the input already holds that value in whatever column the key
-  lambda read (`site` above).
+- **The looked-up table's non-key columns are added.**  Its key fields are
+  not, since the input already holds those values in whatever columns the
+  key record read (`site` above).
 - **Names must not clash.**  An added column may not share its name with
   any column of the input, key or not.
 - **Cardinality depends on the table looked into.**  When it has at most
@@ -213,13 +220,25 @@ finds nothing, and keeps its row with `region` and `site_hours` missing.
 Pick a default that cannot be a real key; otherwise rows with a missing key
 would pick up that key's columns.
 
-### When the key has several columns
+### When the key has several fields
 
-The table looked into must have exactly one key column.  A table keyed by
-two columns, such as a store of a compound unit or a store keyed by
-`(machine, ts)`, cannot be looked into directly.  Look into a view that has
-been coarsened to the key you need instead: `demote` the extra key columns
-and reduce what remains with `map_bags`, as the next section does.
+A table keyed by several fields is looked into with a record that names
+all of them:
+
+```mensura,ignore
+visits |> lookup slots (|k, _| (.code = k.site.code, .day = k.day))
+```
+
+When the input's key fields have the same names as the key of the table
+looked into, the input's key is already that record, and `|k, _| k` is the
+whole key.
+
+A record that names only some of the fields is rejected.  To reach every
+row that shares a site, whatever the day, say so first: `demote day` on
+`slots` gives one bag per site, and the lookup into that bag (see
+[Looking into a bag](#looking-into-a-bag)) names `code` alone.  To get one
+value per site instead, reduce the bag with `map_bags` before the lookup,
+as the next section does.
 
 ## Looking up a table's own statistics
 
@@ -233,9 +252,9 @@ from the same table, and a lookup brings it back:
 
 `patients` is keyed by `(cohort, id)`.  `cohort_mean` demotes `id` so each
 cohort's patients form one bag, and reduces each bag to its mean, so it has
-one row per cohort and the single key column `cohort`.  That is exactly the
-shape a lookup needs.  `age_gap` then looks each patient's cohort up with
-`k.cohort`, read from the patient's key, and spreads the row with `...r` to
+one row per cohort and the single key field `cohort`.  `age_gap` then looks
+each patient's cohort up with `(.cohort = k.cohort)`, read from the
+patient's key, and spreads the row with `...r` to
 keep `age` and `mean_age` beside the new `gap`.
 
 | `patients`: cohort | id | age |
@@ -278,17 +297,19 @@ A failed lookup is usually followed by `a view body must end in a table
 expression` on the same view; that second message is a consequence of the
 first and goes away with it.
 
-- ``join key does not match `sites`'s key domain``: the key lambda returns
-  a value of a different type from the looked-up table's key column, such
-  as an `int` where the key is a `string`.  Check which column the lambda
-  reads, and which unit keys the table.
-- `a join key must be a single known value`: the key lambda returns
-  something that is not one total value.  The usual causes are an optional
-  column (supply a default with `??`) and a unit reference used whole
-  (descend to its key field, as in `r.home.code`).
-- `a join's right table must have a single key column`: the table looked
-  into is keyed by two or more columns.  Look into a view that demotes it
-  to a single key column and reduces it, as `cohort_mean` does.
+- ``a lookup key is a record naming the key fields of `sites`: write
+  `(.code = ...)` ``: the key lambda returns a bare value.  Wrap it in a
+  record with the field the message names.
+- ``the key record is missing `day`, a key field of `slots` ``: name every
+  key field.  When the missing field is a plain one, the message instead
+  suggests `demote day` on the table looked into, for when you meant every
+  row that shares the other fields.
+- `` `slots` has no key field `crew`; its key fields are `code`, `day` ``:
+  a label that is not a key field.  The message lists the ones there are.
+- ``` `code` is a `string` key field of `sites`, but the record gives an
+  `int` ```: check which column the value reads.
+- ``` `code` of the key record may be missing ```: supply a default with
+  `??`, as in `(.code = r.site ?? "none")`.
 - `` join would duplicate column `hours` ``: the looked-up table has a
   column with the same name as one of the input's.  Rename it in a `let`
   binding with `flat_map` and look into the binding.

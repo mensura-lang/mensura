@@ -16,8 +16,8 @@ store machines {
   }
 }
 view located {
-  machines |> lookup sites (|_, r| r.site)
+  machines |> lookup sites (|_, r| (.code = r.site))
 }
 view located_only {
-  machines |> lookup_total sites (|_, r| r.site)
+  machines |> lookup_total sites (|_, r| (.code = r.site))
 }

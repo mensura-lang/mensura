@@ -1,0 +1,44 @@
+// Accepted: a lookup key is a labelled record naming exactly the right
+// table's key fields, matched by name.  A unit reference is the record of
+// its unit's key, and the left key itself serves when the names agree.
+unit Site { code: string }
+unit Slot { code: string  day: int }
+unit Visit { site: Site  day: int }
+unit Shift { code: string  day: int }
+
+store sites {
+  unit { Site }
+  attr { region: string }
+}
+
+store slots {
+  unit { Slot }
+  attr { crew: int }
+}
+
+store shifts {
+  unit { Shift }
+  attr { lead: string }
+}
+
+store visits {
+  unit { Visit }
+  domain { site: sites }
+  attr { note: string }
+}
+
+view composite {
+  visits |> lookup slots (|k, _| (.day = k.day, .code = k.site.code))
+}
+
+view by_reference {
+  visits |> lookup_total sites (|k, _| k.site)
+}
+
+view identity {
+  slots |> lookup shifts (|k, _| k)
+}
+
+view one_field {
+  slots |> lookup sites (|k, _| (.code = k.code))
+}

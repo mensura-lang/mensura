@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use mensura_syntax::{BinOp, Block, Expr, ExprKind, RecordItem, Span, Stmt};
 
 use crate::expr_check::{
-    Context, Optionality, Ty, TypeError, combiner_has_identity, field_reduction, type_expr,
+    Context, Optionality, Ty, TypeError, combiner_has_identity, domain_name, field_reduction,
+    type_expr,
 };
 use crate::model::ColumnType;
 use crate::reach::{Reach, Shape, key_reads, single_projection};
@@ -352,9 +353,21 @@ fn propagate_reach(
                 "union" => Reach::union(&input, second.as_ref().unwrap_or(&input), &shape),
                 "lookup" | "lookup_total" => {
                     let right = named(args.first()).unwrap_or_default();
+                    // Aligned only for a one-label record `(.g = k.f)`
+                    // (ADR 0051 decision 5); wider keys stay unaligned.
                     let projected = match args.get(1).map(|a| &a.kind) {
                         Some(ExprKind::Lambda { params, body, .. }) if params.len() == 2 => {
-                            single_projection(&params[0].name, body, &key_columns(&t))
+                            match &body.kind {
+                                ExprKind::Record(items) => match items.as_slice() {
+                                    [RecordItem::Field(f)] => single_projection(
+                                        &params[0].name,
+                                        &f.value,
+                                        &key_columns(&t),
+                                    ),
+                                    _ => None,
+                                },
+                                _ => None,
+                            }
                         }
                         _ => None,
                     };
@@ -457,26 +470,10 @@ fn op_join(
             ));
         }
     };
-    let [right_key] = right.content.key.as_slice() else {
-        return Err(error(
-            "a join's right table must have a single key column",
-            right_arg.span,
-        ));
-    };
-
     let (params, body) = lambda_params(&[key_arg], "join", 2, key_arg.span)?;
     let ctx = Context::row(&sources.ambient, params[0], params[1], &left);
-    let key_ty = type_expr(&ctx, body)?;
-    match key_ty.known_value_domain() {
-        Some(domain) if *domain == right_key.domain => {}
-        Some(_) => {
-            return Err(error(
-                format!("join key does not match `{right_name}`'s key domain"),
-                body.span,
-            ));
-        }
-        None => return Err(error("a join key must be a single known value", body.span)),
-    }
+    let key_ty = type_key(&ctx, body)?;
+    check_join_key(&key_ty, right_name, right, body.span)?;
 
     let mut columns = left.content.columns.clone();
     let mut totality = left.qualifiers.totality.clone();
@@ -548,6 +545,178 @@ fn op_join(
             reach: left.qualifiers.reach,
         },
     }))
+}
+
+/// A lookup key is a labelled record whose flattened fields are exactly the
+/// right table's key columns, each total and of that column's domain
+/// (ADR 0051).  A unit reference is such a record already, and so is the
+/// left key `k` when the two keys share their field names.
+fn check_join_key(
+    key_ty: &Ty,
+    right_name: &str,
+    right: &TableType,
+    span: Span,
+) -> Result<(), Vec<TypeError>> {
+    let mut fields: Vec<&str> = Vec::new();
+    for c in &right.content.key {
+        let head = c.name.split('.').next().unwrap_or(&c.name);
+        if !fields.contains(&head) {
+            fields.push(head);
+        }
+    }
+    let listed = fields
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // ADR 0051 decision 1: the bare single value is withdrawn.
+    let Ty::Record(_) = key_ty else {
+        let record = fields
+            .iter()
+            .map(|f| format!(".{f} = ..."))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(error(
+            format!(
+                "a lookup key is a record naming the key fields of `{right_name}`: \
+                 write `({record})`"
+            ),
+            span,
+        ));
+    };
+    let mut given = BTreeMap::new();
+    let mut errs = Vec::new();
+    flatten_key(key_ty, "", &mut given, &mut errs, span);
+
+    let columns: BTreeMap<&str, &ColumnType> = right
+        .content
+        .key
+        .iter()
+        .map(|c| (c.name.as_str(), &c.domain))
+        .collect();
+    let mut extra = false;
+    for (path, (domain, opt)) in &given {
+        match columns.get(path.as_str()) {
+            None => {
+                extra = true;
+                errs.push(te(
+                    format!(
+                        "`{right_name}` has no key field `{path}`; its key fields \
+                         are {listed}"
+                    ),
+                    span,
+                ));
+            }
+            Some(want) if *want != domain => {
+                let (want, got) = (domain_name(want), domain_name(domain));
+                let article = if got.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                errs.push(te(
+                    format!(
+                        "`{path}` is a `{want}` key field of `{right_name}`, but the \
+                         record gives {article} `{got}`"
+                    ),
+                    span,
+                ))
+            }
+            Some(_) if *opt == Optionality::Optional => errs.push(te(
+                format!(
+                    "`{path}` of the key record may be missing, and a missing value \
+                     matches nothing; discharge it with `??` before the lookup"
+                ),
+                span,
+            )),
+            Some(_) => {}
+        }
+    }
+    let mut reported: Vec<&str> = Vec::new();
+    for c in &right.content.key {
+        if given.contains_key(&c.name) {
+            continue;
+        }
+        let head = c.name.split('.').next().unwrap_or(&c.name);
+        if reported.contains(&head) {
+            continue;
+        }
+        reported.push(head);
+        // ADR 0051 decision 3: no prefix match; a plain column can be
+        // demoted on the right instead, which makes the bag visible.
+        let message = if !extra && head == c.name && !given.is_empty() {
+            format!(
+                "`{head}` is part of the key of `{right_name}`: name it in the \
+                 key record, or `demote {head}` on `{right_name}` first to look \
+                 up every row that shares the other key fields"
+            )
+        } else {
+            format!("the key record is missing `{head}`, a key field of `{right_name}`")
+        };
+        errs.push(te(message, span));
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// Type a lookup key: a record literal field by field (its spreads
+/// elaborated as in a `flat_map` row), anything else as a value.
+fn type_key(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
+    let ExprKind::Record(items) = &expr.kind else {
+        return type_expr(ctx, expr);
+    };
+    let mut fields = BTreeMap::new();
+    let mut errs = Vec::new();
+    for field in elaborate_record(ctx, items)? {
+        match field {
+            Elaborated::Field(f) => match type_key(ctx, &f.value) {
+                Ok(ty) => {
+                    fields.insert(f.name.name.clone(), ty);
+                }
+                Err(e) => errs.extend(e),
+            },
+            Elaborated::Spread {
+                name,
+                value: (ty, _),
+            } => {
+                fields.insert(name, ty);
+            }
+        }
+    }
+    if errs.is_empty() {
+        Ok(Ty::Record(fields))
+    } else {
+        Err(errs)
+    }
+}
+
+/// Flatten a key record to its dotted value fields, as a compound key
+/// flattens to dotted columns.
+fn flatten_key(
+    ty: &Ty,
+    prefix: &str,
+    out: &mut BTreeMap<String, (ColumnType, Optionality)>,
+    errs: &mut Vec<TypeError>,
+    span: Span,
+) {
+    match ty {
+        Ty::Record(fields) => {
+            for (name, t) in fields {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                flatten_key(t, &path, out, errs, span);
+            }
+        }
+        Ty::Value { domain, opt } => {
+            out.insert(prefix.to_string(), (domain.clone(), *opt));
+        }
+        _ => errs.push(te(
+            format!("`{prefix}` of the key record is not a single value"),
+            span,
+        )),
+    }
 }
 
 /// `flat_map |k, r| collection` (section 6.1, Tier A, ADR 0015): the formal row
@@ -3640,8 +3809,13 @@ mod tests {
     #[test]
     fn lookup_adds_optional_columns() {
         let s = sample_sources();
-        let t =
-            table_of(pipe_ty(&s, "readings |> lookup machines (|_, r| r.machine)").expect("ok"));
+        let t = table_of(
+            pipe_ty(
+                &s,
+                "readings |> lookup machines (|_, r| (.machine = r.machine))",
+            )
+            .expect("ok"),
+        );
         assert!(t.content.columns.iter().any(|c| c.name == "vendor"));
         assert!(t.qualifiers.totality.is_optional("vendor"));
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
@@ -3651,7 +3825,11 @@ mod tests {
     fn lookup_total_keeps_totality() {
         let s = sample_sources();
         let t = table_of(
-            pipe_ty(&s, "readings |> lookup_total machines (|_, r| r.machine)").expect("ok"),
+            pipe_ty(
+                &s,
+                "readings |> lookup_total machines (|_, r| (.machine = r.machine))",
+            )
+            .expect("ok"),
         );
         assert!(t.qualifiers.totality.is_total("vendor"));
     }
@@ -3682,7 +3860,7 @@ mod tests {
             let t = table_of(
                 pipe_ty(
                     &bag_machines(true),
-                    &format!("readings |> {op} machines (|_, r| r.machine)"),
+                    &format!("readings |> {op} machines (|_, r| (.machine = r.machine))"),
                 )
                 .expect("ok"),
             );
@@ -3697,7 +3875,7 @@ mod tests {
         let t = table_of(
             pipe_ty(
                 &bag_machines(false),
-                "readings |> lookup machines (|_, r| r.machine)",
+                "readings |> lookup machines (|_, r| (.machine = r.machine))",
             )
             .expect("ok"),
         );
@@ -3705,7 +3883,7 @@ mod tests {
         // So a reducer downstream carries the obligation.
         let errs = pipe_ty(
             &bag_machines(false),
-            "readings |> lookup machines (|_, r| r.machine) \
+            "readings |> lookup machines (|_, r| (.machine = r.machine)) \
              |> map_bags |k, b| (.n = #b.vendor)",
         )
         .expect_err("partial");
@@ -3716,8 +3894,147 @@ mod tests {
     fn join_key_domain_must_match() {
         let s = sample_sources();
         // `ts` is a number, but `machines` is keyed by a string.
-        let errs = pipe_ty(&s, "readings |> lookup machines (|k, r| k.ts)").expect_err("domain");
-        assert!(errs[0].message.contains("key domain"));
+        let errs = pipe_ty(&s, "readings |> lookup machines (|k, r| (.machine = k.ts))")
+            .expect_err("domain");
+        assert!(
+            errs[0].message.contains(
+                "`machine` is a `string` key field of `machines`, but the record gives an `int`"
+            ),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    /// Sources for record keys: `visits` keyed by two fields, `sites` by
+    /// one, and `homes` whose `home` attribute is a reference to a site.
+    fn record_key_sources() -> Sources {
+        let visits = from_cols(
+            "visits",
+            "Visit",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("score", ColumnType::Real, ColumnRole::Attr, false),
+            ],
+        );
+        let admissions = from_cols(
+            "admissions",
+            "Admission",
+            vec![
+                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("patient_id", ColumnType::Int, ColumnRole::Key, false),
+                scol("ward", ColumnType::String, ColumnRole::Attr, true),
+            ],
+        );
+        let sites = from_cols(
+            "sites",
+            "Site",
+            vec![
+                scol("code", ColumnType::String, ColumnRole::Key, false),
+                scol("region", ColumnType::String, ColumnRole::Attr, false),
+            ],
+        );
+        let homes = from_cols(
+            "homes",
+            "Home",
+            vec![
+                scol("id", ColumnType::Int, ColumnRole::Key, false),
+                scol("home.code", ColumnType::String, ColumnRole::Attr, false),
+            ],
+        );
+        pal_sources()
+            .with("visits", visits)
+            .with("admissions", admissions)
+            .with("sites", sites)
+            .with("homes", homes)
+    }
+
+    #[test]
+    fn a_lookup_key_is_a_record_of_the_right_key() {
+        let s = record_key_sources();
+        // Two fields, by name and in either order, renamed on the left.
+        for key in [
+            "(.cohort = k.cohort, .id = k.id)",
+            "(.id = k.id, .cohort = k.cohort)",
+        ] {
+            let t =
+                table_of(pipe_ty(&s, &format!("pals |> lookup visits (|k, _| {key})")).expect(key));
+            assert!(t.content.columns.iter().any(|c| c.name == "score"));
+        }
+        pipe_ty(
+            &s,
+            "admissions |> lookup visits (|k, _| (.cohort = k.cohort, .id = k.patient_id))",
+        )
+        .expect("renamed");
+        // The left key itself, when the field names agree.
+        pipe_ty(&s, "pals |> lookup visits (|k, _| k)").expect("identity");
+        // A reference is the record of its unit's key.
+        pipe_ty(&s, "homes |> lookup sites (|_, r| r.home)").expect("reference");
+    }
+
+    #[test]
+    fn a_bare_lookup_key_is_rejected_with_the_record_to_write() {
+        let s = record_key_sources();
+        let errs = pipe_ty(&s, "pals |> lookup cohorts (|_, r| r.friend)").expect_err("bare");
+        assert!(
+            errs[0].message.contains("write `(.cohort = ...)`"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    #[test]
+    fn a_lookup_key_record_must_be_exactly_the_right_key() {
+        let s = record_key_sources();
+        // A prefix: the plain missing field gets the `demote` hint.
+        let errs =
+            pipe_ty(&s, "pals |> lookup visits (|k, _| (.cohort = k.cohort))").expect_err("prefix");
+        assert!(
+            errs[0].message.contains("`demote id` on `visits`"),
+            "{}",
+            errs[0].message
+        );
+        // An extra field names the right key's fields.
+        let errs = pipe_ty(
+            &s,
+            "pals |> lookup visits (|k, r| (.cohort = k.cohort, .id = k.id, .friend = r.friend))",
+        )
+        .expect_err("extra");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("`visits` has no key field `friend`")),
+            "{errs:?}"
+        );
+        // An optional value has no key to match.
+        let errs = pipe_ty(&s, "admissions |> lookup sites (|_, r| (.code = r.ward))")
+            .expect_err("optional");
+        assert!(
+            errs[0].message.contains("discharge it with `??`"),
+            "{}",
+            errs[0].message
+        );
+        pipe_ty(
+            &s,
+            "admissions |> lookup sites (|_, r| (.code = r.ward ?? \"none\"))",
+        )
+        .expect("discharged");
+    }
+
+    #[test]
+    fn only_a_one_label_projection_is_an_aligned_lookup() {
+        // `(.cohort = k.cohort)` is today's aligned case; a two-field key
+        // into the same statistic is not recognized as aligned.
+        let s = patient_sources();
+        let (north, _) = pair_of(
+            pipe_ty(
+                &s,
+                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
+                 |> split |k| k.cohort == \"north\"",
+            )
+            .expect("ok"),
+        );
+        let (_, touched) = only_split(&north);
+        assert_eq!(touched, Touched::Left);
     }
 
     /// A homogeneous wide source, the shape `unpivot` folds: all attributes
@@ -4722,7 +5039,7 @@ mod tests {
         let kept = table_of(
             pipe_ty(
                 &s,
-                "wide |> unpivot metric reading |> lookup machines (|_, r| r.reading)",
+                "wide |> unpivot metric reading |> lookup machines (|_, r| (.machine = r.reading))",
             )
             .expect("ok"),
         );
@@ -4730,7 +5047,7 @@ mod tests {
         let dropped = table_of(
             pipe_ty(
                 &s,
-                "wide |> unpivot metric reading |> lookup_total machines (|_, r| r.reading)",
+                "wide |> unpivot metric reading |> lookup_total machines (|_, r| (.machine = r.reading))",
             )
             .expect("ok"),
         );
@@ -4917,8 +5234,14 @@ mod tests {
     fn application_equals_pipe_for_join() {
         let s = sample_sources();
         assert_eq!(
-            pipe_ty(&s, "lookup machines (|_, r| r.machine) readings"),
-            pipe_ty(&s, "readings |> lookup machines (|_, r| r.machine)"),
+            pipe_ty(
+                &s,
+                "lookup machines (|_, r| (.machine = r.machine)) readings"
+            ),
+            pipe_ty(
+                &s,
+                "readings |> lookup machines (|_, r| (.machine = r.machine))"
+            ),
         );
     }
 
@@ -5573,7 +5896,7 @@ mod tests {
         let (train, test) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| k.cohort) |> split |k| k.id < 500",
+                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) |> split |k| k.id < 500",
             )
             .expect("building and splitting a contaminated table is not an error"),
         );
@@ -5594,7 +5917,7 @@ mod tests {
         let (north, rest) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| k.cohort) \
+                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
                  |> split |k| k.cohort == \"north\"",
             )
             .expect("ok"),
@@ -5612,7 +5935,7 @@ mod tests {
         let (lo, _) = pair_of(
             pipe_ty(
                 &s,
-                "readings |> lookup machines (|k, r| r.machine) |> split |k| k.ts > 100",
+                "readings |> lookup machines (|k, r| (.machine = r.machine)) |> split |k| k.ts > 100",
             )
             .expect("ok"),
         );
@@ -5690,7 +6013,7 @@ mod tests {
         let t = view_side(
             &s,
             "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
-             (north, others) |> union |> lookup cohort_mean (|k, r| k.cohort)",
+             (north, others) |> union |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
         );
         assert_eq!(only_split(&t).1, Touched::Both);
     }
@@ -5704,7 +6027,7 @@ mod tests {
             "let (train, _) = patients |> split |k| k.id < 500; \
              let fitted = train |> demote id |> assume { complete } \
              |> map_bags |k, b| (.total_age = bag.sum b.age); \
-             patients |> lookup fitted (|k, r| k.cohort)",
+             patients |> lookup fitted (|k, r| (.cohort = k.cohort))",
         );
         assert_eq!(only_split(&t).1, Touched::Both);
     }
@@ -5722,14 +6045,14 @@ mod tests {
         // Applied to its own side, still confined.
         let train = view_side(
             &s,
-            &format!("{prelude} train |> lookup fitted (|k, r| k.cohort)"),
+            &format!("{prelude} train |> lookup fitted (|k, r| (.cohort = k.cohort))"),
         );
         assert_eq!(only_split(&train).1, Touched::Left);
         // Applied to the other side, it touches both: which the demand of
         // decision 4 allows, since that is what a fitted model does.
         let test = view_side(
             &s,
-            &format!("{prelude} test |> lookup fitted (|k, r| k.cohort)"),
+            &format!("{prelude} test |> lookup fitted (|k, r| (.cohort = k.cohort))"),
         );
         assert_eq!(only_split(&test).1, Touched::Both);
     }
@@ -5741,7 +6064,7 @@ mod tests {
         let by_entity = view_side(
             &s,
             "let (train, _) = patients |> split |k| k.id < 500; \
-             train |> lookup cohort_mean (|k, r| k.cohort)",
+             train |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
         );
         assert_eq!(only_split(&by_entity).1, Touched::Both);
         // On a split aligned with the statistic's gather, the confinement
@@ -5749,7 +6072,7 @@ mod tests {
         let by_cohort = view_side(
             &s,
             "let (north, _) = patients |> split |k| k.cohort == \"north\"; \
-             north |> lookup cohort_mean (|k, r| k.cohort)",
+             north |> lookup cohort_mean (|k, r| (.cohort = k.cohort))",
         );
         assert_eq!(only_split(&by_cohort).1, Touched::Left);
     }
@@ -5766,7 +6089,7 @@ mod tests {
                 "patients |> demote cohort \
                  |> flat_map |k, r| (...r, .cohort = \"x\") \
                  |> promote cohort \
-                 |> lookup cohort_mean (|k, r| k.cohort) \
+                 |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
                  |> split |k| k.cohort == \"north\"",
             )
             .expect("ok"),
@@ -5786,7 +6109,8 @@ mod tests {
                 .reach
                 .groups
         };
-        let joined = "patients |> lookup cohort_mean (|k, r| k.cohort) |> demote cohort";
+        let joined =
+            "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) |> demote cohort";
         assert_eq!(
             group(&format!("{joined} |> promote cohort")),
             BTreeSet::from([Group::Fields(BTreeSet::from(["cohort".to_string()]))])
@@ -5812,7 +6136,7 @@ mod tests {
         let (train, test) = pair_of(
             pipe_ty(
                 &s,
-                "patients |> lookup cohort_mean (|k, r| k.cohort) \
+                "patients |> lookup cohort_mean (|k, r| (.cohort = k.cohort)) \
                  |> split |k| k.id < 500 |> assume { confined }",
             )
             .expect("ok"),
@@ -6001,7 +6325,7 @@ mod tests {
         // Proof fix: `stat` at `north` sums the sizes of the pals' friend
         // cohorts, `south` among them, so the north side read a south row.
         let s = pal_sources();
-        let stat = "pals |> lookup_total cohorts (|k, r| r.friend) \
+        let stat = "pals |> lookup_total cohorts (|k, r| (.cohort = r.friend)) \
                     |> demote id |> assume { complete } \
                     |> map_bags |k, b| (.total = bag.sum b.size)";
         assert_eq!(
@@ -6016,7 +6340,7 @@ mod tests {
             &format!(
                 "let (north, _) = cohorts |> split |k| k.cohort == \"north\"; \
                  let stat = {stat}; \
-                 north |> lookup stat (|k, r| k.cohort)"
+                 north |> lookup stat (|k, r| (.cohort = k.cohort))"
             ),
         );
         assert_eq!(only_split(&t).1, Touched::Both);
@@ -6030,7 +6354,7 @@ mod tests {
         let (north, _) = pair_of(
             pipe_ty(
                 &s,
-                "(pals |> lookup_total cohorts (|k, r| r.friend), \
+                "(pals |> lookup_total cohorts (|k, r| (.cohort = r.friend)), \
                   cohorts |> flat_map |k, r| (.id = 0, .friend = \"x\", .size = r.size) \
                   |> promote id) \
                  |> union |> split |k| k.cohort == \"north\"",

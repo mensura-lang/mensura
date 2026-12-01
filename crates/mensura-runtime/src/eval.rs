@@ -1647,20 +1647,31 @@ fn eval_join(
     let Some(TableVal::Table(right)) = env.get(right_name) else {
         return internal(format!("unknown join target `{right_name}`"));
     };
-    if right.key_len() != 1 {
-        return internal("a join's right table must have a single key column");
-    }
     // A bag right table holds several rows at a key; each one matches.
-    let mut by_key: BTreeMap<KeyVal, Vec<&[Value]>> = BTreeMap::new();
+    let width = right.key_len();
+    let mut by_key: BTreeMap<Vec<KeyVal>, Vec<&[Value]>> = BTreeMap::new();
     for row in &right.rows {
-        by_key.entry(key_of(&row[0])?).or_default().push(&row[1..]);
+        let key = row[..width].iter().map(key_of).collect::<Result<_, _>>()?;
+        by_key.entry(key).or_default().push(&row[width..]);
     }
 
+    // The key is a record of the right key's fields (ADR 0051), read back
+    // in the right key's column order.
     let (params, key_body) = lambda_parts(&[key_arg], 2)?;
     let mut rows = Vec::new();
     for row in &input.rows {
         let scope = row_scope(&input, params[0], params[1], row);
-        let key = key_of(&eval_value(&scope, key_body)?)?;
+        let RtVal::Rec(record) = eval_key(&scope, key_body)? else {
+            return internal("a join key is not a record");
+        };
+        let key = right
+            .key
+            .iter()
+            .map(|c| match field_at(&record, &c.name) {
+                Some(v) => key_of(v),
+                None => internal(format!("the join key has no field `{}`", c.name)),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         match (by_key.get(&key), kind) {
             (Some(matches), _) => {
                 for right_vals in matches {
@@ -1687,6 +1698,52 @@ fn eval_join(
         windows: BTreeMap::new(),
         reductions: BTreeMap::new(),
     })
+}
+
+/// Evaluate a lookup key: a record literal field by field (nested literals
+/// included, spreads by their dotted leaves), anything else as a value.
+fn eval_key(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError> {
+    let ExprKind::Record(items) = &expr.kind else {
+        return eval_scalar(scope, expr);
+    };
+    let mut spreads = Vec::new();
+    for item in items {
+        if let RecordItem::Spread { value, .. } = item {
+            match eval_scalar(scope, value)? {
+                RtVal::Rec(fields) => spreads.push(fields.into_iter().collect()),
+                _ => return internal("a spread of a non-record (the checker rejects this)"),
+            }
+        }
+    }
+    let Ok(fields) = elaborate(items, spreads) else {
+        return internal("a record field collision (the checker rejects this)");
+    };
+    let mut out = BTreeMap::new();
+    for field in fields {
+        match field {
+            Elaborated::Field(f) => {
+                out.insert(f.name.name.clone(), eval_key(scope, &f.value)?);
+            }
+            Elaborated::Spread { name, value } => {
+                out.insert(name, value);
+            }
+        }
+    }
+    Ok(RtVal::Rec(out))
+}
+
+/// The value at a dotted path of a nested record (`sensor.plant`).
+fn field_at<'a>(record: &'a BTreeMap<String, RtVal>, path: &str) -> Option<&'a Value> {
+    match path.split_once('.') {
+        None => match record.get(path)? {
+            RtVal::V(v) => Some(v),
+            _ => None,
+        },
+        Some((head, rest)) => match record.get(head)? {
+            RtVal::Rec(sub) => field_at(sub, rest),
+            _ => None,
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3406,7 +3463,7 @@ mod tests {
     fn lookup_keeps_unmatched_rows_with_missing() {
         let rows = eval_over(
             FLEET,
-            r#"view located { machines |> lookup sites (|_, r| r.site) }"#,
+            r#"view located { machines |> lookup sites (|_, r| (.code = r.site)) }"#,
             &fleet_rows(),
         );
         // By name: hours, region, site.
@@ -3430,10 +3487,86 @@ mod tests {
     }
 
     #[test]
+    fn lookup_by_a_composite_key_and_by_a_reference() {
+        let stores = r#"
+            unit Site { code: string }
+            unit Slot { code: string  day: int }
+            unit Visit { site: Site  day: int }
+            store sites { unit { Site }  attr { region: string } }
+            store slots { unit { Slot }  attr { crew: int } }
+            store visits {
+              unit { Visit }
+              domain { site: sites }
+              attr { note: string }
+            }
+        "#;
+        let data = vec![
+            (
+                "sites",
+                vec![
+                    vec![Value::String("s1".into()), Value::String("north".into())],
+                    vec![Value::String("s2".into()), Value::String("south".into())],
+                ],
+            ),
+            (
+                "slots",
+                vec![
+                    vec![Value::String("s1".into()), Value::Int(1), Value::Int(3)],
+                    vec![Value::String("s1".into()), Value::Int(2), Value::Int(5)],
+                ],
+            ),
+            (
+                "visits",
+                vec![
+                    vec![
+                        Value::String("s1".into()),
+                        Value::Int(2),
+                        Value::String("a".into()),
+                    ],
+                    vec![
+                        Value::String("s2".into()),
+                        Value::Int(1),
+                        Value::String("b".into()),
+                    ],
+                ],
+            ),
+        ];
+        // Two key fields, matched by name: only (s1, 2) has a slot.  Rows
+        // come back in canonical column order (`day` before `site.code`).
+        let rows = eval_over(
+            stores,
+            r#"view crewed {
+              visits |> lookup_total slots (|k, _| (.day = k.day, .code = k.site.code))
+            }"#,
+            &data,
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::Int(2),
+                Value::String("s1".into()),
+                Value::Int(5),
+                Value::String("a".into()),
+            ]]
+        );
+        // A reference is the record of its unit's key.
+        let rows = eval_over(
+            stores,
+            r#"view regions { visits |> lookup_total sites (|k, _| k.site) }"#,
+            &data,
+        );
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(&Value::String("south".into())))
+        );
+    }
+
+    #[test]
     fn lookup_total_drops_unmatched_rows() {
         let rows = eval_over(
             FLEET,
-            r#"view located { machines |> lookup_total sites (|_, r| r.site) }"#,
+            r#"view located { machines |> lookup_total sites (|_, r| (.code = r.site)) }"#,
             &fleet_rows(),
         );
         assert_eq!(rows.len(), 1);
@@ -3461,7 +3594,7 @@ mod tests {
         ));
         let rows = eval_over(
             &stores,
-            r#"view logged { machines |> lookup site_log (|_, r| r.site) }"#,
+            r#"view logged { machines |> lookup site_log (|_, r| (.code = r.site)) }"#,
             &data,
         );
         // `m1` matches both notes; `m2` matches none and keeps one row.
@@ -3477,7 +3610,7 @@ mod tests {
         );
         let total = eval_over(
             &stores,
-            r#"view logged { machines |> lookup_total site_log (|_, r| r.site) }"#,
+            r#"view logged { machines |> lookup_total site_log (|_, r| (.code = r.site)) }"#,
             &data,
         );
         assert_eq!(total.len(), 2);

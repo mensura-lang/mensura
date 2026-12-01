@@ -66,8 +66,8 @@ Three forms thread operations together, all from the expression sublanguage:
 
 - **`|>`**, the pipe: `data |> op` applies `op` to `data`.  An op is an
   ordinary curried function, so a partially applied stage such as
-  `lookup machines (|k, r| r.machine)` is the `Table -> Table` value the pipe
-  feeds.  The pipe is reversed application, `x |> g` means `g x`, so a stage
+  `lookup machines (|_, r| (.id = r.machine))` is the `Table -> Table`
+  value the pipe feeds.  The pipe is reversed application, `x |> g` means `g x`, so a stage
   may always be written either way; the equivalence and its two-class
   consequence are spelled out in `06-expressions.md` and recorded in
   `docs/decisions/0018-application-piping-equivalence.md`.  How the checker
@@ -234,12 +234,16 @@ alone (`demote_not_preservesDisjoint`).
 ### `lookup` / `lookup_total` - join a fixed table
 
 ```
-readings |> lookup machines (|k, r| r.machine)
+readings |> lookup machines (|_, r| (.id = r.machine))
 ```
 
 Joins the current table against a fixed right table; the key-first lambda
-maps the current row (key `k`, value `r`) to the right table's key.  Content: the
-right table's columns are added.
+maps the current row (key `k`, value `r`) to the right table's key, as a
+labelled record naming exactly the right table's key fields, matched by
+name; a unit reference is the record of its unit's key, and the bare
+single value is not accepted
+(`docs/decisions/0051-lookup-keys-are-labelled-records.md`).  Content: the
+right table's non-key columns are added.
 Cardinality: preserved when the right table is functional (`singletons`); a
 right table with several rows per key multiplies them in, raising the bound
 to `bag`.  Totality:

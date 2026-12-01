@@ -2,7 +2,27 @@
 
 ## Status
 
-Proposed.  Widens what `lookup` and `lookup_total` accept as a right
+Accepted (2026-11-30).  **Implemented** (2026-11-30): the checker
+(`check_join_key` and `type_key` in `crates/mensura-types/src/pipe_check.rs`),
+the runtime join on every key column (`eval_join`), the migration of every
+existing lookup to the record form, the corpus cases
+`accept/lookup_key_records.mensura`, `reject/lookup_key_bare_value.mensura`,
+and `reject/lookup_key_prefix.mensura`, and the book's lookup page.
+`formal/Mensura/ReachFields.lean` keys its `join` by a labelled record over
+a set of right key fields, and `Pipe.reach_sound` still holds with no
+field-level hypothesis.  What the implementation found, none of it changing
+a decision:
+
+- **A renamed one-label key stays unaligned.**  `(.g = k.f)` is aligned
+  only when `g = f`: the right side's gather is along its own key field, so
+  it contains `f` only when the names agree.  This was already the rule for
+  the bare `k.f`, and it is sound (it only withholds confinement).
+- **The "refers to a `Machine`" diagnostic of decision 6 is not emitted.**
+  The table type carries no nominal unit, so a reference to the wrong unit
+  is reported by the field-level messages (a missing or unknown key field),
+  which name the same mismatch.
+
+Widens what `lookup` and `lookup_total` accept as a right
 table and as a key, in `docs/language/07-pipelines.md` and
 `docs/language/09-typing-reference.md` section 6.4.  The aligned-lookup
 rule of `docs/decisions/0048-reach-and-self-derived-lookups.md` is
