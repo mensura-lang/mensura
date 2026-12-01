@@ -402,3 +402,35 @@ does not model the checker's tag sets, and the rule as fixed is what
   Partitioning the entity's store and reaching the readings through it,
   or keeping the entity as the key, avoids it; detecting it is the
   grouped validation of M6.
+
+## Future directions
+
+Not decided here; recorded so the design keeps room for them.  A view is
+a closed definition of one table, and functions will abstract over it.
+A partition is a closed definition of one division and its flow, and
+its abstraction is a **scheme** (in the statistical sense of a
+resampling scheme or validation design) whose application yields a
+partition:
+
+- **Parameters over the source.**  One scheme (by entity, 80/20, `train
+  -> test`) applied to different tables, generic over the source's unit
+  and key the way shapes are.
+- **Parameters over an index: families.**  k-fold validation is k
+  partitions of one source, indexed by fold, and the family carries a
+  fact no member has: its test parts cover the source exactly once.
+  Cross-validation consumes the family.  Rolling validation is the same
+  shape, indexed by cutoff.
+- **Flow by a declared order.**  Parts indexed by an ordered domain can
+  take their flow from the order (`i -> j` when `i < j`), closed by
+  construction instead of enumerated edge by edge.
+- **Static parameters.**  A partition's identity is a reach label, fixed
+  at compile time, so a scheme's application is identified by its
+  arguments and those must be compile-time values, as shape parameters
+  are.  A predicate that looks up another table remains possible, sound
+  while that table does not depend on the source.
+- **Part-polymorphic functions.**  A reusable "fit on one part, apply to
+  another" function must be generic over the partition and its parts,
+  with `require` facts as preconditions and flow constraints between
+  part parameters in its signature: label polymorphism, in the terms of
+  security-typed languages.  Without it, every such helper either loses
+  its guarantee or is written once per partition.
