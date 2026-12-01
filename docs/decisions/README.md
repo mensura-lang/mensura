@@ -40,7 +40,7 @@ both rows.
 | 0028 | The bundled `si` standard library | Accepted |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
 | 0030 | Lambdas as const values; explicit currying | Accepted |
-| 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted |
+| 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
 | 0034 | Typed ingestion API and `mensura ingest` | Accepted |
@@ -61,3 +61,4 @@ both rows.
 | 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |
 | 0050 | Named `partition`s with an explicit flow between parts; `require { confined P.p; supported P.p }` demands it | Proposed |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
+| 0052 | `#` counts the fiber only; `#b.x` is rejected; amends 0031 | Proposed |
