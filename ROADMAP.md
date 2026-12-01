@@ -402,7 +402,8 @@ computes.
   `formal/Mensura/ReachFields.lean` for every operator, a `dense`
   population reached through a unit reference aside).  The
   learning operations consume it; their typing is still this
-  milestone's design doc.
+  milestone's design doc.  Its first consumer, named partitions whose
+  declared flow `require` demands, is proposed ahead of them (ADR 0050).
 - Model signatures (`fit`, `predict`, `evaluate`) as typed primitives
   (`random_forest`, `arima`, `mixed_effects`, ...), each with its structural
   input requirements.
