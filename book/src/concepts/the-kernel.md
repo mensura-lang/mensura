@@ -46,7 +46,7 @@ Each is a pure function from a table to a table.
 | `map_bags` | per-key transform over the whole bag (an aggregate, or a window) |
 | `promote` | move a non-key column *into* the key (refine the key) |
 | `demote` | move a column *out* of the key (coarsen the key) |
-| `lookup` / `lookup_total` | join the table against a fixed lookup table |
+| `lookup` / `lookup_total` | join the table against a fixed lookup table ([Looking up another table](../splitting/lookup.md)) |
 | `split` | partition a table by a predicate over the key, into two halves |
 | `union` | merge two tables of the same schema into one |
 | `unpivot` | reshape wide to long: turn value columns into rows |

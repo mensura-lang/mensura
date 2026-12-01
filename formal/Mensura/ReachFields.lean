@@ -26,6 +26,19 @@ the key inside the row the round trip `demote f |> ... |> promote f` keeps a row
 its side by keeping its value at `f`.  The key-indexed table of `Mensura.Core` is the
 same data grouped by that projection.
 
+**Lookup keys** (ADR 0051).  A lookup into a table keyed by the fields `G` takes a key
+lambda `kf : Rec N V → Rec N V`, the labelled key record, read only on `G`; a right row
+matches when its restriction to `G` is the record's, every value present
+(`mem_matching`).  The record is a `Rec` rather than a `G`-indexed function or an
+`Option` of one because `Rec` already is the type of labelled records with a missing
+value at a field: a key with a missing value matches nothing, as before, without a
+second layer of `Option`, and with no dependent type `G → V` to carry through the
+syntax.  That its labels are exactly `G` is the typing fact `WF` states (the right
+table's key is `G`); fields off `G` are never read.  Reach treats a lookup as aligned
+only for a one-label record `(.g = k.f)` (`proj = some f`), and every other key, a
+record of several labels or a unit reference, as the two-input merge, exactly as the
+checker does.
+
 **The world of a side.**  Fix a split, of the input `X₀` by `p₀`, and a side `b₀`.  Two
 environments agree (`Pipe.Agree`) when each **row root** of `X₀` (a store whose rows are
 `X₀`'s rows) holds the same rows on the side, and every other store the same data.  A
@@ -124,18 +137,31 @@ def rowwise (K : Finset N) (φ : Rec N V → Multiset (Rec N V)) (T : Multiset (
     Multiset (Rec N V) :=
   T.bind fun r => (φ r).map (glue K r)
 
-/-- The rows of `R` a left row `r` matches: its key field `g` is the key `kf r`. -/
-def matching (g : N) (kf : Rec N V → Option V) (R : Multiset (Rec N V)) (r : Rec N V) :
-    Multiset (Rec N V) :=
-  R.filter fun rr => (kf r).isSome ∧ rr g = kf r
+/-- The rows of `R` a left row `r` matches, `R` keyed by the fields `G`: its
+restriction to `G` is the key record `kf r`, read on `G`, every value of which is
+present (a missing value has no key to match). -/
+def matching (G : Finset N) (kf : Rec N V → Rec N V) (R : Multiset (Rec N V))
+    (r : Rec N V) : Multiset (Rec N V) :=
+  R.filter fun rr => ∀ n ∈ G, (kf r n).isSome ∧ rr n = kf r n
 
-/-- `lookup` (`total = false`) and `lookup_total`: each left row takes the attributes
-`A` of every right row it matches; unmatched, it is kept as is or dropped. -/
-def join (total : Bool) (g : N) (kf : Rec N V → Option V) (A : Finset N)
+/-- A right row matches exactly when its key is the key record's, all of it present. -/
+theorem mem_matching {G : Finset N} {kf : Rec N V → Rec N V} {R : Multiset (Rec N V)}
+    {r rr : Rec N V} :
+    rr ∈ matching G kf R r ↔
+      rr ∈ R ∧ (∀ n ∈ G, (kf r n).isSome) ∧ restrict G rr = restrict G (kf r) := by
+  simp only [matching, Multiset.mem_filter, restrict, funext_iff]
+  refine and_congr_right fun _ => ⟨fun h => ⟨fun n hn => (h n hn).1, fun n => ?_⟩,
+    fun ⟨h1, h2⟩ n hn => ⟨h1 n hn, by simpa [hn] using h2 n⟩⟩
+  by_cases hn : n ∈ G <;> simp [hn, (h n _).2]
+
+/-- `lookup` (`total = false`) and `lookup_total` into a table keyed by the fields `G`,
+with the key lambda `kf`: each left row takes the attributes `A` of every right row it
+matches; unmatched, it is kept as is or dropped. -/
+def join (total : Bool) (G : Finset N) (kf : Rec N V → Rec N V) (A : Finset N)
     (R L : Multiset (Rec N V)) : Multiset (Rec N V) :=
   L.bind fun r =>
-    if matching g kf R r = 0 then (if total then 0 else {r})
-    else (matching g kf R r).map fun rr => glue A rr r
+    if matching G kf R r = 0 then (if total then 0 else {r})
+    else (matching G kf R r).map fun rr => glue A rr r
 
 /-! ### Multiset facts -/
 
@@ -191,9 +217,9 @@ theorem bags_filter {F K : Finset N} {q : Rec N V → Bool} (hq : Reads F q) (hK
   tauto
 
 theorem join_filter {F A : Finset N} {q : Rec N V → Bool} (hq : Reads F q) (hA : _root_.Disjoint F A)
-    (total : Bool) (g : N) (kf : Rec N V → Option V) (R L : Multiset (Rec N V)) :
-    (join total g kf A R L).filter (fun r => q r) =
-      join total g kf A R (L.filter fun r => q r) :=
+    (total : Bool) (G : Finset N) (kf : Rec N V → Rec N V) (R L : Multiset (Rec N V)) :
+    (join total G kf A R L).filter (fun r => q r) =
+      join total G kf A R (L.filter fun r => q r) :=
   filter_bind_of q q L _ fun r _ y hy => by
     split_ifs at hy
     · simp at hy
@@ -202,22 +228,22 @@ theorem join_filter {F A : Finset N} {q : Rec N V → Bool} (hq : Reads F q) (hA
       exact hq.glue_off hA rr r
 
 /-- **The aligned lookup.**  When every left row lies on the side `q`, `q` reads only
-the lookup field `f`, and the key is `f` itself, the join reads only the right
-table's rows on the side. -/
+the lookup field `f`, and the key is the one-label record `(.f = k.f)` into a table
+keyed by `f` alone, the join reads only the right table's rows on the side. -/
 theorem join_side {f : N} {F A : Finset N} {q : Rec N V → Bool} (hq : Reads F q)
-    (hF : F ⊆ {f}) (total : Bool) (R L : Multiset (Rec N V))
-    (hL : ∀ r ∈ L, q r = true) :
-    join total f (fun r => r f) A R L = join total f (fun r => r f) A (R.filter fun r => q r) L := by
+    (hF : F ⊆ {f}) {kf : Rec N V → Rec N V} (hkf : ∀ r, kf r f = r f) (total : Bool)
+    (R L : Multiset (Rec N V)) (hL : ∀ r ∈ L, q r = true) :
+    join total {f} kf A R L = join total {f} kf A (R.filter fun r => q r) L := by
   unfold join
   refine Multiset.bind_congr fun r hr => ?_
-  have hm : matching f (fun r => r f) R r =
-      matching f (fun r => r f) (R.filter fun r => q r) r := by
+  have hm : matching {f} kf R r = matching {f} kf (R.filter fun r => q r) r := by
     unfold matching
     rw [Multiset.filter_filter]
     refine Multiset.filter_congr fun rr _ => ?_
     have hrr : rr f = r f → q rr = true := fun he => by
       rw [hq rr r fun n hn => by rw [Finset.mem_singleton.mp (hF hn)]; exact he]
       exact hL r hr
+    simp only [Finset.mem_singleton, forall_eq, hkf]
     tauto
   rw [hm]
 
@@ -229,9 +255,10 @@ structure Catalog (N S : Type) where
   attrs : S → Finset N
 
 /-- A pipeline.  `side i b p F x` is the side `b` of the split `i` of `x` by `p`, whose
-reads the checker over-approximates by `F` (`key_reads`); `lookup total g kf proj r x`
-looks up into `r`, keyed by its one key field `g`, with the key lambda `kf`, a
-single projection `k.f` when `proj = some f`. -/
+reads the checker over-approximates by `F` (`key_reads`); `lookup total G kf proj r x`
+looks up into `r`, keyed by its key fields `G`, with the key lambda `kf` making the
+key record, labelled by `G`; `proj = some f` when that record is `(.g = k.f)`, one
+label whose value is a single projection. -/
 inductive Pipe (N V S I : Type) where
   | store (s : S)
   | side (i : I) (b : Bool) (p : Rec N V → Bool) (F : Finset N) (x : Pipe N V S I)
@@ -240,7 +267,7 @@ inductive Pipe (N V S I : Type) where
   | mapBags (C : Finset N) (Φ : Rec N V → Multiset (Rec N V) → Multiset (Rec N V))
       (x : Pipe N V S I)
   | flatMap (C : Finset N) (φ : Rec N V → Multiset (Rec N V)) (x : Pipe N V S I)
-  | lookup (total : Bool) (g : N) (kf : Rec N V → Option V) (proj : Option N)
+  | lookup (total : Bool) (G : Finset N) (kf : Rec N V → Rec N V) (proj : Option N)
       (r x : Pipe N V S I)
   | union (x y : Pipe N V S I)
   /-- `assume { complete }` or `assume { arranged }`: a claim, the identity on data. -/
@@ -343,8 +370,8 @@ def den : Pipe N V S I → (S → Multiset (Rec N V)) → Multiset (Rec N V)
   | promote f x, e => (x.den e).filter fun r => (r f).isSome
   | mapBags _ Φ x, e => bags (x.shape cat).key Φ (x.den e)
   | flatMap _ φ x, e => rowwise (x.shape cat).key φ (x.den e)
-  | lookup total g kf _ r x, e =>
-    join total g kf ((r.shape cat).cols \ (r.shape cat).key) (r.den e) (x.den e)
+  | lookup total G kf _ r x, e =>
+    join total G kf ((r.shape cat).cols \ (r.shape cat).key) (r.den e) (x.den e)
   | union x y, e => x.den e + y.den e
   | assume x, e | check x, e => x.den e
   | closed c x, e => (x.den e).filter fun r => c r
@@ -533,8 +560,8 @@ def reach : Pipe N V S I → Reach N S I
   | promote f x => x.reach.unary .promote ((promote f x).shape cat)
   | mapBags C Φ x => x.reach.unary .mapBags ((mapBags C Φ x).shape cat)
   | flatMap C φ x => x.reach.unary .flatMap ((flatMap C φ x).shape cat)
-  | lookup total g kf proj r x =>
-    Reach.lookup x.reach r.reach proj ((lookup total g kf proj r x).shape cat)
+  | lookup total G kf proj r x =>
+    Reach.lookup x.reach r.reach proj ((lookup total G kf proj r x).shape cat)
   | union x y => Reach.union x.reach y.reach ((union x y).shape cat)
   | assume x => x.reach.unary .assume ((assume x).shape cat)
   | check x => x.reach.unary .check ((check x).shape cat)
@@ -547,18 +574,19 @@ def reach : Pipe N V S I → Reach N S I
     Reach.dense x.reach pop.reach ((x.shape cat).key.erase w) ((dense w fill pop x).shape cat)
 
 /-- What the type checker guarantees and the rules rely on: a split's `F` covers what
-its predicate reads, a lookup's right table has the one key field `g` and adds no
-column the left has, a single projection is the key lambda, the key fields `window`
+its predicate reads, a lookup's right table is keyed by the key record's labels `G`
+and adds no column the left has, a projection `proj = some f` is a one-label key
+`(.g = k.f)` into a table keyed by `g` alone, the key fields `window`
 and `unpivot` add are fresh, and `dense`'s population is keyed by the residual fields
 themselves, its window column carrying a window fact (so not intact). -/
 def WF : Pipe N V S I → Prop
   | store _ => True
   | side _ _ p F x => Reads F p ∧ x.WF
   | demote _ x | promote _ x | mapBags _ _ x | flatMap _ _ x => x.WF
-  | lookup _ g kf proj r x =>
-    r.WF ∧ x.WF ∧ (r.shape cat).key = {g} ∧
+  | lookup _ G kf proj r x =>
+    r.WF ∧ x.WF ∧ (r.shape cat).key = G ∧
       _root_.Disjoint ((r.shape cat).cols \ (r.shape cat).key) (x.shape cat).cols ∧
-      ∀ f, proj = some f → kf = fun rec => rec f
+      ∀ f, proj = some f → ∃ g, G = {g} ∧ ∀ rec, kf rec g = rec f
   | union x y => x.WF ∧ y.WF
   | assume x | check x | closed _ x | last _ x | pivot _ _ _ x => x.WF
   | window w _ x => x.WF ∧ w ∉ (x.shape cat).cols
@@ -870,7 +898,7 @@ theorem along : ∀ (P : Pipe N V S I), P.WF cat → ∀ {F : Finset N} {q : Rec
     rw [rowwise_filter hq (by simpa using hK), rowwise_filter hq (by simpa using hK)]
     rw [along x hwf hq (hF.trans Finset.inter_subset_left) (aligned_of_image hg)
       (by simpa [reach] using h1) (by simpa [reach] using h2)]
-  | lookup total g kf proj r x, hwf, F, q, hq, hF, hg, e, e', h1, h2 => by
+  | lookup total K kf proj r x, hwf, F, q, hq, hF, hg, e, e', h1, h2 => by
     obtain ⟨hwr, hwx, hkey, hdis, hproj⟩ := hwf
     simp only [reach, Reach.lookup_intact, Reach.lookup_groups, Reach.lookup_roots,
       Reach.lookup_rowRoots, Finset.mem_union] at hF hg h1 h2
@@ -891,7 +919,7 @@ theorem along : ∀ (P : Pipe N V S I), P.WF cat → ∀ {F : Finset N} {q : Rec
         have hF0 := empty_of_opaque hg (Finset.mem_insert_self _ _)
         subst hF0
         rw [← join_filter hq hA, ← join_filter hq hA]
-        exact along_empty cat (lookup total g kf proj r x) hq (by simpa [reach] using h1)
+        exact along_empty cat (lookup total K kf proj r x) hq (by simpa [reach] using h1)
           (by simpa [reach] using h2)
       | some f =>
         rw [hga] at hg
@@ -907,16 +935,16 @@ theorem along : ∀ (P : Pipe N V S I), P.WF cat → ∀ {F : Finset N} {q : Rec
           obtain rfl := Option.some.inj hga
           obtain ⟨-, G, hG, hfG⟩ := hc
           obtain ⟨hGi, hG0, hGr⟩ := (inv cat r).gather G hG
+          obtain ⟨g, rfl, hkf⟩ := hproj _ rfl
           have hfg : f' = g := by
             have := gather_key cat r G hG hfG
             rw [hkey] at this
             exact Finset.mem_singleton.mp this
           subst hfg
-          rw [hproj _ rfl]
           have hside : ∀ L : Multiset (Rec N V), ∀ y ∈ L.filter (fun r => q r), q y = true :=
             fun L y hy => (Multiset.mem_filter.mp hy).2
-          rw [join_side hq hFf total (r.den cat e) _ (hside _),
-            join_side hq hFf total (r.den cat e') _ (hside _), ihx]
+          rw [join_side hq hFf hkf total (r.den cat e) _ (hside _),
+            join_side hq hFf hkf total (r.den cat e') _ (hside _), ihx]
           have ihr := along r hwr hq (hFf.trans
               (Finset.singleton_subset_iff.mpr (hGi hfG))) (by simp [hG0])
               (e := e) (e' := e') (fun s hs => by
@@ -1287,8 +1315,8 @@ theorem mem_bags {K : Finset N} {Φ : Rec N V → Multiset (Rec N V) → Multise
   obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp (Multiset.mem_toFinset.mp hk)
   exact ⟨x, hx, fun n hn => by simp [glue, restrict, hn]⟩
 
-theorem mem_join {total : Bool} {g : N} {kf : Rec N V → Option V} {A : Finset N}
-    {R L : Multiset (Rec N V)} {y : Rec N V} (hy : y ∈ join total g kf A R L) :
+theorem mem_join {total : Bool} {G : Finset N} {kf : Rec N V → Rec N V} {A : Finset N}
+    {R L : Multiset (Rec N V)} {y : Rec N V} (hy : y ∈ join total G kf A R L) :
     ∃ x ∈ L, ∀ n ∉ A, y n = x n := by
   obtain ⟨x, hx, hy⟩ := Multiset.mem_bind.mp hy
   refine ⟨x, hx, fun n hn => ?_⟩
@@ -1387,18 +1415,18 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
         simp only [reach, Reach.unary_intact, Reach.UOp.keepAttrs, shape] at this
         simpa using (Finset.mem_inter.mp this).2)
       (sound hp₀ x hwf hc)
-  | lookup total g kf proj r x, hwf, hc => by
+  | lookup total K kf proj r x, hwf, hc => by
     obtain ⟨hwr, hwx, hkey, hdis, hproj⟩ := hwf
     have ihx := sound hp₀ x hwx hc.2
     have ihr := sound hp₀ r hwr hc.1
-    rw [show (lookup total g kf proj r x).reach cat = Reach.lookup (x.reach cat) (r.reach cat)
-        proj ((lookup total g kf proj r x).shape cat) from rfl, Reach.view_lookup,
+    rw [show (lookup total K kf proj r x).reach cat = Reach.lookup (x.reach cat) (r.reach cat)
+        proj ((lookup total K kf proj r x).shape cat) from rfl, Reach.view_lookup,
       Reach.view_merge _ _ (fun s hs => (splits_inv cat i₀ p₀ F₀ X₀ x hwx hc.2 s hs).1)
         (fun s hs => (splits_inv cat i₀ p₀ F₀ X₀ r hwr hc.1 s hs).1)]
     have hA : ∀ {F : Finset N}, F ⊆ (x.reach cat).intact →
         _root_.Disjoint F ((r.shape cat).cols \ (r.shape cat).key) := fun hF =>
       (hdis.mono_right (hF.trans (intact_subset cat x))).symm
-    refine merge_sound (fun L R => join total g kf ((r.shape cat).cols \ (r.shape cat).key) R L)
+    refine merge_sound (fun L R => join total K kf ((r.shape cat).cols \ (r.shape cat).key) R L)
       _ false _ (fun h => by simp at h) (fun _ h => ?_) (fun hal => ?_) ihx ihr
     · refine sideAt_transport b₀ p₀ F₀ hp₀ (by simp) (fun hF e y hy => ?_) h
       obtain ⟨z, hz, hyz⟩ := mem_join hy
@@ -1423,12 +1451,12 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
       obtain rfl := Option.some.inj hga
       obtain ⟨hfx, G, hG, hfG⟩ := hcnd
       obtain ⟨hGi, hG0, hGr⟩ := (inv cat r).gather G hG
+      obtain ⟨g, rfl, hkf⟩ := hproj _ rfl
       have hfg : f' = g := by
         have := gather_key cat r G hG hfG
         rw [hkey] at this
         exact Finset.mem_singleton.mp this
       subst hfg
-      rw [hproj _ rfl]
       have hFx : F₀ ⊆ (x.reach cat).intact := hreads.trans (Finset.singleton_subset_iff.mpr hfx)
       have hside : ∀ e, ∀ y ∈ x.den cat e, (p₀ y == b₀) = true := fun e y hy => by
         have := hS e y hy
@@ -1442,8 +1470,8 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
             · rw [hag.2 s hx])
           (fun s hs hs' => absurd (hGr hs) hs')
       show join _ _ _ _ (r.den cat e) (x.den cat e) = join _ _ _ _ (r.den cat e') (x.den cat e')
-      rw [join_side (hp₀.beq b₀) hreads total (r.den cat e) _ (hside e),
-        join_side (hp₀.beq b₀) hreads total (r.den cat e') _ (hside e'), hR, hL e e' hag]
+      rw [join_side (hp₀.beq b₀) hreads hkf total (r.den cat e) _ (hside e),
+        join_side (hp₀.beq b₀) hreads hkf total (r.den cat e') _ (hside e'), hR, hL e e' hag]
   | union x y, hwf, hc => by
     rw [show (union x y).reach cat = Reach.union (x.reach cat) (y.reach cat)
         ((union x y).shape cat) from rfl, Reach.view_union,
@@ -1576,14 +1604,14 @@ abbrev PalPipe := Pipe (Fin 3) Bool Bool Unit
 def isNorth : Rec (Fin 3) Bool → Bool := fun r => r 0 == some true
 
 /-- The pals joined with their friend cohort. -/
-def palsFriends : PalPipe := .lookup true 0 (fun r => r 2) none (.store true) (.store false)
+def palsFriends : PalPipe := .lookup true {0} (fun r _ => r 2) none (.store true) (.store false)
 
 /-- A per-cohort statistic of the pals' friend cohorts. -/
 def friendStat : PalPipe := .demote 1 palsFriends
 
 /-- The north cohorts with the statistic looked up. -/
 def northStat : PalPipe :=
-  .lookup false 0 (fun r => r 0) (some 0) friendStat (.side () true isNorth {0} (.store true))
+  .lookup false {0} id (some 0) friendStat (.side () true isNorth {0} (.store true))
 
 /-- Two worlds that differ only in the south cohort. -/
 def palWorld (south : Bool) : Env (Fin 3) Bool Bool := fun s =>

@@ -60,3 +60,4 @@ both rows.
 | 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted |
 | 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |
 | 0050 | Named `partition`s with an explicit flow between parts; `require { confined P.p; supported P.p }` demands it | Proposed |
+| 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |

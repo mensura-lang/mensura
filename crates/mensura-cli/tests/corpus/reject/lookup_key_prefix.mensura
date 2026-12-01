@@ -1,0 +1,20 @@
+// Rejected at resolve (typing): a key record must cover the right table's
+// whole key.  Naming only `code` would match every slot of a site and turn
+// the result into a bag behind a missing field; `demote day` on `slots`
+// first is the explicit form, and the diagnostic says so.
+unit Site { code: string }
+unit Slot { code: string  day: int }
+
+store sites {
+  unit { Site }
+  attr { region: string }
+}
+
+store slots {
+  unit { Slot }
+  attr { crew: int }
+}
+
+view crews {
+  sites |> lookup slots |k, _| (.code = k.code)
+}

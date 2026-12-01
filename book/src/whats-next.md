@@ -3,9 +3,9 @@
 This book grows with the language.  Today it covers modelling data (units,
 scalar types, stores, registries, and shapes), transforming it (views,
 `flat_map`, the reshape pair), windowing it over time (the grid, finality, and
-completing the grid), and checking a program and creating and materializing its
-tables in a database.  The features still being built are documented here as
-they land.
+completing the grid), looking up other tables, and checking a program and
+creating and materializing its tables in a database.  The features still being
+built are documented here as they land.
 
 Two pieces are implemented but not yet written up here, and their design
 documents are the place to read them meanwhile: **physical units**, where an

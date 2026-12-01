@@ -1,0 +1,33 @@
+unit Site {
+  code: string
+}
+unit Machine {
+  id: string
+}
+unit Repair {
+  machine: Machine
+  day: int
+}
+store sites {
+  unit { Site }
+  attr { region: string }
+}
+store machines {
+  unit { Machine }
+  domain { home: sites }
+  attr {
+    home: Site
+    hours: int
+  }
+}
+store repairs {
+  unit { Repair }
+  domain { machine: machines }
+  attr { cost: real }
+}
+view machine_regions {
+  machines |> lookup_total sites |_, r| r.home
+}
+view repair_hours {
+  repairs |> lookup_total machines |k, _| k.machine
+}

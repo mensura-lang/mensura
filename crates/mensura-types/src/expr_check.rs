@@ -2621,7 +2621,7 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
     }
 }
 
-fn domain_name(domain: &ColumnType) -> String {
+pub(crate) fn domain_name(domain: &ColumnType) -> String {
     match domain {
         ColumnType::String => "string".into(),
         ColumnType::Int => "int".into(),

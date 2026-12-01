@@ -216,7 +216,7 @@ view cohort_mean {
 }
 
 view train_features {
-  by_patient.train |> lookup cohort_mean (|k, r| k.cohort)
+  by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
                    |> require { confined by_patient.train }
 }
@@ -239,13 +239,13 @@ view train_mean {
 }
 
 view train_features {
-  by_patient.train |> lookup train_mean (|k, r| k.cohort)
+  by_patient.train |> lookup train_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
                    |> require { confined by_patient.train; supported by_patient.train }
 }
 
 view test_features {
-  by_patient.test |> lookup train_mean (|k, r| k.cohort)
+  by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - r.mean_age)
                   |> require { confined by_patient.test; supported by_patient.test }
 }
