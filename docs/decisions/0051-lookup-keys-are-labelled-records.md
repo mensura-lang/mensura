@@ -48,10 +48,13 @@ patients |> lookup visits (|k, r| (.cohort = k.cohort, .id = k.id))
   domain (for a dimensioned field, its dimension).  A missing value has
   no key to match, so it is discharged with `??` before the lookup, as
   today.
-- **A single-field key keeps its bare form.**  When the right table's key
-  has one field, the key may be the bare value, as now, or the record
-  with one label.  Both say the same thing; the bare form stays because
-  it is unambiguous and already in use.
+- **Always a record, even for one field.**  The bare form `|k, r| key`
+  is withdrawn: a key into a table keyed by `code` is written
+  `(.code = r.site)`, never `r.site`.  One form for every key means the
+  lookup always says which right field each value matches, and a right
+  table that later gains a key field breaks the lookup with a diagnostic
+  naming the missing field instead of changing what it means.  The only
+  exception is decision 2's reference, which is itself a record.
 
 Renaming is visible where it happens: `(.id = k.patient_id)` states the
 correspondence in the program.  When the left and right keys share their
@@ -99,8 +102,12 @@ key fields.  The runtime joins on every key column.
 
 ADR 0048's aligned lookup, the one that keeps a split side confined when
 the statistic is grouped along the split's field, recognizes a key that
-is a **single projection** `k.f`.  This ADR does not widen it.  A record
-key, or a reference key, is treated as unaligned: the right side's
+is a **single projection** `k.f`.  Under decision 1 that key is written
+`(.g = k.f)`, a one-label record whose value is a single projection, and
+it keeps exactly today's treatment: nothing that is aligned now stops
+being aligned.  This ADR does not widen the rule beyond that.  A record
+with more than one label, or a reference key, is treated as unaligned:
+the right side's
 dependence merges into the left's, so a lookup of a composite statistic
 into one side of a split aligned with it is reported as touching both
 sides.  That is sound (it only withholds confinement) and loses precision
@@ -122,11 +129,23 @@ Messages name the field, not a position:
 - "`ts` is part of `readings`' key: name it in the key record, or `demote
   ts` on `readings` first to look up every row of a machine"
 - "`k.machine` refers to a `Machine`, but `sites` is keyed by `code`"
+- "a lookup key is a record naming the key fields of `sites`: write
+  `(.code = r.site)`", for a bare value, with the suggested record
+  spelled out from the right table's single key field
 
-The last replaces "a join key must be a single known value" for
-references.  Messages carry no decision numbers.
+The last two replace "a join key must be a single known value".
+Messages carry no decision numbers.
 
 ## Worked examples
+
+**A single key field.**  Machines looking up their site, keyed by `code`:
+
+```mensura
+machines |> lookup sites (|_, r| (.code = r.site))
+```
+
+The bare `|_, r| r.site` is rejected, with this record as the
+suggestion.
 
 **A composite key.**  Visits keyed by `(cohort, id)`:
 
@@ -189,6 +208,13 @@ for composite keys unchanged.
 
 ## Consequences
 
+- **Every existing lookup changes spelling.**  About fifty lookups across
+  the book and its examples, the corpus, the checker and runtime tests,
+  and the language documents use the bare form.  The implementation
+  migrates all of them in the same change, so the book never documents
+  a withdrawn form, and the bare-value diagnostic spells out each
+  replacement.  Nothing outside the repository is known to depend on the
+  bare form.
 - Compound-unit stores, and any table keyed by more than one field, can
   be looked into.
 - Unit references become usable as lookup keys, which removes the most
@@ -210,3 +236,7 @@ for composite keys unchanged.
   makes the change of cardinality visible.
 - **Structural matching by order**, as `dense` does.  Fragile to
   declaration order, and unnecessary when labels are available.
+- **Keeping the bare form for one-field keys.**  Shorter, and
+  unambiguous today, but two spellings for one thing, and the bare one
+  hides which right field the value matches and silently means
+  something else if the right table's key ever grows.
