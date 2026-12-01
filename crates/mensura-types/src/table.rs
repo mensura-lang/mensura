@@ -53,7 +53,8 @@ pub struct Branch {
 pub type Tag = Vec<Branch>;
 
 /// Table-scoped lineage qualifier (`09` sections 3.5, 9): the set of tags a
-/// table carries. `union` unions tag-sets; `split` adds a sibling pair;
+/// table carries, or none for a table whose rows may lie anywhere. `union`
+/// unions tag-sets (untagged if either input is); `split` adds a sibling pair;
 /// `demote` / key `pivot` drop them.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Lineage {
@@ -100,8 +101,13 @@ impl Lineage {
         Lineage { tags }
     }
 
-    /// `union` (`09` section 6.5): union the tag-sets.
+    /// `union` (`09` section 6.5): union the tag-sets.  An untagged input
+    /// may hold rows anywhere, so it makes the result untagged; unioning
+    /// its empty set would drop its rows from the region.
     pub fn union(&self, other: &Lineage) -> Lineage {
+        if self.tags.is_empty() || other.tags.is_empty() {
+            return Lineage::root();
+        }
         Lineage {
             tags: self.tags.union(&other.tags).cloned().collect(),
         }

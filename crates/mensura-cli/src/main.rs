@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
-use mensura_syntax::{Span, StoreKind, parse, tokenize};
+use mensura_syntax::{Span, parse, tokenize};
 
 #[derive(Parser)]
 #[command(name = "mensura", about = "The Mensura toolchain", version)]
@@ -265,46 +265,9 @@ fn cmd_check(path: &Path) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
+    // A well-typed program prints nothing: the exit code is the answer.
     match frontend(path, &src) {
-        Ok(program) => {
-            // Registries are `Schema`s too (ADR 0033), so they are counted
-            // under their own noun rather than reported as stores.
-            let registries = program
-                .schemas
-                .iter()
-                .filter(|s| s.kind == StoreKind::Registry)
-                .count();
-            let stores = program.schemas.len() - registries;
-            let views = program.views.len();
-
-            // A bare `0 stores` still reads as the useful "nothing here",
-            // but suppress it once another count carries that news.
-            let mut parts = Vec::new();
-            if stores > 0 || (registries == 0 && views == 0) {
-                parts.push(format!(
-                    "{stores} {}",
-                    if stores == 1 { "store" } else { "stores" }
-                ));
-            }
-            if registries > 0 {
-                parts.push(format!(
-                    "{registries} {}",
-                    if registries == 1 {
-                        "registry"
-                    } else {
-                        "registries"
-                    }
-                ));
-            }
-            if views > 0 {
-                parts.push(format!(
-                    "{views} {}",
-                    if views == 1 { "view" } else { "views" }
-                ));
-            }
-            println!("ok: {}", parts.join(", "));
-            ExitCode::SUCCESS
-        }
+        Ok(_) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,
     }
 }

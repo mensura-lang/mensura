@@ -803,7 +803,9 @@ binding inputs whose lineage is **disjoint** preserves `singletons`; binding
 **overlapping** inputs may push a key above one row, raising the bound to `bag`.
 Completeness: the union is complete over a key iff both inputs are.  Lineage:
 **unions** the two tag-sets, so the result is disjoint from a third table iff
-both inputs were (`union_disjoint_iff`).  Tier A.
+both inputs were (`union_disjoint_iff`).  An untagged input (a store, or
+anything past a `demote`) may hold rows anywhere, so it makes the result
+untagged.  Tier A.
 
 ### 6.6  `unpivot` / `pivot` (reshape long and wide)
 
@@ -1133,7 +1135,8 @@ test, it is decidable with no solver.  What each primitive does to the tags:
 | `lookup` / `lookup_total` | tags carried | preserved | `lookup_preservesDisjoint`, `lookupTotal_preservesDisjoint` |
 | `unpivot` | tags carried | preserved | `unpivotDrop_preservesDisjoint` |
 | `split` | adds two sibling branch tags | establishes | `split_disjoint` |
-| `union` | unions the tag-sets | disjoint from `c` iff both were | `union_disjoint_iff` |
+| `union` | unions the tag-sets; untagged if either input is | disjoint from `c` iff both were | `union_disjoint_iff` |
+| `dense` | its input's and its population's tags, unioned | as `union` | `union_disjoint_iff` |
 | `demote` / `pivot` | tags dropped (key change) | re-establish or assume | `demote_not_preservesDisjoint`, `pivot_not_splitInvariant` |
 
 Anything the hierarchy cannot decide is delegated:
@@ -1195,7 +1198,7 @@ the full key.
 | `lookup` | + right cols | pres. if right `singletons`, else `bag` | right **optional** | pres. left; against a `bag`, iff both sides whole | carried | A | `lookup_splitSafe` |
 | `lookup_total` | + right cols | pres. if right `singletons`, else `bag` | pres. | pres. left | carried | A | `lookupTotal_splitSafe` |
 | `split` | unchanged | unchanged | unchanged | unchanged | adds branches | A | `split_disjoint` |
-| `union` | unchanged | `singletons` if disjoint, else `bag` | pres. | iff both | unions tags | A | `union_split` |
+| `union` | unchanged | `singletons` if disjoint, else `bag` | pres. | iff both | unions tags; untagged if either is | A | `union_split` |
 | `unpivot` | all attrs -> (name, value); missing cells drop | pres. | `value` total | establishes `exhaustive` | carried | A | `unpivotDrop_splitSafe` |
 | `pivot` | name leaves key, variants spread | demands `singletons` | per `exhaustive` | not consumed | dropped | B | `pivot_not_splitInvariant`, `pivot_total_of_exhaustive` |
 | `window` | `w` joins the key | pres.; each grading gains `w` | pres. | pres. | carried | A | `window_splitSafe`, `window_functional` |

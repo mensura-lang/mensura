@@ -165,7 +165,11 @@ Disjoint (union a b) c   iff   Disjoint a c  and  Disjoint b c
 `union` and `Disjoint` definitions).  So merging can only *grow* a
 region and therefore only *lose* disjointness facts: binding in a table that
 overlaps `c` destroys `Disjoint _ c`.  This is the precise content of "the
-property is changed by merge".  Note that `union` itself is total and always
+property is changed by merge".  A table with no tags (a store, or anything
+past a `demote`) is known disjoint from nothing, so a union with it has no
+tags either: `(test, data) |> union` is not disjoint from `train`.  `dense`
+merges its population's tags the same way, since a filled row is a
+population key.  Note that `union` itself is total and always
 split-safe (`07-pipelines.md`, the `split` / `union` entry); disjointness is
 not a precondition for `union` to be defined, it is a fact `union` consumes
 when two halves are recombined and a guarantee (`card <= 1`) that disjoint
@@ -197,7 +201,11 @@ disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
   depend on `B`'s (`docs/decisions/0048-reach-and-self-derived-lookups.md`
   decision 4).  These operations are not yet specified in the algebra
   documents; when they are, this demand is their defining precondition,
-  the direct analogue of the reducer's completeness demand.
+  the direct analogue of the reducer's completeness demand.  The
+  proposed `partition` item and `require` operation make the demand
+  explicit before then: a named partition declares which part may read
+  which, and a view requires its table confined to a part and its rows
+  in it (`docs/decisions/0050-partitions-and-required-flow.md`).
 - `union` consumes a disjointness fact to *preserve* a cardinality guarantee:
   binding disjoint inputs keeps `singletons`, binding overlapping inputs
   raises the bound to `bag` (`07-pipelines.md`, the `split` / `union` entry).
@@ -255,15 +263,28 @@ a side of a split when its values depend on that side's rows only.
   statistic computed upstream of the split and looked up into one side.
   The exception is a statistic aligned with the split, looked up into a
   side whose rows all lie on it; a union with a foreign table keeps the
-  confinement but not that last fact.
+  confinement but not that last fact.  A store a table reads only for
+  values, through a lookup, is cut by no split of that table's rows, so
+  a statistic reading one is not aligned with any split, and a union
+  that puts such a store's rows beside the table makes every split of
+  the result touch both sides.  `dense` fills a slot with its
+  population's key, so a key field stays intact past it only if the
+  population's is.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
 Nothing rejects a confinement failure until the learning operations exist:
 building and splitting a contaminated table is not an error, and
-recombining its sides is the identity.  The ADR has the full rules, and
+recombining its sides is the identity (the proposed `require` of
+`docs/decisions/0050-partitions-and-required-flow.md` is the first
+consumer).  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
-a confined table is the same whatever the other side's rows are.
+a confined table is the same whatever the other side's rows are.  The
+field-level part, which fields are intact and which groups align, is
+mechanized too, over pipelines with named fields
+(`formal/Mensura/ReachFields.lean`), for every operator, with `dense`'s
+population keyed by the residual fields themselves rather than through
+a unit reference.
 
 ## Decidability and the key-change cliff
 

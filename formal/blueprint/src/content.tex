@@ -879,6 +879,112 @@ agreeing environments give it the same value: noninterference.
   two unions differ at that row.
 \end{proof}
 
+\subsection{Field by field}
+
+The record's soundness above takes the field-level facts as hypotheses.
+Here pipelines are syntax over named fields, and the checker's
+bookkeeping is a function of that syntax, so the hypotheses become
+theorems.  A table denotes the multiset of its rows, each a record of
+every column with the key fields among them, and a side is a predicate on
+rows: after \texttt{demote f} a split by \texttt{f} reads an attribute,
+which a side made of keys cannot express.  Two environments agree when
+each row root of the split's input (a store whose rows are its rows)
+holds the same rows on the side, and every other store the same data.
+
+\begin{definition}[Pipelines over named fields]
+  \label{def:named-pipelines}
+  \lean{Mensura.Fields.Pipe.den}\leanok
+  \uses{def:reach-facts}
+  A pipeline is a term over stores, the sides of a split, and every
+  operator reach propagates through (\texttt{demote}, \texttt{promote},
+  \texttt{map\_bags}, \texttt{flat\_map}, the lookups, \texttt{union},
+  \texttt{assume}, \texttt{completeness\_check}, \texttt{closed},
+  \texttt{last}, \texttt{window}, \texttt{unpivot}, \texttt{pivot}, and
+  \texttt{dense}, its population keyed by the residual fields), with its
+  shape as the type checker computes it and its denotation as a multiset
+  of records.  \texttt{Pipe.reach} is the checker's reach of it, mirrored
+  from \texttt{reach.rs} clause for clause.
+\end{definition}
+
+\begin{theorem}[Rootedness]
+  \label{thm:reach-along}
+  \lean{Mensura.Fields.Pipe.along}\leanok
+  \uses{def:named-pipelines}
+  A table agrees on a side that reads only intact fields, aligned with
+  every group, in any two environments that agree on that side of its row
+  roots and wholly on its other roots.
+\end{theorem}
+\begin{proof}\leanok
+  Induction on the pipeline.  Each stage commutes with the side; a
+  lookup's right side is fixed when it shares no root with the left, and
+  agrees on the side when it is gathered along the lookup field, since a
+  gathered table has no group and reads every root for its rows.
+\end{proof}
+
+\begin{theorem}[The view is the record at one split]
+  \label{thm:reach-view-merge}
+  \lean{Mensura.Fields.Reach.view_merge}\leanok
+  \uses{def:named-pipelines, thm:checked-sound}
+  The checker's merge, seen at one split, is \texttt{View.merge}.
+\end{theorem}
+\begin{proof}\leanok
+  By cases on which input records the split.
+\end{proof}
+
+\begin{theorem}[Soundness of reach, field by field]
+  \label{thm:reach-fields-sound}
+  \lean{Mensura.Fields.Pipe.reach_sound}\leanok
+  \uses{thm:reach-along, thm:reach-view-merge, thm:upstream-confined}
+  For a well-typed pipeline, if the checker records a split as touching
+  only one side, the table is the same in every two environments that
+  agree on that side; if it also records the split as supported while the
+  predicate's fields are intact, every row lies on the side.  No
+  field-level hypothesis remains.
+\end{theorem}
+\begin{proof}\leanok
+  Induction on the pipeline over the per-split record, with rootedness at
+  each split, predicate transport at each stage, and the aligned lookup
+  reading the statistic only on the side.
+\end{proof}
+
+\begin{theorem}[A statistic read through a reference is not gathered]
+  \label{thm:friendstat-leaks}
+  \lean{Mensura.Fields.friendStat_leaks}\leanok
+  \uses{def:named-pipelines}
+  A statistic built by \texttt{demote} from a lookup into a reference has
+  no group, yet looked up into one side of a split of the reference it
+  reads the other side.  A gather needs every root to be a row root.
+\end{theorem}
+\begin{proof}\leanok
+  Two environments that differ only in the other side's row give the
+  north side different rows.
+\end{proof}
+
+\begin{theorem}[A union beside a root read for values]
+  \label{thm:mixed-leaks}
+  \lean{Mensura.Fields.mixed_leaks}\leanok
+  \uses{def:named-pipelines}
+  A table that reads a store for values, unioned with that store's rows,
+  then split by the store's key, is not confined: the union needs an
+  opaque group.
+\end{theorem}
+\begin{proof}\leanok
+  As above, on the side of the union.
+\end{proof}
+
+\begin{theorem}[A filled row's key is the population's]
+  \label{thm:renamed-leaks}
+  \lean{Mensura.Fields.renamed_leaks}\leanok
+  \uses{def:named-pipelines}
+  A key field intact in the windowed rows but computed in the population
+  of \texttt{dense} is not intact in the result: a split by it is not
+  confined.
+\end{theorem}
+\begin{proof}\leanok
+  A fleet row of one machine fills a slot of another; removing it changes
+  the other machine's side.
+\end{proof}
+
 \section{The monoid-parameterized fold}
 
 This section is ADR 0029's Stage 1, the gate on the surface \texttt{fold}
