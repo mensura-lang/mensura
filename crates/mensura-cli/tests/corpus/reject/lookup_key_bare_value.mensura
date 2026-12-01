@@ -1,0 +1,19 @@
+// Rejected at resolve (typing): a lookup key is always a record naming the
+// right table's key fields, even when there is one; the bare value
+// `r.site` is withdrawn, and the diagnostic spells out `(.code = ...)`.
+unit Site { code: string }
+unit Machine { id: string }
+
+store sites {
+  unit { Site }
+  attr { region: string }
+}
+
+store machines {
+  unit { Machine }
+  attr { site: string }
+}
+
+view located {
+  machines |> lookup sites |_, r| r.site
+}

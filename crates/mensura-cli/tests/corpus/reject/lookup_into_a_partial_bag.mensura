@@ -1,0 +1,20 @@
+// Rejected at resolve (typing): a lookup into a bag store yields a bag whose
+// fibers are only as whole as the store's, which a store does not promise,
+// so a reducer over it needs `assume { complete }` or a completeness check.
+unit Site { code: string }
+unit Machine { id: string }
+
+store machines {
+  unit { Machine }
+  attr { site: string }
+}
+
+store notes {
+  unit { Site }
+  attr* { text: string }
+}
+
+view note_count {
+  machines |> lookup_total notes |_, r| (.code = r.site)
+           |> map_bags |k, b| (.n = #b.text)
+}

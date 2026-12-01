@@ -32,6 +32,10 @@
 - [Windows over time](windows/over-time.md)
 - [Finality and the grid](windows/finality.md)
 
+# Splitting without leaking
+
+- [Looking up another table](splitting/lookup.md)
+
 ---
 
 [What's next](whats-next.md)

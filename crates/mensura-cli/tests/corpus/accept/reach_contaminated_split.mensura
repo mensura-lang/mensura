@@ -23,19 +23,19 @@ view cohort_total {
 }
 
 view by_entity {
-  let (train, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+  let (train, _) = patients |> lookup cohort_total |k, r| (.cohort = k.cohort)
                             |> split |k| k.id < 500;
   train
 }
 
 view by_cohort {
-  let (north, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+  let (north, _) = patients |> lookup cohort_total |k, r| (.cohort = k.cohort)
                             |> split |k| k.cohort == "north";
   north
 }
 
 view claimed {
-  let (train, _) = patients |> lookup cohort_total (|k, r| k.cohort)
+  let (train, _) = patients |> lookup cohort_total |k, r| (.cohort = k.cohort)
                             |> split |k| k.id < 500
                             |> assume { confined };
   train

@@ -1,0 +1,24 @@
+unit Site {
+  code: string
+}
+unit Machine {
+  id: string
+}
+store sites {
+  unit { Site }
+  attr {
+    region: string
+    hours: int
+  }
+}
+store machines {
+  unit { Machine }
+  attr {
+    site: string?
+    hours: int
+  }
+}
+view staffed {
+  let site_info = sites |> flat_map |k, r| (.region = r.region, .site_hours = r.hours);
+  machines |> lookup site_info |_, r| (.code = r.site ?? "none")
+}
