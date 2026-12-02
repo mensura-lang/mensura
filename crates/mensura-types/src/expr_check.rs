@@ -1024,9 +1024,9 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     if name == "desc" {
         return type_desc(ctx, arg);
     }
-    let _ = arg;
     Err(vec![TypeError::new(
-        retired_aggregate_hint(name).unwrap_or_else(|| "unsupported in this increment".to_string()),
+        retired_aggregate_hint(ctx, name, arg)
+            .unwrap_or_else(|| "unsupported in this increment".to_string()),
         head.span,
     )])
 }
@@ -1037,15 +1037,44 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 /// not import" now holds without the exception it used to carry.  The names
 /// are ordinary again, so `unknown name` is the honest diagnostic; this hint
 /// exists because an unqualified `sum b.x` is the single most likely thing an
-/// existing program says.
-fn retired_aggregate_hint(name: &str) -> Option<String> {
+/// existing program says.  The suggestion uses the writer's own group and
+/// column when the argument is a plain projection, and asks for `import bag`
+/// only when it is missing.
+fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<String> {
+    let import = bag_import_suffix(ctx);
+    let proj = projection_of(ctx, arg);
     let replacement = match name {
-        "sum" | "min" | "max" | "any" | "all" => format!("`bag.{name}` after `import bag`"),
-        // Two counts since ADR 0052: rows, and present values.
-        "count" => "`#b` to count rows, or `bag.count_known b.x` after `import bag` to \
-                    count present values"
-            .to_string(),
-        "mean" => "`bag.sum b.x / to_real (#b)`".to_string(),
+        "sum" | "min" | "max" | "any" | "all" => match &proj {
+            Some((g, c)) => format!("`bag.{name} {g}.{c}`{import}"),
+            None => format!("`bag.{name}`{import}"),
+        },
+        // Two counts since ADR 0052: rows, and present values.  Over a total
+        // column the second equals the first, so only `#` is offered.
+        "count" => {
+            let optional = matches!(
+                type_expr(ctx, arg),
+                Ok(Ty::Bag {
+                    opt: Optionality::Optional,
+                    ..
+                })
+            );
+            match (group_name(ctx, arg), &proj) {
+                (Some(g), _) => format!("`#{g}`"),
+                (None, Some((g, _))) if !optional => format!("`#{g}`"),
+                (None, Some((g, c))) => format!(
+                    "`#{g}` to count rows, or `bag.count_known {g}.{c}`{import} \
+                     to count the rows where `{c}` is present"
+                ),
+                (None, None) => format!(
+                    "`#b` to count rows, or `bag.count_known b.x`{import} to count \
+                     present values"
+                ),
+            }
+        }
+        "mean" => match &proj {
+            Some((g, c)) => format!("`bag.sum {g}.{c} / to_real (#{g})`{import}"),
+            None => format!("`bag.sum b.x / to_real (#b)`{import}"),
+        },
         _ => return None,
     };
     Some(format!(
@@ -2414,42 +2443,58 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
 /// when `bag` is not in scope.  Over a total column it would equal `#b`, so
 /// it is suggested only for an optional one.
 fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality) -> String {
-    let bag_imported = matches!(
-        ctx.ambient.get("bag"),
-        Some(Ty::Record(members)) if members.contains_key("count_known")
-    );
-    let import = if bag_imported {
-        ""
-    } else {
-        " after `import bag`"
+    let Some((group, column)) = projection_of(ctx, operand) else {
+        return "`#` counts the rows of a group, not a bag of values: mapping \
+                over a group keeps every row, so count the group itself"
+            .to_string();
     };
+    let head = format!(
+        "`#` counts the rows of a group, not a column: projecting \
+         `{column}` keeps every row, so write `#{group}`"
+    );
+    match opt {
+        Optionality::Total => head,
+        Optionality::Optional => format!(
+            "{head}; to count the rows where `{column}` is present, \
+             write `bag.count_known {group}.{column}`{}",
+            bag_import_suffix(ctx)
+        ),
+    }
+}
+
+/// The group and column path of a plain projection `g.x` (or a nested
+/// `g.course.name`) of a group `g`, for diagnostics that suggest a rewrite
+/// in the writer's own names.
+fn projection_of(ctx: &Context, e: &Expr) -> Option<(String, String)> {
     let mut path = Vec::new();
-    let mut cur = operand;
+    let mut cur = e;
     while let ExprKind::Member(base, field) = &cur.kind {
         path.push(field.name.as_str());
         cur = base;
     }
-    match &cur.kind {
-        ExprKind::Name(group)
-            if !path.is_empty() && matches!(type_expr(ctx, cur), Ok(Ty::Rows(_))) =>
-        {
-            path.reverse();
-            let column = path.join(".");
-            let head = format!(
-                "`#` counts the rows of a group, not a column: projecting \
-                 `{column}` keeps every row, so write `#{group}`"
-            );
-            match opt {
-                Optionality::Total => head,
-                Optionality::Optional => format!(
-                    "{head}; to count the rows where `{column}` is present, \
-                     write `bag.count_known {group}.{column}`{import}"
-                ),
-            }
-        }
-        _ => "`#` counts the rows of a group, not a bag of values: mapping \
-              over a group keeps every row, so count the group itself"
-            .to_string(),
+    let group = group_name(ctx, cur)?;
+    if path.is_empty() {
+        return None;
+    }
+    path.reverse();
+    Some((group, path.join(".")))
+}
+
+/// The name of a group `g` (the `b` of a bag lambda), when `e` is one.
+fn group_name(ctx: &Context, e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(name) if matches!(type_expr(ctx, e), Ok(Ty::Rows(_))) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// " after `import bag`" when the `bag` module is not in scope, so a
+/// suggested `bag.*` spelling compiles once followed.
+fn bag_import_suffix(ctx: &Context) -> &'static str {
+    match ctx.ambient.get("bag") {
+        // The bundled module, not some other record a program named `bag`.
+        Some(Ty::Record(members)) if members.contains_key("count_known") => "",
+        _ => " after `import bag`",
     }
 }
 
@@ -3193,6 +3238,51 @@ mod tests {
         // Any other bag is rejected too, with the generic wording.
         let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
         assert!(errs[0].message.contains("count the group itself"));
+    }
+
+    #[test]
+    fn retired_aggregates_suggest_the_writers_own_spelling() {
+        // The hint rewrites the call in the writer's names, offers
+        // `bag.count_known` only where it differs from `#`, and asks for
+        // `import bag` only when it is missing.
+        let hint = |ctx: &Context, src: &str| {
+            let errs = ty_of(ctx, src).expect_err("a retired aggregate");
+            errs[0].message.clone()
+        };
+        let ctx = bag_ctx();
+        for (src, replacement) in [
+            ("count b", "`#b`"),
+            ("count b.size", "`#b`"),
+            (
+                "count b.peak",
+                "`#b` to count rows, or `bag.count_known b.peak` to count the \
+                 rows where `peak` is present",
+            ),
+            ("sum b.size", "`bag.sum b.size`"),
+            (
+                "mean b.temperature",
+                "`bag.sum b.temperature / to_real (#b)`",
+            ),
+        ] {
+            let msg = hint(&ctx, src);
+            assert!(
+                msg.ends_with(&format!("it is {replacement}")),
+                "{src}: {msg}"
+            );
+        }
+        let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
+        for (src, tail) in [
+            (
+                "count b.peak",
+                "`bag.count_known b.peak` after `import bag` to count",
+            ),
+            ("sum b.size", "`bag.sum b.size` after `import bag`"),
+        ] {
+            let msg = hint(&bare, src);
+            assert!(msg.contains(tail), "{src}: {msg}");
+        }
+        // `#` needs no import, so the bare row count never asks for one.
+        assert!(hint(&bare, "count b.size").ends_with("it is `#b`"));
     }
 
     #[test]
