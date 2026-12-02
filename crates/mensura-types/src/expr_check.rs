@@ -454,8 +454,10 @@ pub fn combiner_has_identity(op: BinOp) -> bool {
 ///   Decision 9, ADR 0052), so a filled row counts zero rows;
 /// * `fold `+` (|v| v) b.x`, written out;
 /// * `bag.sum b.x` and its siblings, which are const bindings that resolve to
-///   the same partial application (ADR 0031 Decision 8), so they need no
-///   special case here.
+///   the same partial application (ADR 0031 Decision 8).  A binding enters
+///   the ambient eta-expanded, a one-parameter closure whose body applies
+///   that partial `fold` to the parameter, so the callee is looked through
+///   one such closure.
 ///
 /// Everything else, compound expressions included, has no single combiner and
 /// gets no entry.  That is the whole rule: `(bag.sum b.v) / to_real(#b)` is
@@ -472,8 +474,25 @@ pub fn field_reduction(ctx: &Context, expr: &Expr) -> Option<BinOp> {
     let ExprKind::App(callee, _) = &expr.kind else {
         return None;
     };
-    let Ok(Ty::Builtin(partial)) = type_expr(ctx, callee) else {
-        return None;
+    let partial = match type_expr(ctx, callee).ok()? {
+        Ty::Builtin(partial) => partial,
+        // `bag.sum` as it reaches a call site: `|x| fold `+` (|v| v) x`.
+        Ty::Fn(c) => {
+            let [param] = c.params.as_slice() else {
+                return None;
+            };
+            let ExprKind::App(inner, arg) = &c.body.kind else {
+                return None;
+            };
+            if !matches!(&arg.kind, ExprKind::Name(n) if *n == param.name) {
+                return None;
+            }
+            match type_expr(&ctx.for_closure_body(&c, Vec::new()), inner).ok()? {
+                Ty::Builtin(partial) => partial,
+                _ => return None,
+            }
+        }
+        _ => return None,
     };
     if partial.which != Builtin::Fold || partial.applied.len() + 1 != Builtin::Fold.arity() {
         return None;
@@ -1022,7 +1041,10 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 fn retired_aggregate_hint(name: &str) -> Option<String> {
     let replacement = match name {
         "sum" | "min" | "max" | "any" | "all" => format!("`bag.{name}` after `import bag`"),
-        "count" => "`#` (as in `#b`)".to_string(),
+        // Two counts since ADR 0052: rows, and present values.
+        "count" => "`#b` to count rows, or `bag.count_known b.x` after `import bag` to \
+                    count present values"
+            .to_string(),
         "mean" => "`bag.sum b.x / to_real (#b)`".to_string(),
         _ => return None,
     };
@@ -2388,7 +2410,18 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
 /// The diagnostic for `#` over a bag (ADR 0052).  A plain projection
 /// `g.x` (or a nested `g.course.name`) names its group and column, so the
 /// suggested spellings use them; any other bag gets the generic wording.
+/// The count of present values is `bag.count_known`, with the import it needs
+/// when `bag` is not in scope.
 fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr) -> String {
+    let bag_imported = matches!(
+        ctx.ambient.get("bag"),
+        Some(Ty::Record(members)) if members.contains_key("count_known")
+    );
+    let import = if bag_imported {
+        ""
+    } else {
+        " after `import bag`"
+    };
     let mut path = Vec::new();
     let mut cur = operand;
     while let ExprKind::Member(base, field) = &cur.kind {
@@ -2405,7 +2438,7 @@ fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr) -> String {
                 "`#` counts the rows of a group, not a column: projecting \
                  `{column}` keeps every row, so write `#{group}`; to count the \
                  rows where `{column}` is present, write \
-                 `fold `+` (|r| if r.{column} is known then 1 else 0) {group}`"
+                 `bag.count_known {group}.{column}`{import}"
             )
         }
         _ => "`#` counts the rows of a group, not a bag of values: mapping \
@@ -3131,22 +3164,65 @@ mod tests {
     fn cardinality_of_a_projection_is_rejected() {
         // ADR 0052: projection keeps every row, so `#b.x` is `#b` in a
         // spelling that reads like `COUNT(x)`.  The diagnostic names both
-        // the fiber and the fold that counts present values.
+        // the fiber and `bag.count_known`, which counts present values.
         let ctx = bag_ctx();
-        for src in ["#b.size", "#b.peak"] {
+        for (src, known) in [
+            ("#b.size", "bag.count_known b.size"),
+            ("#b.peak", "bag.count_known b.peak"),
+        ] {
             let errs = ty_of(&ctx, src).expect_err("a projection is not the fiber");
             let msg = &errs[0].message;
             assert!(msg.contains("write `#b`"), "{msg}");
-            assert!(msg.contains("is known then 1 else 0) b"), "{msg}");
+            assert!(msg.ends_with(&format!("`{known}`")), "{msg}");
         }
+        // Without `import bag`, the suggestion says so.
+        let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
+        let errs = ty_of(&bare, "#b.peak").expect_err("a projection is not the fiber");
+        assert!(
+            errs[0]
+                .message
+                .ends_with("`bag.count_known b.peak` after `import bag`"),
+            "{}",
+            errs[0].message
+        );
         // Any other bag is rejected too, with the generic wording.
         let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
         assert!(errs[0].message.contains("count the group itself"));
-        // The suggested fold is well typed, and counts present values.
-        assert_eq!(
-            ty_of(&ctx, "fold `+` (|r| if r.peak is known then 1 else 0) b"),
-            Ok(total(ColumnType::Int))
-        );
+    }
+
+    #[test]
+    fn bag_count_known_counts_present_values() {
+        // ADR 0052 decision 3: a fold at `+` whose mapper discharges the
+        // missing value, so it is total over an optional column, and equal
+        // to `#b` over a total one.  Its definition written out agrees.
+        let ctx = bag_ctx();
+        for src in [
+            "bag.count_known b.peak",
+            "bag.count_known b.size",
+            "fold `+` (|r| if r.peak is known then 1 else 0) b",
+        ] {
+            assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Int)), "{src}");
+        }
+    }
+
+    #[test]
+    fn field_reduction_sees_through_module_bindings() {
+        // A `bag` binding reaches the call site eta-expanded, so `dense` must
+        // look through the closure to find the fold's combiner; otherwise
+        // `bag.sum` and `bag.count_known` lose their zero fill.
+        let ctx = bag_ctx();
+        for (src, op) in [
+            ("#b", Some(BinOp::Add)),
+            ("fold `+` (|v| v) b.size", Some(BinOp::Add)),
+            ("bag.sum b.size", Some(BinOp::Add)),
+            ("bag.count_known b.peak", Some(BinOp::Add)),
+            ("bag.max b.size", Some(BinOp::Max)),
+            ("bag.sum b.size + 1", None),
+        ] {
+            let toks = mensura_syntax::tokenize(src).expect("lex");
+            let expr = mensura_syntax::parse_expr(&toks).expect("parse");
+            assert_eq!(field_reduction(&ctx, &expr), op, "{src}");
+        }
     }
 
     #[test]

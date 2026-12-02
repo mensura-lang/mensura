@@ -513,10 +513,10 @@ supplies the order a bag lacks.  An unknown combiner is an error naming the
 table, and the table extends by decision record, never by a call site.
 
 **The derived vocabulary is a library, not language.**  `bag.sum`, `bag.prod`,
-`bag.min`, `bag.max`, `bag.any`, and `bag.all` are const bindings in the
-bundled `bag` module (`12-modules-and-imports.md`), each a partial application
-of `fold` at one row of the table, and they are imported like any other
-module.  There is no implicit prelude: `import bag` or the name is unknown.
+`bag.min`, `bag.max`, `bag.any`, `bag.all`, and `bag.count_known` are const
+bindings in the bundled `bag` module (`12-modules-and-imports.md`), each a
+partial application of `fold` at one row of the table, and they are imported
+like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
 `mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b)`).
 
 **`#` is cardinality**, replacing `count`: `#b` is the group's row count.
@@ -524,7 +524,9 @@ Unlike the value reductions it does not demand a total bag, since it never
 reads a value: a row whose column is missing still counts, and it is always a
 dimensionless `int`.  Its operand is the fiber only (ADR 0052): `#b.x` is
 rejected, since projection keeps every row, and the count of present values
-is the fold `fold `+` (|r| if r.x is known then 1 else 0) b`.
+is `bag.count_known b.x`, the fold
+`fold `+` (|v| if v is known then 1 else 0)` over the projection: a total
+`int` whatever the column's optionality.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison

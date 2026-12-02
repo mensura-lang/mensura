@@ -240,8 +240,11 @@ it never reads the values: a row whose column is missing still counts, and
 the empty bag counts zero.  The operand is the fiber itself (ADR 0052).
 `#b.x` is rejected: projection keeps every row, so it would always equal
 `#b` while reading like SQL's `COUNT(x)`, which skips missing values.
-Counting the rows where a column is present is a fold,
-`fold `+` (|r| if r.x is known then 1 else 0) b`.
+Counting the rows where a column is present is `bag.count_known b.x`, a
+fold at `+` whose mapper is `|v| if v is known then 1 else 0`, so it is
+total over an optional column.  Over a `bool` column it counts present
+values, true and false alike; the true values are
+`fold `+` (|v| if v then 1 else 0) b.x`.
 
 A backtick-quoted operator (`` `+` ``, `` `<<` ``, `` `:>` ``) is a
 **combiner**, the argument the reductions take.  The set of admissible
@@ -330,8 +333,9 @@ bridges either gap:
 - **Reduction** is the explicit way to consume a bag.  `fold` is the
   primitive (`fold `+` (|v| v) b.credits`), `#` counts a group's rows (`#b`), and
   membership `v in b.tags` tests.  The named reductions (`bag.sum`,
-  `bag.min`, `bag.max`, `bag.any`, `bag.all`, and `bag.prod`) are const
-  bindings in the `bag` module rather than builtins, so they are imported
+  `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.prod`, and
+  `bag.count_known`) are const bindings in the `bag` module rather than
+  builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
   `bag.sum b.x / to_real (#b)`.  Each returns a single value.  A literal
   is a single value.

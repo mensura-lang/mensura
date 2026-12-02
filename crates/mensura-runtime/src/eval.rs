@@ -3261,24 +3261,29 @@ mod tests {
         // The mapper discards the element, so a row whose column is missing
         // still counts.  This is the one place `#` differs from the value
         // reductions, which demand a total bag.  Counting the present values
-        // is a fold (ADR 0052), and here there are none.
+        // is `bag.count_known` (ADR 0052), which agrees with its definition.
         let rows = eval(
             r#"view counted {
                  machines |> assume { complete } |> map_bags |_, b| (
                    .n = #b,
-                   .known = fold `+` (|r| if r.last_service is known then 1 else 0) b)
+                   .known = bag.count_known b.last_service,
+                   .spelled = fold `+` (|r| if r.last_service is known then 1 else 0) b)
                }"#,
-            vec![machine("m1", "operational", 10, None)],
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "operational", 10, Some("2026-01-05")),
+            ],
         );
-        // By name: known, n.
-        assert_eq!(
-            rows,
-            vec![vec![
-                Value::String("m1".into()),
-                Value::Int(0),
-                Value::Int(1)
-            ]]
-        );
+        // By name: known, n, spelled.
+        let row = |id: &str, known: i64| {
+            vec![
+                Value::String(id.into()),
+                Value::Int(known),
+                Value::Int(1),
+                Value::Int(known),
+            ]
+        };
+        assert_eq!(rows, vec![row("m1", 0), row("m2", 1)]);
     }
 
     #[test]

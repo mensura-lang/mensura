@@ -3,9 +3,10 @@
 ## Status
 
 Accepted; decision 9's operand narrowed to the fiber by ADR 0052 (`#b.x`
-is rejected).  This ADR landed as a documentation-only pull request; the
-implementation followed separately, with its checker rules behind the ADR
-0021 proof gates exactly as ADR 0029 staged them.
+is rejected), and decision 8's `bag` module gains `count_known` there, the
+count of present values.  This ADR landed as a documentation-only pull request;
+the implementation followed separately, with its checker rules behind the
+ADR 0021 proof gates exactly as ADR 0029 staged them.
 
 **Implementation status.**  Both halves are **implemented**.  The fold half
 landed first, behind ADR 0029's Stage 1 (`formal/Mensura/Fold.lean`):

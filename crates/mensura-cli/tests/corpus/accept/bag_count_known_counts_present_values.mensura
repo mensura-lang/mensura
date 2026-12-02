@@ -1,0 +1,23 @@
+// Accepted: `bag.count_known b.x` counts the rows of a group whose `x` is present
+// (ADR 0052).  It is a fold at `+` whose mapper turns a missing value into a
+// zero, so it is total over an optional column, where a value reduction
+// would be refused.  `#b` beside it counts every row.
+import bag
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real
+    checked: date?
+  }
+}
+
+view coverage {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (.rows = #b, .seen = bag.count_known b.checked)
+}

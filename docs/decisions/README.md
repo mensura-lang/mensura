@@ -61,4 +61,4 @@ both rows.
 | 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |
 | 0050 | Named `partition`s with an explicit flow between parts; `require { confined P.p; supported P.p }` demands it | Proposed |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
-| 0052 | `#` counts the fiber only; `#b.x` is rejected; amends 0031 | Accepted |
+| 0052 | `#` counts the fiber only; `#b.x` is rejected; `bag.count_known b.x` counts present values; amends 0031 | Accepted |

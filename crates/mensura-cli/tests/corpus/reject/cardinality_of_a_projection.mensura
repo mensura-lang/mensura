@@ -1,7 +1,8 @@
 // Rejected at resolve (typing): `#` counts the fiber, not a projection of it
 // (ADR 0052).  Projection is a map, which keeps every row, so `#b.checked`
 // would equal `#b` while reading like a count of present values.  The program
-// is otherwise well typed: `#b` in its place is accepted.
+// is otherwise well typed: `#b` in its place is accepted, and the count of
+// present values is `bag.count_known b.checked`.
 unit Machine {
   id: string
 }

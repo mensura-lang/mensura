@@ -1,0 +1,14 @@
+import bag
+
+unit Machine {
+  id: string
+}
+store inspections {
+  unit { Machine }
+  attr* { score: real? }
+}
+view coverage {
+  inspections
+  |> assume { complete }
+  |> map_bags |k, b| (.inspections = #b, .scored = bag.count_known b.score)
+}

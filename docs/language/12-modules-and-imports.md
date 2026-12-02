@@ -129,8 +129,9 @@ combinators that decision named as intrinsics have left.  With `fold` a
 builtin there is no reason to keep so many *names* in the language, so
 `sum`, `min`, `max`, `any`, `all`, and `prod` are const bindings in the
 bundled `bag` module, `count` became the `#` operator, and the freed names
-returned to users.  The ordered siblings live in the bundled `series` module,
-in the same way and for the same reason: `cumsum`, `running_min`,
+returned to users.  `bag.count_known` later joined them as the count of
+present values (ADR 0052).  The ordered siblings live in the bundled
+`series` module, in the same way and for the same reason: `cumsum`, `running_min`,
 `running_max`, `first_value`, `last_value`, `lag`, `lead`, and `rank`, each
 a partial application of `scan` or `prescan` (ADR 0029's Stage 2 gates them,
 `formal/Mensura/Arranged.lean`), the two duals (`lead`, `last_value`) as
