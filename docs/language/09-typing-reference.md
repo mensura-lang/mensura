@@ -517,12 +517,14 @@ table, and the table extends by decision record, never by a call site.
 bundled `bag` module (`12-modules-and-imports.md`), each a partial application
 of `fold` at one row of the table, and they are imported like any other
 module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b.x)`).
+`mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b)`).
 
-**`#` is cardinality**, replacing `count`: `#b` is the group's row count and
-`#b.x` a projected bag's size.  Unlike the value reductions it does not demand
-a total bag, since it never reads a value: a row whose column is missing still
-counts, and it is always a dimensionless `int`.
+**`#` is cardinality**, replacing `count`: `#b` is the group's row count.
+Unlike the value reductions it does not demand a total bag, since it never
+reads a value: a row whose column is missing still counts, and it is always a
+dimensionless `int`.  Its operand is the fiber only (ADR 0052): `#b.x` is
+rejected, since projection keeps every row, and the count of present values
+is the fold `fold `+` (|r| if r.x is known then 1 else 0) b`.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison

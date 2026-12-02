@@ -450,8 +450,8 @@ pub fn combiner_has_identity(op: BinOp) -> bool {
 /// does, and it accepts exactly three spellings, which are three spellings of
 /// one thing:
 ///
-/// * `#b.x` and `#b`, cardinality, which is a fold at `+` over ones
-///   (ADR 0031 Decision 9), so a filled row counts zero rows;
+/// * `#b`, cardinality, which is a fold at `+` over ones (ADR 0031
+///   Decision 9, ADR 0052), so a filled row counts zero rows;
 /// * `fold `+` (|v| v) b.x`, written out;
 /// * `bag.sum b.x` and its siblings, which are const bindings that resolve to
 ///   the same partial application (ADR 0031 Decision 8), so they need no
@@ -1022,8 +1022,8 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 fn retired_aggregate_hint(name: &str) -> Option<String> {
     let replacement = match name {
         "sum" | "min" | "max" | "any" | "all" => format!("`bag.{name}` after `import bag`"),
-        "count" => "`#` (as in `#b` or `#b.column`)".to_string(),
-        "mean" => "`bag.sum b.x / to_real (#b.x)`".to_string(),
+        "count" => "`#` (as in `#b`)".to_string(),
+        "mean" => "`bag.sum b.x / to_real (#b)`".to_string(),
         _ => return None,
     };
     Some(format!(
@@ -2366,17 +2366,51 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // the element, so a missing value still counts its row.  Backed by
         // Stage 1 (`Mensura.foldBag`, the additive-monoid instance).
         //
-        // Both bag shapes count.  `#b.x` counts a projected bag, and `#b`
-        // counts the fiber itself, which is the group's row count and the
-        // point of Decision 1: today one writes `#b.x` and arbitrarily
-        // picks a column.  They agree, since projection preserves cardinality.
+        // The operand is the fiber only (ADR 0052): projection is `map`,
+        // which keeps the number of rows, so `#b.x` would always equal `#b`
+        // while reading like SQL's `COUNT(x)`.  Every bag-valued expression
+        // today is a projection or an element-wise map of one, so a bag is
+        // rejected outright.
         UnOp::Card => match type_expr(ctx, operand)? {
-            Ty::Bag { .. } | Ty::Rows(_) => Ok(total(ColumnType::Int)),
+            Ty::Rows(_) => Ok(total(ColumnType::Int)),
+            Ty::Bag { .. } => Err(vec![TypeError::new(
+                cardinality_of_a_bag_message(ctx, operand),
+                operand.span,
+            )]),
             other => Err(vec![TypeError::new(
-                format!("`#` counts a bag or a group, found {}", describe_ty(&other)),
+                format!("`#` counts a group, found {}", describe_ty(&other)),
                 operand.span,
             )]),
         },
+    }
+}
+
+/// The diagnostic for `#` over a bag (ADR 0052).  A plain projection
+/// `g.x` (or a nested `g.course.name`) names its group and column, so the
+/// suggested spellings use them; any other bag gets the generic wording.
+fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr) -> String {
+    let mut path = Vec::new();
+    let mut cur = operand;
+    while let ExprKind::Member(base, field) = &cur.kind {
+        path.push(field.name.as_str());
+        cur = base;
+    }
+    match &cur.kind {
+        ExprKind::Name(group)
+            if !path.is_empty() && matches!(type_expr(ctx, cur), Ok(Ty::Rows(_))) =>
+        {
+            path.reverse();
+            let column = path.join(".");
+            format!(
+                "`#` counts the rows of a group, not a column: projecting \
+                 `{column}` keeps every row, so write `#{group}`; to count the \
+                 rows where `{column}` is present, write \
+                 `fold `+` (|r| if r.{column} is known then 1 else 0) {group}`"
+            )
+        }
+        _ => "`#` counts the rows of a group, not a bag of values: mapping \
+              over a group keeps every row, so count the group itself"
+            .to_string(),
     }
 }
 
@@ -3001,7 +3035,7 @@ mod tests {
     #[test]
     fn aggregates_have_per_domain_signatures() {
         let ctx = bag_ctx();
-        assert_eq!(ty_of(&ctx, "#b.size"), Ok(total(ColumnType::Int)));
+        assert_eq!(ty_of(&ctx, "#b"), Ok(total(ColumnType::Int)));
         assert_eq!(ty_of(&ctx, "bag.sum b.size"), Ok(total(ColumnType::Int)));
         assert_eq!(
             ty_of(&ctx, "bag.sum b.temperature"),
@@ -3024,7 +3058,7 @@ mod tests {
         // `mean` is gone; it is recovered from sum/count/to_real.
         assert!(ty_of(&ctx, "mean b.temperature").is_err());
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.temperature / to_real (#b.temperature)"),
+            ty_of(&ctx, "bag.sum b.temperature / to_real (#b)"),
             Ok(total(ColumnType::Real))
         );
     }
@@ -3083,18 +3117,36 @@ mod tests {
     }
 
     #[test]
-    fn cardinality_counts_both_bag_shapes() {
-        // `#b` is the group's row count (Decision 1's headline) and `#b.x` a
-        // projected bag's size; both are `int`.  `#b.peak` is admitted despite
-        // `peak` being optional, since counting never reads a value.
+    fn cardinality_counts_the_fiber() {
+        // `#b` is the group's row count (ADR 0031 Decision 1's headline).
         let ctx = bag_ctx();
         assert_eq!(ty_of(&ctx, "#b"), Ok(total(ColumnType::Int)));
-        assert_eq!(ty_of(&ctx, "#b.size"), Ok(total(ColumnType::Int)));
-        assert_eq!(ty_of(&ctx, "#b.peak"), Ok(total(ColumnType::Int)));
         // A value has no cardinality to take.
         let row = row_ctx();
         let errs = ty_of(&row, "#r.size").expect_err("a value is not a bag");
-        assert!(errs[0].message.contains("counts a bag or a group"));
+        assert!(errs[0].message.contains("counts a group"));
+    }
+
+    #[test]
+    fn cardinality_of_a_projection_is_rejected() {
+        // ADR 0052: projection keeps every row, so `#b.x` is `#b` in a
+        // spelling that reads like `COUNT(x)`.  The diagnostic names both
+        // the fiber and the fold that counts present values.
+        let ctx = bag_ctx();
+        for src in ["#b.size", "#b.peak"] {
+            let errs = ty_of(&ctx, src).expect_err("a projection is not the fiber");
+            let msg = &errs[0].message;
+            assert!(msg.contains("write `#b`"), "{msg}");
+            assert!(msg.contains("is known then 1 else 0) b"), "{msg}");
+        }
+        // Any other bag is rejected too, with the generic wording.
+        let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
+        assert!(errs[0].message.contains("count the group itself"));
+        // The suggested fold is well typed, and counts present values.
+        assert_eq!(
+            ty_of(&ctx, "fold `+` (|r| if r.peak is known then 1 else 0) b"),
+            Ok(total(ColumnType::Int))
+        );
     }
 
     #[test]
@@ -3725,13 +3777,9 @@ mod tests {
             ty_of(&ctx, "bag.sum b.kelvin_reading"),
             Ok(total(quantity("temperature")))
         );
-        assert_eq!(ty_of(&ctx, "#b.kelvin_reading"), Ok(total(ColumnType::Int)));
         // A mean-style ratio: dimensioned sum over a dimensionless count.
         assert_eq!(
-            ty_of(
-                &ctx,
-                "bag.sum b.kelvin_reading / to_real (#b.kelvin_reading)"
-            ),
+            ty_of(&ctx, "bag.sum b.kelvin_reading / to_real (#b)"),
             Ok(total(quantity("temperature")))
         );
     }

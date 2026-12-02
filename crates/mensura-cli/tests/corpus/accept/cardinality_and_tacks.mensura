@@ -1,5 +1,5 @@
 // Accepted: the cardinality operator and the four operators ADR 0031 adds
-// (Decisions 6 and 9).  `#` counts a bag without demanding a total one, since
+// (Decisions 6 and 9).  `#` counts a group without demanding a total one, since
 // its mapper discards the element; `<<`/`>>` are the binary minimum and
 // maximum at one orderable domain; the tacks return their named side.  The
 // clamp parenthesizes its two bounds: the tacks are unranked (ADR 0040), so
@@ -19,10 +19,10 @@ store readings {
 view summary {
   readings
     |> assume { complete }
-    // `#b` is the group's row count (Decision 1); `#b.checked` counts rows
-    // even though `checked` may be missing.  All three agree, since
-    // projection preserves cardinality.
-    |> map_bags |k, b| (.rows = #b, .n = #b.temperature, .seen = #b.checked)
+    // `#b` is the group's row count (Decision 1), a row whose `checked` is
+    // missing included.  Counting the present values is a fold (ADR 0052).
+    |> map_bags |k, b| (.rows = #b,
+                        .seen = fold `+` (|r| if r.checked is known then 1 else 0) b)
 }
 
 view clamped {

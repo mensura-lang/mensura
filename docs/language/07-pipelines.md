@@ -570,7 +570,7 @@ arrangement is the oldest, so the marked spelling reads as what it does.
 readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
          |> demote taken_at
          |> closed
-         |> map_bags |k, b| (.n = #b.temperature, .peak = bag.max b.temperature)
+         |> map_bags |k, b| (.n = #b, .peak = bag.max b.temperature)
          |> dense w machines activated
 ```
 
@@ -654,7 +654,7 @@ view silence_per_machine {
   readings |> window w taken_at (1.0 * si.day) (1.0 * si.day)
            |> demote taken_at
            |> closed
-           |> map_bags |k, b| (.n = #b.temperature)
+           |> map_bags |k, b| (.n = #b)
            |> dense w machines activated
            |> demote w
            |> map_bags |k, b| (.silent = fold `+` (|r| if r.n == 0 then 1 else 0) b)
@@ -729,7 +729,7 @@ Completeness is established in one of five ways:
 
   ```
   events                            // an attr* registry keyed by Machine
-  |> map_bags |k, b| (.n = #b.note)
+  |> map_bags |k, b| (.n = #b)
   ```
 
 - **`completeness_check { assert ... }`**, a pipe stage that *establishes* the
@@ -782,7 +782,7 @@ reduction brings a many-row bag down to one value (`fold` is the primitive,
 `scan` is its ordered sibling, `#` counts, `in` tests membership, and the
 named reductions and windows are `bag` and `series` module
 bindings such as `bag.sum` and `series.cumsum`, with `mean` derived as
-`bag.sum b.x / to_real (#b.x)`; ADR 0031); and a missing value propagates
+`bag.sum b.x / to_real (#b)`; ADR 0031); and a missing value propagates
 through the scalar operators and is made known by the `??` discharge
 (ADR 0039).  At the pipeline
 level `pivot` is
@@ -814,7 +814,7 @@ is.  A pipeline is a description of a table; the hosting site
 ```
 readings
 |> promote machine
-|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b.temperature), .temp_max = bag.max b.temperature)
+|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)
 ```
 
 `promote` adds `machine` to the key (content: key grows; cardinality and

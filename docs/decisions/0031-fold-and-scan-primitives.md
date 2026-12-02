@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.  This ADR landed as a documentation-only pull request; the
+Accepted; decision 9's operand narrowed to the fiber by ADR 0052 (`#b.x`
+is rejected).  This ADR landed as a documentation-only pull request; the
 implementation followed separately, with its checker rules behind the ADR
 0021 proof gates exactly as ADR 0029 staged them.
 

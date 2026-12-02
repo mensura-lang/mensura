@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Amends `docs/decisions/0031-fold-and-scan-primitives.md`
+Accepted.  Amends `docs/decisions/0031-fold-and-scan-primitives.md`
 decision 9 by narrowing the operand of `#`; the sugar equation and its
 formal backing are unchanged.  Touches `mensura-types` (`expr_check`),
 `06-expressions.md`, `09-typing-reference.md`, the examples, the book,

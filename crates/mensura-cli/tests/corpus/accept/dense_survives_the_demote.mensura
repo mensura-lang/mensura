@@ -48,7 +48,7 @@ view silence_per_machine {
   readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
            |> demote taken_at
            |> closed
-           |> map_bags |k, b| (.n = #b.temperature)
+           |> map_bags |k, b| (.n = #b)
            |> dense w machines activated
            |> demote w
            |> map_bags |k, b| (.reported = bag.sum b.n)

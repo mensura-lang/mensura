@@ -270,7 +270,7 @@ view machine_peaks {
 // about the domain (ADR 0039), or serve it and let the reader see it.
 //
 // **The trap worth naming.**  A decomposed ratio travels honestly through the
-// fill (`.sum = bag.sum b.temperature` and `.n = #b.temperature` both fill
+// fill (`.sum = bag.sum b.temperature` and `.n = #b` both fill
 // with `0`, and both filled values are true), and recombining them downstream
 // divides zero by zero on every filled row, which `real` division answers with
 // a silent `NaN`.  ADR 0039's lifting does not save it: both components are
@@ -281,7 +281,7 @@ view sensor_health {
   readings |> window w taken_at (1.0 * si.day) (1.0 * si.day)
            |> demote taken_at
            |> closed
-           |> map_bags |k, b| (.n = #b.temperature, .peak = bag.max b.temperature)
+           |> map_bags |k, b| (.n = #b, .peak = bag.max b.temperature)
            |> dense w machines activated
 }
 
@@ -431,7 +431,7 @@ registry vibrations {
 view machine_vibration : Tabular[Vibration] {
   vibrations |> map_bags |k, b| (
     .peak_amplitude = bag.max b.amplitude,
-    .sample_count   = #b.amplitude
+    .sample_count   = #b
   )
 }
 

@@ -33,7 +33,7 @@ view sensor_health {
   readings |> window w taken_at (1.0 * si.day) (1.0 * si.day)
            |> demote taken_at
            |> closed
-           |> map_bags |k, b| (.n    = #b.temperature,
+           |> map_bags |k, b| (.n    = #b,
                                .peak = bag.max b.temperature)
            |> dense w machines activated
 }

@@ -47,6 +47,6 @@ view sensor_health {
   readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
            |> demote taken_at
            |> closed
-           |> map_bags |k, b| (.n = #b.temperature)
+           |> map_bags |k, b| (.n = #b)
            |> dense w sensors activated
 }

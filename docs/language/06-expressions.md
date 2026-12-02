@@ -234,10 +234,14 @@ identity.  Their scalar reading is trivial by design; their habitat is the
 backticked combiner slot (`07-pipelines.md`), where they are what make the
 ordered window operations derivable.
 
-`#e` is the **cardinality** of a bag: `#b` is the number of rows in a
-group, `#b.x` the size of a projected bag.  Unlike the value reductions it
-does not require a total bag, because it never reads the values: a row
-whose column is missing still counts, and the empty bag counts zero.
+`#b` is the **cardinality** of a group: the number of rows in the fiber
+`b`.  Unlike the value reductions it does not require a total bag, because
+it never reads the values: a row whose column is missing still counts, and
+the empty bag counts zero.  The operand is the fiber itself (ADR 0052).
+`#b.x` is rejected: projection keeps every row, so it would always equal
+`#b` while reading like SQL's `COUNT(x)`, which skips missing values.
+Counting the rows where a column is present is a fold,
+`fold `+` (|r| if r.x is known then 1 else 0) b`.
 
 A backtick-quoted operator (`` `+` ``, `` `<<` ``, `` `:>` ``) is a
 **combiner**, the argument the reductions take.  The set of admissible
@@ -324,12 +328,12 @@ bridges either gap:
   final default is.  Every `??` is a grep-able policy statement; there
   is no implicit collapse anywhere else in the language.
 - **Reduction** is the explicit way to consume a bag.  `fold` is the
-  primitive (`fold `+` (|v| v) b.credits`), `#` counts (`#b.credits`), and
+  primitive (`fold `+` (|v| v) b.credits`), `#` counts a group's rows (`#b`), and
   membership `v in b.tags` tests.  The named reductions (`bag.sum`,
   `bag.min`, `bag.max`, `bag.any`, `bag.all`, and `bag.prod`) are const
   bindings in the `bag` module rather than builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
-  `bag.sum b.x / to_real (#b.x)`.  Each returns a single value.  A literal
+  `bag.sum b.x / to_real (#b)`.  Each returns a single value.  A literal
   is a single value.
 
 So a bag is always collapsed deliberately, by reduction
