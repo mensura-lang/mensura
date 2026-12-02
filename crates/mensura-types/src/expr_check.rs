@@ -2395,8 +2395,8 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // rejected outright.
         UnOp::Card => match type_expr(ctx, operand)? {
             Ty::Rows(_) => Ok(total(ColumnType::Int)),
-            Ty::Bag { .. } => Err(vec![TypeError::new(
-                cardinality_of_a_bag_message(ctx, operand),
+            Ty::Bag { opt, .. } => Err(vec![TypeError::new(
+                cardinality_of_a_bag_message(ctx, operand, opt),
                 operand.span,
             )]),
             other => Err(vec![TypeError::new(
@@ -2411,8 +2411,9 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
 /// `g.x` (or a nested `g.course.name`) names its group and column, so the
 /// suggested spellings use them; any other bag gets the generic wording.
 /// The count of present values is `bag.count_known`, with the import it needs
-/// when `bag` is not in scope.
-fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr) -> String {
+/// when `bag` is not in scope.  Over a total column it would equal `#b`, so
+/// it is suggested only for an optional one.
+fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality) -> String {
     let bag_imported = matches!(
         ctx.ambient.get("bag"),
         Some(Ty::Record(members)) if members.contains_key("count_known")
@@ -2434,12 +2435,17 @@ fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr) -> String {
         {
             path.reverse();
             let column = path.join(".");
-            format!(
+            let head = format!(
                 "`#` counts the rows of a group, not a column: projecting \
-                 `{column}` keeps every row, so write `#{group}`; to count the \
-                 rows where `{column}` is present, write \
-                 `bag.count_known {group}.{column}`{import}"
-            )
+                 `{column}` keeps every row, so write `#{group}`"
+            );
+            match opt {
+                Optionality::Total => head,
+                Optionality::Optional => format!(
+                    "{head}; to count the rows where `{column}` is present, \
+                     write `bag.count_known {group}.{column}`{import}"
+                ),
+            }
         }
         _ => "`#` counts the rows of a group, not a bag of values: mapping \
               over a group keeps every row, so count the group itself"
@@ -3163,18 +3169,17 @@ mod tests {
     #[test]
     fn cardinality_of_a_projection_is_rejected() {
         // ADR 0052: projection keeps every row, so `#b.x` is `#b` in a
-        // spelling that reads like `COUNT(x)`.  The diagnostic names both
-        // the fiber and `bag.count_known`, which counts present values.
+        // spelling that reads like `COUNT(x)`.  The diagnostic names the
+        // fiber, and over an optional column also `bag.count_known`, which
+        // counts present values; over a total one that would equal `#b`.
         let ctx = bag_ctx();
-        for (src, known) in [
-            ("#b.size", "bag.count_known b.size"),
-            ("#b.peak", "bag.count_known b.peak"),
-        ] {
-            let errs = ty_of(&ctx, src).expect_err("a projection is not the fiber");
-            let msg = &errs[0].message;
-            assert!(msg.contains("write `#b`"), "{msg}");
-            assert!(msg.ends_with(&format!("`{known}`")), "{msg}");
-        }
+        let errs = ty_of(&ctx, "#b.size").expect_err("a projection is not the fiber");
+        let msg = &errs[0].message;
+        assert!(msg.ends_with("so write `#b`"), "{msg}");
+        let errs = ty_of(&ctx, "#b.peak").expect_err("a projection is not the fiber");
+        let msg = &errs[0].message;
+        assert!(msg.contains("write `#b`"), "{msg}");
+        assert!(msg.ends_with("`bag.count_known b.peak`"), "{msg}");
         // Without `import bag`, the suggestion says so.
         let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
         let errs = ty_of(&bare, "#b.peak").expect_err("a projection is not the fiber");

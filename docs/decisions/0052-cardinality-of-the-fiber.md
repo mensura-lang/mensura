@@ -30,11 +30,12 @@ mean divides by `#b.x`.
 
 `#e` is well typed only when `e` has the rows type (the `b` of a bag
 lambda).  `#b.x` is rejected with a diagnostic stating that projection
-keeps the number of rows, suggesting `#b`, and pointing to
-`bag.count_known b.x` (decision 3) for counting present values, with
-"after `import bag`" when the module is not imported.  The grammar is
-unchanged: the operand still parses as a member access, so the checker
-can say what went wrong instead of reporting a parse error.
+keeps the number of rows and suggesting `#b`.  When `x` is optional it
+also points to `bag.count_known b.x` (decision 3) for counting present
+values, with "after `import bag`" when the module is not imported; over
+a total column that count equals `#b`, so it is not offered.  The
+grammar is unchanged: the operand still parses as a member access, so
+the checker can say what went wrong instead of reporting a parse error.
 
 ### 2.  The sugar equation keeps its meaning
 
