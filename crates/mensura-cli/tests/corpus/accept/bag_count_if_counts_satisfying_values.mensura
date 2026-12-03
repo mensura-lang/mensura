@@ -1,0 +1,29 @@
+// Accepted: `bag.count_true b.x` counts the rows whose `bool` column is true,
+// and `bag.count_if p b.x` the rows whose value satisfies `p`; the predicate
+// may also take the whole row.  Both are folds at `+` whose mapper decides
+// with an `if`, so the count is a total `int`.  Over an optional column the
+// predicate states what a missing value counts as with `??`.
+import bag
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real
+    alarm: bool
+    acknowledged: bool?
+  }
+}
+
+view alarms {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+         .raised = bag.count_true b.alarm,
+         .hot = bag.count_if (|t| t > 80.0) b.temperature,
+         .hot_alarms = bag.count_if (|r| r.alarm and r.temperature > 80.0) b,
+         .acknowledged = bag.count_if (|v| v ?? false) b.acknowledged)
+}

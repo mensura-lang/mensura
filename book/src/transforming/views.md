@@ -97,8 +97,17 @@ and the checker points you to the two spellings above instead.  Unlike
 value is exactly what it counts as zero.
 
 Over a `bool` column, `bag.count_known` still counts present values, true
-and false alike, not the true ones.  To count how many rows are true, say
-so with a fold: `fold `+` (|v| if v then 1 else 0) b.active`.
+and false alike, not the true ones.  To count how many rows are true, write
+`bag.count_true b.active`.  To count the values that pass any other test,
+give the test to `bag.count_if`: `bag.count_if (|t| t > 30.0) b.temperature`
+counts the hot readings, and `bag.count_if (|r| r.active and r.score > 0.5)
+b` tests whole rows.
+
+The test must answer yes or no for every row, so a missing value needs an
+answer too.  Over an optional column, say what it counts as:
+`bag.count_if (|v| v ?? false) b.active` counts a missing value as not
+true.  `bag.count_true` over an optional column is an error rather than a
+guess.
 
 ## Windows: the other shape of `map_bags`
 

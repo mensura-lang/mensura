@@ -243,8 +243,16 @@ the empty bag counts zero.  The operand is the fiber itself (ADR 0052).
 Counting the rows where a column is present is `bag.count_known b.x`, a
 fold at `+` whose mapper is `|v| if v is known then 1 else 0`, so it is
 total over an optional column.  Over a `bool` column it counts present
-values, true and false alike; the true values are
-`fold `+` (|v| if v then 1 else 0) b.x`.
+values, true and false alike; the true values are `bag.count_true b.x`,
+the fold `fold `+` (|v| if v then 1 else 0) b.x`.  More generally,
+`bag.count_if p b.x` counts the values that satisfy the predicate `p`
+(`bag.count_if (|t| t > 30.0) b.temp`), and over the bag of rows itself
+`p` receives a whole row (`bag.count_if (|r| r.alarm and r.temp > 30.0)
+b`).  Both decide with an `if`, whose condition is total, so over an
+optional column the predicate states what a missing value counts as
+(`bag.count_if (|v| v ?? false) b.x`); `bag.count_true` over an optional
+column is rejected rather than skipping the missing values silently
+(ADR 0039 decision 3).
 
 A backtick-quoted operator (`` `+` ``, `` `<<` ``, `` `:>` ``) is a
 **combiner**, the argument the reductions take.  The set of admissible
@@ -333,8 +341,9 @@ bridges either gap:
 - **Reduction** is the explicit way to consume a bag.  `fold` is the
   primitive (`fold `+` (|v| v) b.credits`), `#` counts a bag's rows (`#b`), and
   membership `v in b.tags` tests.  The named reductions (`bag.sum`,
-  `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.prod`, and
-  `bag.count_known`) are const bindings in the `bag` module rather than
+  `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.prod`,
+  `bag.count_known`, `bag.count_true`, and `bag.count_if`) are const
+  bindings in the `bag` module rather than
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
   `bag.sum b.x / to_real (#b)`.  Each returns a single value.  A literal

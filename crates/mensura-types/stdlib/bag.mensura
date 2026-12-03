@@ -22,7 +22,15 @@
 // Cardinality is the `#` operator (Decision 9), and it counts the fiber's
 // rows.  `count_known` counts the rows whose value is present (ADR 0052),
 // which is what `COUNT(x)` means in SQL; over a `bool` column that is true
-// and false alike.
+// and false alike.  `count_true` counts the true values, and `count_if p`
+// the values that satisfy `p`.  Both decide with an `if`, whose condition
+// must be total, so over an optional column the writer states what a missing
+// value counts as (`count_if (|v| v ?? false)`) rather than having it
+// skipped silently (ADR 0039, Decision 3).
+//
+// `count_true` is spelled as its own fold, not `count_if (|v| v)`: a partial
+// application evaluated at const time loses the predicate it captured, so
+// the point-free spelling fails to typecheck.
 
 let sum   { fold `+`  (|v| v) }
 let prod  { fold `*`  (|v| v) }
@@ -31,3 +39,5 @@ let max   { fold `>>` (|v| v) }
 let any   { fold `or`  (|v| v) }
 let all   { fold `and` (|v| v) }
 let count_known { fold `+`  (|v| if v is known then 1 else 0) }
+let count_true  { fold `+`  (|v| if v then 1 else 0) }
+let count_if    { |p| fold `+` (|v| if p v then 1 else 0) }

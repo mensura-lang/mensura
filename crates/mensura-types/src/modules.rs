@@ -256,6 +256,8 @@ mod tests {
             ("any", "or"),
             ("all", "and"),
             ("count_known", "+"),
+            ("count_true", "+"),
+            ("count_if", "+"),
         ]
     }
 

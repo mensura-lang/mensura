@@ -1048,29 +1048,25 @@ fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<Strin
             Some((g, c)) => format!("`bag.{name} {g}.{c}`{import}"),
             None => format!("`bag.{name}`{import}"),
         },
-        // Two counts since ADR 0052: rows, and present values.  Over a total
-        // column the second equals the first, so only `#` is offered.
-        "count" => {
-            let optional = matches!(
-                type_expr(ctx, arg),
-                Ok(Ty::Bag {
-                    opt: Optionality::Optional,
-                    ..
-                })
-            );
-            match (group_name(ctx, arg), &proj) {
-                (Some(g), _) => format!("`#{g}`"),
-                (None, Some((g, _))) if !optional => format!("`#{g}`"),
-                (None, Some((g, c))) => format!(
-                    "`#{g}` to count rows, or `bag.count_known {g}.{c}`{import} \
-                     to count the rows where `{c}` is present"
-                ),
-                (None, None) => format!(
-                    "`#b` to count rows, or `bag.count_known b.x`{import} to count \
-                     present values"
-                ),
+        // Rows are `#`; a column's other counts (present values, true
+        // values) are offered only where they differ from it.
+        "count" => match (group_name(ctx, arg), &proj) {
+            (Some(g), _) => format!("`#{g}`"),
+            (None, Some((g, c))) => {
+                let counts = match type_expr(ctx, arg) {
+                    Ok(Ty::Bag { domain, opt }) => value_counts(ctx, g, c, &domain, opt),
+                    _ => None,
+                };
+                match counts {
+                    Some(counts) => format!("`#{g}` to count rows; {counts}"),
+                    None => format!("`#{g}`"),
+                }
             }
-        }
+            (None, None) => format!(
+                "`#b` to count rows, or `bag.count_known b.x`{import} to count \
+                 present values"
+            ),
+        },
         "mean" => match &proj {
             Some((g, c)) => format!("`bag.sum {g}.{c} / to_real (#{g})`{import}"),
             None => format!("`bag.sum b.x / to_real (#b)`{import}"),
@@ -1386,6 +1382,16 @@ fn apply_mapper(
     let bound = vec![(c.params[0].name.clone(), element)];
     let body_ctx = ctx.for_closure_body(c, bound);
     type_expr(&body_ctx, &c.body).map_err(|mut errs| {
+        // A mapper written in a bundled module (`bag.count_if`'s) carries
+        // spans into that module's source, so its diagnostics are re-anchored
+        // at the call site, as `apply_closure` does for a module's body.  A
+        // curried binding reaches here rather than through `apply_closure`
+        // once its last argument goes to the primitive's bag slot.
+        if c.foreign {
+            for err in &mut errs {
+                err.span = span;
+            }
+        }
         errs.push(TypeError::new(format!("while applying {what} here"), span));
         errs
     })
@@ -2424,8 +2430,8 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // rejected outright.
         UnOp::Card => match type_expr(ctx, operand)? {
             Ty::Rows(_) => Ok(total(ColumnType::Int)),
-            Ty::Bag { opt, .. } => Err(vec![TypeError::new(
-                cardinality_of_a_bag_message(ctx, operand, opt),
+            Ty::Bag { domain, opt } => Err(vec![TypeError::new(
+                cardinality_of_a_bag_message(ctx, operand, &domain, opt),
                 operand.span,
             )]),
             other => Err(vec![TypeError::new(
@@ -2441,10 +2447,13 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
 /// the suggested spellings use them; any other bag gets the generic wording.
 /// The wording says "bag of rows", never "group", which is not Mensura
 /// vocabulary (`docs/language/00-overview.md`).
-/// The count of present values is `bag.count_known`, with the import it needs
-/// when `bag` is not in scope.  Over a total column it would equal `#b`, so
-/// it is suggested only for an optional one.
-fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality) -> String {
+/// The other counts a column admits follow, from [`value_counts`].
+fn cardinality_of_a_bag_message(
+    ctx: &Context,
+    operand: &Expr,
+    domain: &ColumnType,
+    opt: Optionality,
+) -> String {
     let Some((group, column)) = projection_of(ctx, operand) else {
         return "`#` counts a bag of rows, not a bag of values: mapping \
                 keeps every row, so count the bag of rows itself"
@@ -2454,14 +2463,47 @@ fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality)
         "`#` counts a bag of rows, not a column: projecting \
          `{column}` keeps every row, so write `#{group}`"
     );
-    match opt {
-        Optionality::Total => head,
-        Optionality::Optional => format!(
-            "{head}; to count the rows where `{column}` is present, \
-             write `bag.count_known {group}.{column}`{}",
-            bag_import_suffix(ctx)
-        ),
+    match value_counts(ctx, &group, &column, domain, opt) {
+        Some(counts) => format!("{head}; {counts}"),
+        None => head,
     }
+}
+
+/// The counts of a column's values that differ from its row count `#g`, as
+/// a diagnostic clause in the writer's names, ending with the import `bag`
+/// needs when it is not in scope; `None` when there is none.
+///
+/// Over an optional column, the rows where it is present are
+/// `bag.count_known` (ADR 0052); over a total one that would equal `#g`, so
+/// it is not offered.  Over a `bool` column, the rows where it is true are
+/// `bag.count_true`, the reading `bag.count_known` must not be mistaken
+/// for; an optional one states what a missing value counts as, since an
+/// `if` condition is total (ADR 0039, Decision 3).
+fn value_counts(
+    ctx: &Context,
+    group: &str,
+    column: &str,
+    domain: &ColumnType,
+    opt: Optionality,
+) -> Option<String> {
+    let optional = opt == Optionality::Optional;
+    let boolean = *domain == ColumnType::Bool;
+    let present = format!("`bag.count_known {group}.{column}`");
+    let truth = if optional {
+        format!("`bag.count_if (|v| v ?? false) {group}.{column}`")
+    } else {
+        format!("`bag.count_true {group}.{column}`")
+    };
+    let clause = match (optional, boolean) {
+        (false, false) => return None,
+        (true, false) => format!("to count the rows where `{column}` is present, write {present}"),
+        (false, true) => format!("to count the rows where `{column}` is true, write {truth}"),
+        (true, true) => format!(
+            "to count the rows where `{column}` is present, write {present}, \
+             and where it is true, {truth}"
+        ),
+    };
+    Some(format!("{clause}{}", bag_import_suffix(ctx)))
 }
 
 /// The group and column path of a plain projection `g.x` (or a nested
@@ -3228,6 +3270,14 @@ mod tests {
         let msg = &errs[0].message;
         assert!(msg.contains("write `#b`"), "{msg}");
         assert!(msg.ends_with("`bag.count_known b.peak`"), "{msg}");
+        // Over a `bool` column the count of true values is offered by name,
+        // since `bag.count_known` would count false ones too.
+        let errs = ty_of(&ctx, "#b.flag").expect_err("a projection is not the fiber");
+        let msg = &errs[0].message;
+        assert!(
+            msg.ends_with("where `flag` is true, write `bag.count_true b.flag`"),
+            "{msg}"
+        );
         // Without `import bag`, the suggestion says so.
         let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
         let errs = ty_of(&bare, "#b.peak").expect_err("a projection is not the fiber");
@@ -3258,8 +3308,15 @@ mod tests {
             ("count b.size", "`#b`"),
             (
                 "count b.peak",
-                "`#b` to count rows, or `bag.count_known b.peak` to count the \
-                 rows where `peak` is present",
+                "`#b` to count rows; to count the rows where `peak` is \
+                 present, write `bag.count_known b.peak`",
+            ),
+            // Over a `bool` column the pandas reading of `count` is the
+            // number of true values, so that count is offered by name.
+            (
+                "count b.flag",
+                "`#b` to count rows; to count the rows where `flag` is true, \
+                 write `bag.count_true b.flag`",
             ),
             ("sum b.size", "`bag.sum b.size`"),
             (
@@ -3277,7 +3334,7 @@ mod tests {
         for (src, tail) in [
             (
                 "count b.peak",
-                "`bag.count_known b.peak` after `import bag` to count",
+                "`bag.count_known b.peak` after `import bag`",
             ),
             ("sum b.size", "`bag.sum b.size` after `import bag`"),
         ] {
@@ -3304,6 +3361,32 @@ mod tests {
     }
 
     #[test]
+    fn bag_count_if_and_count_true_count_satisfying_values() {
+        // Folds at `+` whose mapper decides with an `if`, so the count is a
+        // total `int`, over a projection or over the rows themselves.
+        let ctx = bag_ctx();
+        for src in [
+            "bag.count_true b.flag",
+            "bag.count_if (|v| v > 2) b.size",
+            "bag.count_if (|r| r.flag and r.size > 2) b",
+            "bag.count_if (|v| (v > 1.0) ?? false) b.peak",
+        ] {
+            assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Int)), "{src}");
+        }
+        // An `if` condition must be total, so over an optional column the
+        // writer states what a missing value counts as; it is never skipped
+        // silently.  The diagnostic is anchored at the call, not inside the
+        // module's source.
+        let src = "bag.count_if (|v| v > 1.0) b.peak";
+        let errs = ty_of(&ctx, src).expect_err("an optional condition");
+        assert!(errs[0].message.contains("may be missing"), "{errs:?}");
+        assert!(errs.iter().all(|e| e.span.end <= src.len()), "{errs:?}");
+        // A predicate must decide: a non-boolean is refused.
+        let errs = ty_of(&ctx, "bag.count_true b.size").expect_err("not a bool");
+        assert!(errs[0].message.contains("expects a boolean"), "{errs:?}");
+    }
+
+    #[test]
     fn field_reduction_sees_through_module_bindings() {
         // A `bag` binding reaches the call site eta-expanded, so `dense` must
         // look through the closure to find the fold's combiner; otherwise
@@ -3314,6 +3397,8 @@ mod tests {
             ("fold `+` (|v| v) b.size", Some(BinOp::Add)),
             ("bag.sum b.size", Some(BinOp::Add)),
             ("bag.count_known b.peak", Some(BinOp::Add)),
+            ("bag.count_true b.flag", Some(BinOp::Add)),
+            ("bag.count_if (|v| v > 2) b.size", Some(BinOp::Add)),
             ("bag.max b.size", Some(BinOp::Max)),
             ("bag.sum b.size + 1", None),
         ] {
