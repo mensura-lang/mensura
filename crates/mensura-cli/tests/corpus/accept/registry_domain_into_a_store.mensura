@@ -44,5 +44,5 @@ registry events {
 }
 
 view events_per_machine {
-  events |> map_bags |k, b| (.n = #b.note)
+  events |> map_bags |k, b| (.n = #b)
 }

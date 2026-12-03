@@ -3123,7 +3123,7 @@ mod tests {
         let rows = eval(
             r#"view stats {
                  let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
-                 doubled |> map_bags |_, b| (.total = bag.sum b.hours, .n = #b.hours, .worst = bag.max b.hours)
+                 doubled |> map_bags |_, b| (.total = bag.sum b.hours, .n = #b, .worst = bag.max b.hours)
                }"#,
             vec![
                 machine("m1", "operational", 10, None),
@@ -3148,20 +3148,6 @@ mod tests {
                 ],
             ]
         );
-    }
-
-    #[test]
-    fn cardinality_counts_rows() {
-        // `#` (ADR 0031, Decision 9): `#e == fold `+` (|_| 1) e`, so the
-        // expansion's two rows count two whatever the column holds.
-        let rows = eval(
-            r#"view counted {
-                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
-                 doubled |> map_bags |_, b| (.n = #b.hours)
-               }"#,
-            vec![machine("m1", "operational", 10, None)],
-        );
-        assert_eq!(rows, vec![vec![Value::String("m1".into()), Value::Int(2)]]);
     }
 
     #[test]
@@ -3251,14 +3237,12 @@ mod tests {
 
     #[test]
     fn cardinality_of_the_fiber_counts_the_groups_rows() {
-        // ADR 0031, Decision 1's headline: `#b` is the group's row count,
-        // where today one writes `#b.x` and arbitrarily picks a column.
-        // It agrees with every projection, since projection preserves
-        // cardinality.
+        // ADR 0031, Decision 1's headline: `#b` is the group's row count, and
+        // it agrees with its defining fold `fold `+` (|_| 1) b`.
         let rows = eval(
             r#"view counted {
                  let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
-                 doubled |> map_bags |_, b| (.rows = #b, .via_col = #b.hours)
+                 doubled |> map_bags |_, b| (.rows = #b, .via_fold = fold `+` (|_| 1) b)
                }"#,
             vec![machine("m1", "operational", 10, None)],
         );
@@ -3276,14 +3260,30 @@ mod tests {
     fn cardinality_counts_a_missing_value_row() {
         // The mapper discards the element, so a row whose column is missing
         // still counts.  This is the one place `#` differs from the value
-        // reductions, which demand a total bag.
+        // reductions, which demand a total bag.  Counting the present values
+        // is `bag.count_known` (ADR 0052), which agrees with its definition.
         let rows = eval(
             r#"view counted {
-                 machines |> assume { complete } |> map_bags |_, b| (.n = #b.last_service)
+                 machines |> assume { complete } |> map_bags |_, b| (
+                   .n = #b,
+                   .known = bag.count_known b.last_service,
+                   .spelled = fold `+` (|r| if r.last_service is known then 1 else 0) b)
                }"#,
-            vec![machine("m1", "operational", 10, None)],
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "operational", 10, Some("2026-01-05")),
+            ],
         );
-        assert_eq!(rows, vec![vec![Value::String("m1".into()), Value::Int(1)]]);
+        // By name: known, n, spelled.
+        let row = |id: &str, known: i64| {
+            vec![
+                Value::String(id.into()),
+                Value::Int(known),
+                Value::Int(1),
+                Value::Int(known),
+            ]
+        };
+        assert_eq!(rows, vec![row("m1", 0), row("m2", 1)]);
     }
 
     #[test]
@@ -3890,7 +3890,7 @@ mod tests {
                  readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
                           |> demote taken_at
                           |> closed
-                          |> map_bags |k, b| (.n = #b.temperature,
+                          |> map_bags |k, b| (.n = #b,
                                               .peak = bag.max b.temperature)
                           |> dense w machines activated
                }"#,

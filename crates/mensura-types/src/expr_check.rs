@@ -450,12 +450,14 @@ pub fn combiner_has_identity(op: BinOp) -> bool {
 /// does, and it accepts exactly three spellings, which are three spellings of
 /// one thing:
 ///
-/// * `#b.x` and `#b`, cardinality, which is a fold at `+` over ones
-///   (ADR 0031 Decision 9), so a filled row counts zero rows;
+/// * `#b`, cardinality, which is a fold at `+` over ones (ADR 0031
+///   Decision 9, ADR 0052), so a filled row counts zero rows;
 /// * `fold `+` (|v| v) b.x`, written out;
 /// * `bag.sum b.x` and its siblings, which are const bindings that resolve to
-///   the same partial application (ADR 0031 Decision 8), so they need no
-///   special case here.
+///   the same partial application (ADR 0031 Decision 8).  A binding enters
+///   the ambient eta-expanded, a one-parameter closure whose body applies
+///   that partial `fold` to the parameter, so the callee is looked through
+///   one such closure.
 ///
 /// Everything else, compound expressions included, has no single combiner and
 /// gets no entry.  That is the whole rule: `(bag.sum b.v) / to_real(#b)` is
@@ -472,8 +474,25 @@ pub fn field_reduction(ctx: &Context, expr: &Expr) -> Option<BinOp> {
     let ExprKind::App(callee, _) = &expr.kind else {
         return None;
     };
-    let Ok(Ty::Builtin(partial)) = type_expr(ctx, callee) else {
-        return None;
+    let partial = match type_expr(ctx, callee).ok()? {
+        Ty::Builtin(partial) => partial,
+        // `bag.sum` as it reaches a call site: `|x| fold `+` (|v| v) x`.
+        Ty::Fn(c) => {
+            let [param] = c.params.as_slice() else {
+                return None;
+            };
+            let ExprKind::App(inner, arg) = &c.body.kind else {
+                return None;
+            };
+            if !matches!(&arg.kind, ExprKind::Name(n) if *n == param.name) {
+                return None;
+            }
+            match type_expr(&ctx.for_closure_body(&c, Vec::new()), inner).ok()? {
+                Ty::Builtin(partial) => partial,
+                _ => return None,
+            }
+        }
+        _ => return None,
     };
     if partial.which != Builtin::Fold || partial.applied.len() + 1 != Builtin::Fold.arity() {
         return None;
@@ -1005,9 +1024,9 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     if name == "desc" {
         return type_desc(ctx, arg);
     }
-    let _ = arg;
     Err(vec![TypeError::new(
-        retired_aggregate_hint(name).unwrap_or_else(|| "unsupported in this increment".to_string()),
+        retired_aggregate_hint(ctx, name, arg)
+            .unwrap_or_else(|| "unsupported in this increment".to_string()),
         head.span,
     )])
 }
@@ -1018,12 +1037,44 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 /// not import" now holds without the exception it used to carry.  The names
 /// are ordinary again, so `unknown name` is the honest diagnostic; this hint
 /// exists because an unqualified `sum b.x` is the single most likely thing an
-/// existing program says.
-fn retired_aggregate_hint(name: &str) -> Option<String> {
+/// existing program says.  The suggestion uses the writer's own group and
+/// column when the argument is a plain projection, and asks for `import bag`
+/// only when it is missing.
+fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<String> {
+    let import = bag_import_suffix(ctx);
+    let proj = projection_of(ctx, arg);
     let replacement = match name {
-        "sum" | "min" | "max" | "any" | "all" => format!("`bag.{name}` after `import bag`"),
-        "count" => "`#` (as in `#b` or `#b.column`)".to_string(),
-        "mean" => "`bag.sum b.x / to_real (#b.x)`".to_string(),
+        "sum" | "min" | "max" | "any" | "all" => match &proj {
+            Some((g, c)) => format!("`bag.{name} {g}.{c}`{import}"),
+            None => format!("`bag.{name}`{import}"),
+        },
+        // Two counts since ADR 0052: rows, and present values.  Over a total
+        // column the second equals the first, so only `#` is offered.
+        "count" => {
+            let optional = matches!(
+                type_expr(ctx, arg),
+                Ok(Ty::Bag {
+                    opt: Optionality::Optional,
+                    ..
+                })
+            );
+            match (group_name(ctx, arg), &proj) {
+                (Some(g), _) => format!("`#{g}`"),
+                (None, Some((g, _))) if !optional => format!("`#{g}`"),
+                (None, Some((g, c))) => format!(
+                    "`#{g}` to count rows, or `bag.count_known {g}.{c}`{import} \
+                     to count the rows where `{c}` is present"
+                ),
+                (None, None) => format!(
+                    "`#b` to count rows, or `bag.count_known b.x`{import} to count \
+                     present values"
+                ),
+            }
+        }
+        "mean" => match &proj {
+            Some((g, c)) => format!("`bag.sum {g}.{c} / to_real (#{g})`{import}"),
+            None => format!("`bag.sum b.x / to_real (#b)`{import}"),
+        },
         _ => return None,
     };
     Some(format!(
@@ -2366,17 +2417,86 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // the element, so a missing value still counts its row.  Backed by
         // Stage 1 (`Mensura.foldBag`, the additive-monoid instance).
         //
-        // Both bag shapes count.  `#b.x` counts a projected bag, and `#b`
-        // counts the fiber itself, which is the group's row count and the
-        // point of Decision 1: today one writes `#b.x` and arbitrarily
-        // picks a column.  They agree, since projection preserves cardinality.
+        // The operand is the fiber only (ADR 0052): projection is `map`,
+        // which keeps the number of rows, so `#b.x` would always equal `#b`
+        // while reading like SQL's `COUNT(x)`.  Every bag-valued expression
+        // today is a projection or an element-wise map of one, so a bag is
+        // rejected outright.
         UnOp::Card => match type_expr(ctx, operand)? {
-            Ty::Bag { .. } | Ty::Rows(_) => Ok(total(ColumnType::Int)),
+            Ty::Rows(_) => Ok(total(ColumnType::Int)),
+            Ty::Bag { opt, .. } => Err(vec![TypeError::new(
+                cardinality_of_a_bag_message(ctx, operand, opt),
+                operand.span,
+            )]),
             other => Err(vec![TypeError::new(
-                format!("`#` counts a bag or a group, found {}", describe_ty(&other)),
+                format!("`#` counts a bag of rows, found {}", describe_ty(&other)),
                 operand.span,
             )]),
         },
+    }
+}
+
+/// The diagnostic for `#` over a bag (ADR 0052).  A plain projection
+/// `g.x` (or a nested `g.course.name`) names its bag of rows and column, so
+/// the suggested spellings use them; any other bag gets the generic wording.
+/// The wording says "bag of rows", never "group", which is not Mensura
+/// vocabulary (`docs/language/00-overview.md`).
+/// The count of present values is `bag.count_known`, with the import it needs
+/// when `bag` is not in scope.  Over a total column it would equal `#b`, so
+/// it is suggested only for an optional one.
+fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality) -> String {
+    let Some((group, column)) = projection_of(ctx, operand) else {
+        return "`#` counts a bag of rows, not a bag of values: mapping \
+                keeps every row, so count the bag of rows itself"
+            .to_string();
+    };
+    let head = format!(
+        "`#` counts a bag of rows, not a column: projecting \
+         `{column}` keeps every row, so write `#{group}`"
+    );
+    match opt {
+        Optionality::Total => head,
+        Optionality::Optional => format!(
+            "{head}; to count the rows where `{column}` is present, \
+             write `bag.count_known {group}.{column}`{}",
+            bag_import_suffix(ctx)
+        ),
+    }
+}
+
+/// The group and column path of a plain projection `g.x` (or a nested
+/// `g.course.name`) of a group `g`, for diagnostics that suggest a rewrite
+/// in the writer's own names.
+fn projection_of(ctx: &Context, e: &Expr) -> Option<(String, String)> {
+    let mut path = Vec::new();
+    let mut cur = e;
+    while let ExprKind::Member(base, field) = &cur.kind {
+        path.push(field.name.as_str());
+        cur = base;
+    }
+    let group = group_name(ctx, cur)?;
+    if path.is_empty() {
+        return None;
+    }
+    path.reverse();
+    Some((group, path.join(".")))
+}
+
+/// The name of a group `g` (the `b` of a bag lambda), when `e` is one.
+fn group_name(ctx: &Context, e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(name) if matches!(type_expr(ctx, e), Ok(Ty::Rows(_))) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// " after `import bag`" when the `bag` module is not in scope, so a
+/// suggested `bag.*` spelling compiles once followed.
+fn bag_import_suffix(ctx: &Context) -> &'static str {
+    match ctx.ambient.get("bag") {
+        // The bundled module, not some other record a program named `bag`.
+        Some(Ty::Record(members)) if members.contains_key("count_known") => "",
+        _ => " after `import bag`",
     }
 }
 
@@ -3001,7 +3121,7 @@ mod tests {
     #[test]
     fn aggregates_have_per_domain_signatures() {
         let ctx = bag_ctx();
-        assert_eq!(ty_of(&ctx, "#b.size"), Ok(total(ColumnType::Int)));
+        assert_eq!(ty_of(&ctx, "#b"), Ok(total(ColumnType::Int)));
         assert_eq!(ty_of(&ctx, "bag.sum b.size"), Ok(total(ColumnType::Int)));
         assert_eq!(
             ty_of(&ctx, "bag.sum b.temperature"),
@@ -3024,7 +3144,7 @@ mod tests {
         // `mean` is gone; it is recovered from sum/count/to_real.
         assert!(ty_of(&ctx, "mean b.temperature").is_err());
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.temperature / to_real (#b.temperature)"),
+            ty_of(&ctx, "bag.sum b.temperature / to_real (#b)"),
             Ok(total(ColumnType::Real))
         );
     }
@@ -3083,18 +3203,124 @@ mod tests {
     }
 
     #[test]
-    fn cardinality_counts_both_bag_shapes() {
-        // `#b` is the group's row count (Decision 1's headline) and `#b.x` a
-        // projected bag's size; both are `int`.  `#b.peak` is admitted despite
-        // `peak` being optional, since counting never reads a value.
+    fn cardinality_counts_the_fiber() {
+        // `#b` is the bag's row count (ADR 0031 Decision 1's headline).
         let ctx = bag_ctx();
         assert_eq!(ty_of(&ctx, "#b"), Ok(total(ColumnType::Int)));
-        assert_eq!(ty_of(&ctx, "#b.size"), Ok(total(ColumnType::Int)));
-        assert_eq!(ty_of(&ctx, "#b.peak"), Ok(total(ColumnType::Int)));
         // A value has no cardinality to take.
         let row = row_ctx();
         let errs = ty_of(&row, "#r.size").expect_err("a value is not a bag");
-        assert!(errs[0].message.contains("counts a bag or a group"));
+        assert!(errs[0].message.contains("counts a bag of rows"));
+        assert!(!errs[0].message.contains("group"));
+    }
+
+    #[test]
+    fn cardinality_of_a_projection_is_rejected() {
+        // ADR 0052: projection keeps every row, so `#b.x` is `#b` in a
+        // spelling that reads like `COUNT(x)`.  The diagnostic names the
+        // fiber, and over an optional column also `bag.count_known`, which
+        // counts present values; over a total one that would equal `#b`.
+        let ctx = bag_ctx();
+        let errs = ty_of(&ctx, "#b.size").expect_err("a projection is not the fiber");
+        let msg = &errs[0].message;
+        assert!(msg.ends_with("so write `#b`"), "{msg}");
+        let errs = ty_of(&ctx, "#b.peak").expect_err("a projection is not the fiber");
+        let msg = &errs[0].message;
+        assert!(msg.contains("write `#b`"), "{msg}");
+        assert!(msg.ends_with("`bag.count_known b.peak`"), "{msg}");
+        // Without `import bag`, the suggestion says so.
+        let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
+        let errs = ty_of(&bare, "#b.peak").expect_err("a projection is not the fiber");
+        assert!(
+            errs[0]
+                .message
+                .ends_with("`bag.count_known b.peak` after `import bag`"),
+            "{}",
+            errs[0].message
+        );
+        // Any other bag is rejected too, with the generic wording.
+        let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
+        assert!(errs[0].message.contains("count the bag of rows itself"));
+    }
+
+    #[test]
+    fn retired_aggregates_suggest_the_writers_own_spelling() {
+        // The hint rewrites the call in the writer's names, offers
+        // `bag.count_known` only where it differs from `#`, and asks for
+        // `import bag` only when it is missing.
+        let hint = |ctx: &Context, src: &str| {
+            let errs = ty_of(ctx, src).expect_err("a retired aggregate");
+            errs[0].message.clone()
+        };
+        let ctx = bag_ctx();
+        for (src, replacement) in [
+            ("count b", "`#b`"),
+            ("count b.size", "`#b`"),
+            (
+                "count b.peak",
+                "`#b` to count rows, or `bag.count_known b.peak` to count the \
+                 rows where `peak` is present",
+            ),
+            ("sum b.size", "`bag.sum b.size`"),
+            (
+                "mean b.temperature",
+                "`bag.sum b.temperature / to_real (#b)`",
+            ),
+        ] {
+            let msg = hint(&ctx, src);
+            assert!(
+                msg.ends_with(&format!("it is {replacement}")),
+                "{src}: {msg}"
+            );
+        }
+        let bare = Context::bag(&intrinsics(), "k", "b", &sample_table());
+        for (src, tail) in [
+            (
+                "count b.peak",
+                "`bag.count_known b.peak` after `import bag` to count",
+            ),
+            ("sum b.size", "`bag.sum b.size` after `import bag`"),
+        ] {
+            let msg = hint(&bare, src);
+            assert!(msg.contains(tail), "{src}: {msg}");
+        }
+        // `#` needs no import, so the bare row count never asks for one.
+        assert!(hint(&bare, "count b.size").ends_with("it is `#b`"));
+    }
+
+    #[test]
+    fn bag_count_known_counts_present_values() {
+        // ADR 0052 decision 3: a fold at `+` whose mapper discharges the
+        // missing value, so it is total over an optional column, and equal
+        // to `#b` over a total one.  Its definition written out agrees.
+        let ctx = bag_ctx();
+        for src in [
+            "bag.count_known b.peak",
+            "bag.count_known b.size",
+            "fold `+` (|r| if r.peak is known then 1 else 0) b",
+        ] {
+            assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Int)), "{src}");
+        }
+    }
+
+    #[test]
+    fn field_reduction_sees_through_module_bindings() {
+        // A `bag` binding reaches the call site eta-expanded, so `dense` must
+        // look through the closure to find the fold's combiner; otherwise
+        // `bag.sum` and `bag.count_known` lose their zero fill.
+        let ctx = bag_ctx();
+        for (src, op) in [
+            ("#b", Some(BinOp::Add)),
+            ("fold `+` (|v| v) b.size", Some(BinOp::Add)),
+            ("bag.sum b.size", Some(BinOp::Add)),
+            ("bag.count_known b.peak", Some(BinOp::Add)),
+            ("bag.max b.size", Some(BinOp::Max)),
+            ("bag.sum b.size + 1", None),
+        ] {
+            let toks = mensura_syntax::tokenize(src).expect("lex");
+            let expr = mensura_syntax::parse_expr(&toks).expect("parse");
+            assert_eq!(field_reduction(&ctx, &expr), op, "{src}");
+        }
     }
 
     #[test]
@@ -3725,13 +3951,9 @@ mod tests {
             ty_of(&ctx, "bag.sum b.kelvin_reading"),
             Ok(total(quantity("temperature")))
         );
-        assert_eq!(ty_of(&ctx, "#b.kelvin_reading"), Ok(total(ColumnType::Int)));
         // A mean-style ratio: dimensioned sum over a dimensionless count.
         assert_eq!(
-            ty_of(
-                &ctx,
-                "bag.sum b.kelvin_reading / to_real (#b.kelvin_reading)"
-            ),
+            ty_of(&ctx, "bag.sum b.kelvin_reading / to_real (#b)"),
             Ok(total(quantity("temperature")))
         );
     }

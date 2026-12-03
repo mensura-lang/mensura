@@ -20,5 +20,5 @@ registry vibrations {
 // coarsens and there is nothing to re-claim.
 view machine_vibration {
   vibrations |> map_bags |k, b| (.peak     = bag.max b.amplitude,
-                                 .samples  = #b.amplitude)
+                                 .samples  = #b)
 }

@@ -19,11 +19,15 @@
 // bag.  The ordered siblings (`cumsum`, `rank`, `lag`, ...) wait for Stage 2
 // and land in `series`.
 //
-// Note `count` is absent: cardinality is the `#` operator (Decision 9).
+// Cardinality is the `#` operator (Decision 9), and it counts the fiber's
+// rows.  `count_known` counts the rows whose value is present (ADR 0052),
+// which is what `COUNT(x)` means in SQL; over a `bool` column that is true
+// and false alike.
 
-let sum  { fold `+`  (|v| v) }
-let prod { fold `*`  (|v| v) }
-let min  { fold `<<` (|v| v) }
-let max  { fold `>>` (|v| v) }
-let any  { fold `or`  (|v| v) }
-let all  { fold `and` (|v| v) }
+let sum   { fold `+`  (|v| v) }
+let prod  { fold `*`  (|v| v) }
+let min   { fold `<<` (|v| v) }
+let max   { fold `>>` (|v| v) }
+let any   { fold `or`  (|v| v) }
+let all   { fold `and` (|v| v) }
+let count_known { fold `+`  (|v| if v is known then 1 else 0) }

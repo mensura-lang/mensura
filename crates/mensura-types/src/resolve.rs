@@ -2693,7 +2693,7 @@ mod tests {
         let src = format!(
             "{VIEW_SOURCES}
             view per_status {{
-              by_status |> map_bags |k, b| (.n = #b.commissioned)
+              by_status |> map_bags |k, b| (.n = #b)
             }}
             view by_status {{
               machines |> promote status |> demote id |> assume {{ complete }}
@@ -2716,7 +2716,7 @@ mod tests {
               machines |> promote status |> demote id
             }}
             view per_status {{
-              by_status |> map_bags |k, b| (.n = #b.commissioned)
+              by_status |> map_bags |k, b| (.n = #b)
             }}"
         );
         let errs = errors(&src);

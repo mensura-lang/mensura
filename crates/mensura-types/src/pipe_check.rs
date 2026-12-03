@@ -3707,7 +3707,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine \
-                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b.temperature), .temp_max = bag.max b.temperature)",
+                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)",
             )
             .expect("ok"),
         );
@@ -3884,7 +3884,7 @@ mod tests {
         let errs = pipe_ty(
             &bag_machines(false),
             "readings |> lookup machines |_, r| (.machine = r.machine) \
-             |> map_bags |k, b| (.n = #b.vendor)",
+             |> map_bags |k, b| (.n = #b)",
         )
         .expect_err("partial");
         assert!(errs[0].message.contains("needs completeness"));
@@ -4420,7 +4420,7 @@ mod tests {
         let errs = pipe_ty(
             &s,
             "readings |> promote machine |> demote ts \
-             |> map_bags |k, b| (.n = #b.temperature)",
+             |> map_bags |k, b| (.n = #b)",
         )
         .expect_err("incomplete bag");
         assert!(errs[0].message.contains("reducing `map_bags`"), "{errs:?}");
@@ -4459,11 +4459,8 @@ mod tests {
         // shape).
         let s = sample_sources().with("registry_readings", registry_readings(Cardinality::Bag));
         let t = table_of(
-            pipe_ty(
-                &s,
-                "registry_readings |> map_bags |k, b| (.n = #b.temperature)",
-            )
-            .expect("a bag registry discharges the reducer at its own key"),
+            pipe_ty(&s, "registry_readings |> map_bags |k, b| (.n = #b)")
+                .expect("a bag registry discharges the reducer at its own key"),
         );
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
     }
@@ -4482,14 +4479,14 @@ mod tests {
         let errs = pipe_ty(
             &s,
             "registry_readings |> promote machine |> demote ts \
-             |> map_bags |k, b| (.n = #b.temperature)",
+             |> map_bags |k, b| (.n = #b)",
         )
         .expect_err("the fact was forfeited at the coarsening");
         assert!(errs[0].message.contains("reducing `map_bags`"), "{errs:?}");
         pipe_ty(
             &s,
             "registry_readings |> promote machine |> demote ts \
-             |> assume { complete } |> map_bags |k, b| (.n = #b.temperature)",
+             |> assume { complete } |> map_bags |k, b| (.n = #b)",
         )
         .expect("establishing after the demote discharges the reducer");
     }
@@ -4643,7 +4640,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine |> demote machine \
-                 |> map_bags |k, b| (.n = #b.temperature)",
+                 |> map_bags |k, b| (.n = #b)",
             )
             .expect("ok"),
         );
@@ -4659,7 +4656,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine |> demote ts |> assume { complete } \
-                 |> map_bags |k, b| (.n = #b.temperature)",
+                 |> map_bags |k, b| (.n = #b)",
             )
             .expect("ok"),
         );
@@ -4674,7 +4671,7 @@ mod tests {
         let errs = pipe_ty(
             &s,
             "readings |> promote machine |> assume { complete } |> demote ts \
-             |> map_bags |k, b| (.n = #b.temperature)",
+             |> map_bags |k, b| (.n = #b)",
         )
         .expect_err("the fine-key claim does not survive the coarsening");
         assert!(errs[0].message.contains("reducing `map_bags`"), "{errs:?}");
@@ -5071,7 +5068,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine \
-                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b.temperature), .temp_max = bag.max b.temperature)",
+                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)",
             )
             .expect("machine_temperature types"),
         );
@@ -5597,7 +5594,7 @@ mod tests {
                 "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                  |> demote taken_at \
                  |> closed \
-                 |> map_bags |k, b| (.n = #b.temperature, .peak = bag.max b.temperature) \
+                 |> map_bags |k, b| (.n = #b, .peak = bag.max b.temperature) \
                  |> dense w machines activated",
             )
             .expect("the dense worked example"),
@@ -5617,7 +5614,7 @@ mod tests {
                 "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                  |> demote taken_at \
                  |> closed \
-                 |> map_bags |k, b| (.n = #b.temperature) \
+                 |> map_bags |k, b| (.n = #b) \
                  |> dense w machines activated \
                  |> demote w \
                  |> map_bags |k, b| (.silent = bag.sum b.n)",
@@ -5640,7 +5637,7 @@ mod tests {
             "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
              |> demote taken_at \
              |> closed \
-             |> map_bags |k, b| (.n = #b.temperature) \
+             |> map_bags |k, b| (.n = #b) \
              |> demote w \
              |> map_bags |k, b| (.silent = bag.sum b.n)",
         )
@@ -5653,7 +5650,7 @@ mod tests {
         let s = windowed_sources(true);
         let windowed = "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                         |> demote taken_at";
-        let reduced = format!("{windowed} |> closed |> map_bags |k, b| (.n = #b.temperature)");
+        let reduced = format!("{windowed} |> closed |> map_bags |k, b| (.n = #b)");
         for (src, needle) in [
             // Arity: both policy arguments are required (decision 3).
             (
@@ -5677,7 +5674,7 @@ mod tests {
             (
                 format!(
                     "{windowed} |> assume {{ complete }} \
-                         |> map_bags |k, b| (.n = #b.temperature) \
+                         |> map_bags |k, b| (.n = #b) \
                          |> dense w machines activated"
                 ),
                 "bounds the grid above by closedness".to_string(),
@@ -6187,7 +6184,7 @@ mod tests {
                      let (a, _) = readings \
                      |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                      |> demote taken_at |> closed \
-                     |> map_bags |k, b| (.n = #b.temperature) \
+                     |> map_bags |k, b| (.n = #b) \
                      |> dense w pop activated |> split |k| k.machine_id == \"m1\"; \
                      a"
                 ),
@@ -6214,7 +6211,7 @@ mod tests {
                 "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                  |> demote taken_at \
                  |> closed \
-                 |> map_bags |k, b| (.n = #b.temperature) \
+                 |> map_bags |k, b| (.n = #b) \
                  |> dense w machines activated",
             )
             .expect("ok"),
@@ -6285,7 +6282,7 @@ mod tests {
                 "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
                  |> demote taken_at \
                  |> closed \
-                 |> map_bags |k, b| (.n = #b.temperature) \
+                 |> map_bags |k, b| (.n = #b) \
                  |> dense w north activated",
             )
             .expect("ok"),

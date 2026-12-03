@@ -506,23 +506,27 @@ dimensioned `*` *adds* exponent vectors (ADR 0026), so the product's dimension
 would depend on the bag's cardinality; `` `+` `` requires equal dimensions and
 preserves them, so `bag.sum` works at every dimension while `bag.prod` does
 not.  `` `<<` ``/`` `>>` `` have no identity, because there is no smallest
-element of nothing; a group arises from rows and is never empty, which is what
+element of nothing; a fiber arises from rows and is never empty, which is what
 keeps their result total (`Mensura.foldBagOpt_isSome_of_ne_zero`).  The tacks
 are associative but not commutative, so they are admitted only where a key
 supplies the order a bag lacks.  An unknown combiner is an error naming the
 table, and the table extends by decision record, never by a call site.
 
 **The derived vocabulary is a library, not language.**  `bag.sum`, `bag.prod`,
-`bag.min`, `bag.max`, `bag.any`, and `bag.all` are const bindings in the
-bundled `bag` module (`12-modules-and-imports.md`), each a partial application
-of `fold` at one row of the table, and they are imported like any other
-module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b.x)`).
+`bag.min`, `bag.max`, `bag.any`, `bag.all`, and `bag.count_known` are const
+bindings in the bundled `bag` module (`12-modules-and-imports.md`), each a
+partial application of `fold` at one row of the table, and they are imported
+like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
+`mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b)`).
 
-**`#` is cardinality**, replacing `count`: `#b` is the group's row count and
-`#b.x` a projected bag's size.  Unlike the value reductions it does not demand
-a total bag, since it never reads a value: a row whose column is missing still
-counts, and it is always a dimensionless `int`.
+**`#` is cardinality**, replacing `count`: `#b` is the fiber's row count.
+Unlike the value reductions it does not demand a total bag, since it never
+reads a value: a row whose column is missing still counts, and it is always a
+dimensionless `int`.  Its operand is the fiber only (ADR 0052): `#b.x` is
+rejected, since projection keeps every row, and the count of present values
+is `bag.count_known b.x`, the fold
+`fold `+` (|v| if v is known then 1 else 0)` over the projection: a total
+`int` whatever the column's optionality.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison
@@ -544,13 +548,13 @@ b.x  ==  map (|r| r.x) b
 
 So `b.credits` is the bag of `credits` across the rows at the key, exactly as
 before; the columnar record-of-bags is now the derived presentation rather
-than the model.  Two things follow: `#b` counts the group's rows without
+than the model.  Two things follow: `#b` counts the fiber's rows without
 naming an arbitrary column, and a fold's mapper over `b` itself receives a
 whole *row*, so `fold `+` (|r| r.mass / (r.height * r.height)) b` is
 expressible.
 
 Projection is sound because the fiber's columns are jointly indexed by the
-group's rows.  That alignment is **provenance**, not structure a type carries,
+fiber's rows.  That alignment is **provenance**, not structure a type carries,
 which is why it does not generalize: there is no `zip` of two arbitrary bags,
 since bags are unordered and have no i-th element to pair.
 

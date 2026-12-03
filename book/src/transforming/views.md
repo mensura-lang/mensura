@@ -82,6 +82,24 @@ registry's body, its storage, and its reads are a store's exactly.
 [Registries](../modelling/registries.md) takes that apart properly, including
 what the promise cannot cover.
 
+Counting comes in two kinds, and they are spelled differently:
+
+```mensura
+{{#include ../examples/view-counting.mensura}}
+```
+
+`#b` counts the rows of the bag, a row whose `score` is missing included.
+`bag.count_known b.score` counts only the rows whose `score` is present,
+which is what `COUNT(score)` means in SQL.  Writing `#b.score` is an error:
+picking out one column keeps every row, so it could only ever repeat `#b`,
+and the checker points you to the two spellings above instead.  Unlike
+`bag.max`, `bag.count_known` accepts an optional column, since a missing
+value is exactly what it counts as zero.
+
+Over a `bool` column, `bag.count_known` still counts present values, true
+and false alike, not the true ones.  To count how many rows are true, say
+so with a fold: `fold `+` (|v| if v then 1 else 0) b.active`.
+
 ## Windows: the other shape of `map_bags`
 
 A reduction collapses each bag to one row.  The other thing you can do with a
