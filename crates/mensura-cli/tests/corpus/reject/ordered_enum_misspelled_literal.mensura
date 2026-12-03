@@ -1,0 +1,17 @@
+// Rejected at resolve (typing): a string literal compared with an ordered
+// enum is checked against its variants, as under `==`, and "meduim" is not
+// one (ADR 0055 decision 2).
+enum Severity ordered { "low" "medium" "high" }
+
+unit Report {
+  id: string
+}
+
+store reports {
+  unit { Report }
+  attr { severity: Severity }
+}
+
+view bad {
+  reports |> flat_map |_, r| if r.severity >= "meduim" then r else ()
+}

@@ -1,0 +1,21 @@
+unit Ticket {
+  id: string
+}
+
+enum Severity ordered {
+  "low"
+  "medium"
+  "high"
+}
+
+store tickets {
+  unit { Ticket }
+  attr {
+    team: string
+    severity: Severity
+  }
+}
+
+view urgent {
+  tickets |> flat_map |_, r| if r.severity >= "medium" then r else ()
+}

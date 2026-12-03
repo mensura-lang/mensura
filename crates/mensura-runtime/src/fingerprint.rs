@@ -65,7 +65,9 @@ pub fn canonical(schema: &Schema) -> String {
 }
 
 /// The stable text of a column type: every domain the storage mapping
-/// distinguishes, with a quantity's dimension and an enum's variants.
+/// distinguishes, with a quantity's dimension and an enum's variants.  An
+/// ordered enum renders `ordered` too, so reordering its variants or adding
+/// or removing the marker changes the fingerprint (ADR 0055 decision 5).
 fn render_type(ty: &ColumnType) -> String {
     match ty {
         ColumnType::String => "string".to_string(),
@@ -75,7 +77,16 @@ fn render_type(ty: &ColumnType) -> String {
         ColumnType::Bool => "bool".to_string(),
         ColumnType::Date => "date".to_string(),
         ColumnType::Instant => "instant".to_string(),
-        ColumnType::Enum { name, variants } => format!("enum {name} {{{}}}", variants.join(",")),
+        ColumnType::Enum {
+            name,
+            variants,
+            ordered: false,
+        } => format!("enum {name} {{{}}}", variants.join(",")),
+        ColumnType::Enum {
+            name,
+            variants,
+            ordered: true,
+        } => format!("enum {name} ordered {{{}}}", variants.join(",")),
     }
 }
 
@@ -227,6 +238,27 @@ mod tests {
             base,
             program_fingerprint(&program_tables(&program(&bound_edited)))
         );
+    }
+
+    #[test]
+    fn an_ordered_enums_order_and_marker_are_part_of_the_fingerprint() {
+        let base = program(FLEET);
+        let machines = |p: &ResolvedProgram| {
+            let s = p.schemas.iter().find(|s| s.store == "machines").unwrap();
+            (canonical(s), table_fingerprint(s))
+        };
+        let (_, unordered) = machines(&base);
+        let ordered_src = FLEET.replace("Status {", "Status ordered {");
+        let (text, ordered) = machines(&program(&ordered_src));
+        assert!(
+            text.contains("column status enum Status ordered {ok,bad} attr total\n"),
+            "{text}"
+        );
+        // Adding the marker changes the fingerprint, and so does reordering
+        // the variants of an ordered enum.
+        assert_ne!(unordered, ordered);
+        let reordered = ordered_src.replace(r#""ok" "bad""#, r#""bad" "ok""#);
+        assert_ne!(ordered, machines(&program(&reordered)).1);
     }
 
     #[test]

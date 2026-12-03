@@ -73,7 +73,7 @@ item          = unit_decl | store_decl | registry_decl | shape_decl
 unit_decl     = "unit" ident "{" { field } "}" ;
 field         = ident ":" type ;
 
-enum_decl     = "enum" ident "{" string { string } "}" ;
+enum_decl     = "enum" ident [ "ordered" ] "{" string { string } "}" ;
 
 store_decl    = "store" ident [ conforms ] "{" unit_clause { store_block } "}" ;
 conforms      = ":" shape_ref { "," shape_ref } ;
@@ -149,7 +149,10 @@ tl_factor     = ident [ "[" ident "]" ]
   (below), whose own `}` terminates it, so no new declaration grammar is
   needed; a view hosts an ordinary pipeline expression.
 - **`enum_decl`**: `enum` selects it; the name, `{`, and the string-literal
-  variants follow unambiguously.  Variants are juxtaposed with no separator,
+  variants follow unambiguously.  After the name the next token is either
+  `{` or the word `ordered` (ADR 0055), so one token decides; `ordered` is
+  a contextual keyword at that position only and an ordinary identifier
+  everywhere else.  Variants are juxtaposed with no separator,
   like the entries of an `attr` block: after a variant the next token is
   either a string (another variant) or `}` (the enum closes), so one token
   decides.  An empty `{ }` is rejected (an enum needs at least one variant).
@@ -273,7 +276,9 @@ as `x / s`.
   values are explicit and may contain characters that are not valid
   identifiers (`"in-progress"`, spaces, accents), which also matches how
   categorical values are stored and matched.  `enum` is a keyword only in
-  declaration position.
+  declaration position.  `enum Name ordered { ... }` makes the type
+  orderable by declaration position, the first variant least
+  (`06-expressions.md`, "Enumerated values").
 - **`domain` is resolved.**  A unit-reference field flattens to dotted
   columns, and each `domain` entry resolves it into a `singletons` store of
   the referenced unit; the unit key-reference graph and the store `domain`

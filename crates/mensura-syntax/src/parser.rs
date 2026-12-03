@@ -329,6 +329,12 @@ impl<'a> Parser<'a> {
         let start = self.cur_span().start;
         self.bump_keyword(); // `enum`
         let name = self.expect_ident("an enum name")?;
+        // `ordered` is contextual at this position only: after the enum
+        // name the next token is either `{` or the word `ordered`.
+        let ordered = self.at_keyword("ordered");
+        if ordered {
+            self.bump_keyword();
+        }
         self.expect(&TokenKind::LBrace, "`{` to open the enum body")?;
         let mut variants = vec![self.expect_str("an enum variant string")?];
         while !self.check(&TokenKind::RBrace) && !self.at_eof() {
@@ -337,6 +343,7 @@ impl<'a> Parser<'a> {
         let end = self.expect(&TokenKind::RBrace, "`}` to close the enum")?;
         Ok(EnumDecl {
             name,
+            ordered,
             variants,
             span: Span::new(start, end.end),
         })
@@ -1584,12 +1591,45 @@ mod tests {
         assert_eq!(e.name.name, "Status");
         let values: Vec<&str> = e.variants.iter().map(|v| v.value.as_str()).collect();
         assert_eq!(values, ["active", "inactive"]);
+        assert!(!e.ordered);
 
         let Item::Store(s) = &program.items[1] else {
             panic!("expected a store");
         };
         assert_eq!(s.attrs[0].field.ty.named().unwrap().name, "Status");
         assert!(!s.attrs[0].field.ty.is_optional());
+    }
+
+    #[test]
+    fn parses_ordered_enum_declaration() {
+        let src = r#"enum Severity ordered { "low" "medium" "high" }"#;
+        let tokens = tokenize(src).expect("should lex");
+        let parsed = parse_with_meta(&tokens).expect("should parse");
+        let Item::Enum(e) = &parsed.program.items[0] else {
+            panic!("expected an enum declaration");
+        };
+        assert!(e.ordered);
+        let values: Vec<&str> = e.variants.iter().map(|v| v.value.as_str()).collect();
+        assert_eq!(values, ["low", "medium", "high"]);
+        // `ordered` is recorded as a contextual keyword.
+        let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
+        assert_eq!(words, ["enum", "ordered"]);
+    }
+
+    #[test]
+    fn ordered_is_contextual_only_after_the_enum_name() {
+        // Elsewhere `ordered` is an ordinary identifier.
+        let src = r#"
+            enum Status { "ordered" "shipped" }
+            store S { unit { U } attr { ordered: Status } }
+        "#;
+        let program = parse_str(src).unwrap();
+        let Item::Enum(e) = &program.items[0] else {
+            panic!("expected an enum declaration");
+        };
+        assert!(!e.ordered);
+        // A stray word where `ordered` or `{` is expected is a parse error.
+        assert!(parse_str(r#"enum Severity sorted { "low" }"#).is_err());
     }
 
     #[test]

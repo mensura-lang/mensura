@@ -100,14 +100,17 @@ pub struct UnitDecl {
     pub span: Span,
 }
 
-/// `enum Name { "variant" ... }`
+/// `enum Name [ordered] { "variant" ... }`
 ///
 /// A named enumerated type: a fixed set of string-literal variants, referenced
 /// by name in a field's type position.  Its name is a type (PascalCase); its
-/// variants are unconstrained string literals.
+/// variants are unconstrained string literals.  An `ordered` enum is ordered
+/// by declaration position, the first variant least (ADR 0055).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumDecl {
     pub name: Ident,
+    /// Whether the declaration carries the `ordered` marker.
+    pub ordered: bool,
     pub variants: Vec<StrLit>,
     pub span: Span,
 }

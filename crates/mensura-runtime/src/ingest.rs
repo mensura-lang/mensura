@@ -266,6 +266,7 @@ fn encode_value(value: &Value) -> serde_json::Value {
         Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Json::String(s.clone())
         }
+        Value::OrderedEnum(e) => Json::String(e.text().to_string()),
         Value::Int(n) => Json::from(*n),
         // JSON has no NaN or infinity; a non-finite magnitude encodes as
         // `null`, which is the honest rendering of a value JSON cannot say.

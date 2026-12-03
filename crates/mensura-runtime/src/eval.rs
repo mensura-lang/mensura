@@ -20,7 +20,7 @@ use mensura_types::{ColumnRole, ColumnType, Lateness, ResolvedProgram, Schema, V
 
 use crate::backend::{StorageBackend, StorageError, Watermarks};
 use crate::temporal;
-use crate::value::{Row, Value};
+use crate::value::{OrderedEnum, Row, Value};
 
 /// A processing-layer failure.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +100,12 @@ struct WindowInfo {
 impl SourceTable {
     /// Present a store's scanned rows to the evaluator.  `rows` are in the
     /// schema's column order, as [`StorageBackend::scan`] returns them.
-    pub fn from_store(schema: &Schema, rows: Vec<Row>) -> SourceTable {
+    ///
+    /// A cell of an `ordered` enum column is ranked here, on the way in, by
+    /// its column type: from then on it carries its declaration position,
+    /// and every comparison orders by that, never by the text (ADR 0055
+    /// decision 4).
+    pub fn from_store(schema: &Schema, mut rows: Vec<Row>) -> SourceTable {
         let mut key = Vec::new();
         let mut attrs = Vec::new();
         for c in &schema.columns {
@@ -108,6 +113,24 @@ impl SourceTable {
             match c.role {
                 ColumnRole::Key => key.push(entry),
                 ColumnRole::Attr => attrs.push(entry),
+            }
+        }
+        for (pos, c) in schema.columns.iter().enumerate() {
+            let ColumnType::Enum {
+                variants,
+                ordered: true,
+                ..
+            } = &c.ty
+            else {
+                continue;
+            };
+            let variants: std::sync::Arc<[String]> = variants.clone().into();
+            for row in &mut rows {
+                if let Some(Value::Enum(text)) = row.get(pos)
+                    && let Some(ranked) = OrderedEnum::new(variants.clone(), text)
+                {
+                    row[pos] = Value::OrderedEnum(ranked);
+                }
             }
         }
         SourceTable {
@@ -223,6 +246,8 @@ fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
         Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Ok(KeyVal::Text(s.clone()))
         }
+        // A key is identified by equality, which is the text.
+        Value::OrderedEnum(e) => Ok(KeyVal::Text(e.text().to_string())),
         Value::Real(_) => internal("a `real` value as a key"),
         Value::Missing => internal("a missing value as a key"),
     }
@@ -296,8 +321,18 @@ fn align(plan: &ViewPlan, table: SourceTable) -> Result<Vec<Row>, EvalError> {
         .map(|c| &c.name)
         .collect();
     let expected: Vec<&String> = plan.columns.iter().map(|c| &c.name).collect();
+    // An ordered enum's rank is the evaluator's device; the rows leave as
+    // the variant text, like every enum value outside it.
+    let unrank = |v: Value| match v {
+        Value::OrderedEnum(e) => Value::Enum(e.text().to_string()),
+        other => other,
+    };
     if actual == expected {
-        return Ok(table.rows);
+        return Ok(table
+            .rows
+            .into_iter()
+            .map(|row| row.into_iter().map(unrank).collect())
+            .collect());
     }
     let mut positions = Vec::with_capacity(expected.len());
     for name in &expected {
@@ -311,7 +346,7 @@ fn align(plan: &ViewPlan, table: SourceTable) -> Result<Vec<Row>, EvalError> {
     Ok(table
         .rows
         .into_iter()
-        .map(|row| positions.iter().map(|&p| row[p].clone()).collect())
+        .map(|row| positions.iter().map(|&p| unrank(row[p].clone())).collect())
         .collect())
 }
 
@@ -1780,6 +1815,7 @@ fn eval_unpivot(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalE
         Some(ColumnType::Enum {
             name: name_col.clone(),
             variants: variants.clone(),
+            ordered: false,
         }),
     ));
     let attrs = vec![col(value_col.clone(), value_ty)];
@@ -1867,6 +1903,7 @@ fn eval_pivot(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalErr
             .collect::<Result<_, _>>()?;
         let variant_text = match &row[name_pos] {
             Value::Enum(s) | Value::String(s) => s.clone(),
+            Value::OrderedEnum(e) => e.text().to_string(),
             _ => return internal("`pivot`'s name cell is not an enum value"),
         };
         let Some(slot) = variants.iter().position(|v| *v == variant_text) else {
@@ -2410,6 +2447,8 @@ fn eval_binary(scope: &Scope, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<RtVal
         // than a boolean.  A tie returns the left operand, which is
         // unobservable since the operands are then equal.
         BinOp::Min | BinOp::Max => {
+            let a = rank_literal_against(a, &b);
+            let b = rank_literal_against(b, &a);
             let ord = compare(&a, &b)?;
             let take_left = match op {
                 BinOp::Min => ord.is_le(),
@@ -2455,13 +2494,19 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, EvalError> {
         (Value::Instant(x), Value::Instant(y)) => Ok(x == y),
         (Value::Enum(x), Value::Enum(y)) => Ok(x == y),
         (Value::Enum(x), Value::String(y)) | (Value::String(x), Value::Enum(y)) => Ok(x == y),
+        (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.text() == y.text()),
+        (Value::OrderedEnum(x), Value::String(y) | Value::Enum(y))
+        | (Value::String(y) | Value::Enum(y), Value::OrderedEnum(x)) => Ok(x.text() == y),
         _ => internal("`==` on values the checker should have rejected"),
     }
 }
 
-/// Ordering on orderable domains: `int`, `real`, and the temporal points
+/// Ordering on orderable domains: `int`, `real`, the temporal points
 /// `date` and `instant` (both normalized to fixed-width text, so
-/// lexicographic order is chronological order, ADR 0036 decision 7).
+/// lexicographic order is chronological order, ADR 0036 decision 7), and an
+/// ordered enum, by declaration position and never by text (ADR 0055
+/// decision 4).  A string literal facing an ordered enum, which the checker
+/// validated against the variants, is ranked in that enum.
 fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalError> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
@@ -2471,7 +2516,25 @@ fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalError> {
         },
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Instant(x), Value::Instant(y)) => Ok(x.cmp(y)),
+        (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.rank().cmp(&y.rank())),
+        (Value::OrderedEnum(x), Value::String(lit)) => match x.sibling(lit) {
+            Some(y) => Ok(x.rank().cmp(&y.rank())),
+            None => internal(format!("`{lit}` is not a variant of an ordered enum")),
+        },
+        (Value::String(_), Value::OrderedEnum(_)) => compare(b, a).map(std::cmp::Ordering::reverse),
         _ => internal("comparison on values the checker should have rejected"),
+    }
+}
+
+/// A string literal operand of `<<`/`>>` facing an ordered enum takes that
+/// enum's type, so the result is the enum whichever side it returns.
+fn rank_literal_against(lit: Value, other: &Value) -> Value {
+    match (&lit, other) {
+        (Value::String(s), Value::OrderedEnum(e)) => match e.sibling(s) {
+            Some(ranked) => Value::OrderedEnum(ranked),
+            None => lit,
+        },
+        _ => lit,
     }
 }
 
@@ -3345,6 +3408,174 @@ mod tests {
                 Value::Int(99),
             ]]
         );
+    }
+
+    /// An ordered enum whose declaration order is not its text order: as
+    /// strings, `"high" < "low" < "medium"`.  Every assertion below would
+    /// come out differently under text comparison (ADR 0055 decision 4).
+    const REPORTS: &str = r#"
+        import bag
+        import series
+        enum Severity ordered { "low" "medium" "high" }
+        unit Report { team: string  id: string }
+        registry reports {
+          unit { Report }
+          attr { severity: Severity  note: string }
+        }
+    "#;
+
+    fn report(team: &str, id: &str, severity: &str, note: &str) -> Row {
+        vec![
+            Value::String(team.into()),
+            Value::String(id.into()),
+            Value::Enum(severity.into()),
+            Value::String(note.into()),
+        ]
+    }
+
+    fn reports() -> Vec<(&'static str, Vec<Row>)> {
+        vec![(
+            "reports",
+            vec![
+                report("a", "1", "medium", "a-medium"),
+                report("a", "2", "high", "a-high"),
+                report("a", "3", "low", "a-low"),
+                report("b", "4", "medium", "b-medium"),
+            ],
+        )]
+    }
+
+    #[test]
+    fn an_ordered_enum_compares_by_declaration_position() {
+        let rows = eval_over(
+            REPORTS,
+            r#"view graded {
+                 reports |> flat_map |_, r| ((
+                   .serious = r.severity >= "medium",
+                   .above = r.severity > "low",
+                   .capped = r.severity << "medium",
+                   .floored = r.severity >> "medium"
+                 ))
+               }"#,
+            &reports(),
+        );
+        let e = |s: &str| Value::Enum(s.into());
+        let t = |s: &str| Value::String(s.into());
+        // Canonical order: the key (id, team), then by name: above, capped,
+        // floored, serious.  The enum results leave the evaluator as their
+        // variant text.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    t("1"),
+                    t("a"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("medium"),
+                    Value::Bool(true),
+                ],
+                vec![
+                    t("2"),
+                    t("a"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("high"),
+                    Value::Bool(true),
+                ],
+                vec![
+                    t("3"),
+                    t("a"),
+                    Value::Bool(false),
+                    e("low"),
+                    e("medium"),
+                    Value::Bool(false),
+                ],
+                vec![
+                    t("4"),
+                    t("b"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("medium"),
+                    Value::Bool(true),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ordered_enum_reduces_scans_and_picks_by_declaration_position() {
+        let e = |s: &str| Value::Enum(s.into());
+        let t = |s: &str| Value::String(s.into());
+        // `bag.max`/`bag.min`: text order would give "medium" and "high".
+        let extremes = eval_over(
+            REPORTS,
+            r#"view extremes {
+                 reports |> demote id
+                         |> assume { complete }
+                         |> map_bags |_, b| (.worst = bag.max b.severity, .mildest = bag.min b.severity)
+               }"#,
+            &reports(),
+        );
+        assert_eq!(
+            extremes,
+            vec![
+                vec![t("a"), e("low"), e("high")],
+                vec![t("b"), e("medium"), e("medium")],
+            ]
+        );
+        // `last` keeps the most severe report of each team, `last (desc ..)`
+        // the mildest.  Severities are distinct within a team here, which
+        // `assume { arranged }` claims.
+        let pick = |direction: &str| {
+            eval_over(
+                REPORTS,
+                &format!(
+                    "view picked {{
+                       reports |> demote id
+                               |> assume {{ complete }}
+                               |> assume {{ arranged }}
+                               |> last {direction}
+                     }}"
+                ),
+                &reports(),
+            )
+        };
+        // The key, then by name: team, id, note, severity.
+        assert_eq!(
+            pick("severity"),
+            vec![
+                vec![t("a"), t("2"), t("a-high"), e("high")],
+                vec![t("b"), t("4"), t("b-medium"), e("medium")],
+            ]
+        );
+        assert_eq!(
+            pick("(desc severity)"),
+            vec![
+                vec![t("a"), t("3"), t("a-low"), e("low")],
+                vec![t("b"), t("4"), t("b-medium"), e("medium")],
+            ]
+        );
+        // A scan ordered by severity: the first value under the order is the
+        // mildest report's note, the last value the most severe one's.
+        let bracket = eval_over(
+            REPORTS,
+            r#"view bracket {
+                 reports |> demote id
+                         |> assume { arranged }
+                         |> map_bags |_, b| (
+                           .mildest = series.first_value (|r| r.note) (|r| r.severity) b,
+                           .worst = series.last_value (|r| r.note) (|r| r.severity) b
+                         )
+               }"#,
+            &reports(),
+        );
+        let team_a: Vec<&Row> = bracket.iter().filter(|r| r[0] == t("a")).collect();
+        assert_eq!(team_a.len(), 3);
+        for row in team_a {
+            assert_eq!(row[1], t("a-low"), "first under the order: {row:?}");
+            assert_eq!(row[2], t("a-high"), "last under the order: {row:?}");
+        }
     }
 
     #[test]

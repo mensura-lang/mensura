@@ -1844,8 +1844,8 @@ fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<Type
         return Err(error(
             format!(
                 "`last` orders by `{p}`, which must land in an orderable \
-                 domain (`int`, `real`, a dimensioned real, `date`, or \
-                 `instant`), found `{}`",
+                 domain (`int`, `real`, a dimensioned real, `date`, \
+                 `instant`, or an ordered enum), found `{}`",
                 crate::resolve::type_name(&point.domain)
             ),
             p_arg.span,
@@ -2704,6 +2704,8 @@ fn op_unpivot(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<T
         domain: ColumnType::Enum {
             name: name_col.clone(),
             variants: folded,
+            // Column names carry no intended order: the enum is unordered.
+            ordered: false,
         },
     });
     // A pre-existing row-presence fact would survive a total fold (ADR 0020
@@ -4128,6 +4130,7 @@ mod tests {
                     ColumnType::Enum {
                         name: "Metric".to_string(),
                         variants: vec!["lo".to_string(), "hi".to_string()],
+                        ordered: false,
                     },
                     ColumnRole::Attr,
                     false,
@@ -4248,6 +4251,7 @@ mod tests {
                     ColumnType::Enum {
                         name: "Metric".to_string(),
                         variants: vec!["lo".to_string(), "hi".to_string()],
+                        ordered: false,
                     },
                     ColumnRole::Key,
                     false,
@@ -4897,6 +4901,7 @@ mod tests {
                     ColumnType::Enum {
                         name: "Metric".to_string(),
                         variants: vec!["lo".to_string(), "hi".to_string()],
+                        ordered: false,
                     },
                     ColumnRole::Key,
                     false,

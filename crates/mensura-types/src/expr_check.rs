@@ -1508,9 +1508,14 @@ fn require_combiner_domain(
             CombinerDomain::Boolean => "`bool`",
             CombinerDomain::Any => unreachable!("`Any` always admits"),
         };
+        // `bag.max` over an unordered enum: suggest `ordered` (ADR 0055).
+        let hint = match row.domain {
+            CombinerDomain::Orderable => ordered_enum_hint(&domain),
+            _ => String::new(),
+        };
         return Err(vec![TypeError::new(
             format!(
-                "`` `{}` `` folds {expected}, found {}",
+                "`` `{}` `` folds {expected}, found {}{hint}",
                 row.spelling,
                 domain_name(&domain)
             ),
@@ -1623,9 +1628,10 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
                 return Err(vec![TypeError::new(
                     format!(
                         "{what}'s order key must land in an orderable domain \
-                         (`int`, `real`, a dimensioned real, or `date`), found \
-                         {}",
-                        domain_name(domain)
+                         (`int`, `real`, a dimensioned real, `date`, `instant`, \
+                         or an ordered enum), found {}{}",
+                        domain_name(domain),
+                        ordered_enum_hint(domain)
                     ),
                     span,
                 )]);
@@ -1849,8 +1855,10 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
         Ty::Value { domain, .. } => Err(vec![TypeError::new(
             format!(
                 "`desc` orders an orderable domain (`int`, `real`, a \
-                 dimensioned real, or `date`), found {}",
-                domain_name(&domain)
+                 dimensioned real, `date`, `instant`, or an ordered enum), \
+                 found {}{}",
+                domain_name(&domain),
+                ordered_enum_hint(&domain)
             ),
             span,
         )]),
@@ -1905,14 +1913,17 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
         BinOp::Div => type_div(ctx, lhs, rhs),
         BinOp::Pow => type_pow(ctx, lhs, rhs),
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            let (_, opt) = matching_operands(
-                ctx,
-                lhs,
-                rhs,
-                ColumnType::is_orderable,
-                "a comparison",
-                "an orderable value (int, real, or date)",
-            )?;
+            let (_, opt) = match ordered_enum_vs_literal(ctx, lhs, rhs, "a comparison") {
+                Some(res) => res?,
+                None => matching_operands(
+                    ctx,
+                    lhs,
+                    rhs,
+                    ColumnType::is_orderable,
+                    "a comparison",
+                    ORDERABLE_VALUE,
+                )?,
+            };
             Ok(Ty::Value {
                 domain: ColumnType::Bool,
                 opt,
@@ -1923,15 +1934,21 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
         // return that domain: the earlier of two dates and the smaller of two
         // temperatures both work.  Same operand rule as the comparisons; only
         // the result differs (the domain, not `bool`).
+        // An ordered enum against a string literal returns the enum, the
+        // literal naming one of its variants.
         BinOp::Min | BinOp::Max => {
-            let (domain, opt) = matching_operands(
-                ctx,
-                lhs,
-                rhs,
-                ColumnType::is_orderable,
-                "a minimum or maximum",
-                "an orderable value (int, real, or date)",
-            )?;
+            let (domain, opt) = match ordered_enum_vs_literal(ctx, lhs, rhs, "a minimum or maximum")
+            {
+                Some(res) => res?,
+                None => matching_operands(
+                    ctx,
+                    lhs,
+                    rhs,
+                    ColumnType::is_orderable,
+                    "a minimum or maximum",
+                    ORDERABLE_VALUE,
+                )?,
+            };
             Ok(Ty::Value { domain, opt })
         }
         // `<:`/`:>` (keep-left and keep-right) take both operands of one
@@ -2275,16 +2292,23 @@ fn matching_operands(
     if ld == rd {
         Ok((ld, join_opt(lo, ro)))
     } else {
+        // Two enums are both "enum" by domain name; name the declarations
+        // so a comparison across two enum types says which two.
+        let (ln, rn) = match (&ld, &rd) {
+            (ColumnType::Enum { name: a, .. }, ColumnType::Enum { name: b, .. }) => {
+                (format!("enum `{a}`"), format!("enum `{b}`"))
+            }
+            _ => (domain_name(&ld), domain_name(&rd)),
+        };
         Err(vec![TypeError::new(
-            format!(
-                "{label} expects operands of the same type, found {} and {}",
-                domain_name(&ld),
-                domain_name(&rd)
-            ),
+            format!("{label} expects operands of the same type, found {ln} and {rn}"),
             lhs.span,
         )])
     }
 }
+
+/// The `expected` text of the ordering operators' operand rule.
+const ORDERABLE_VALUE: &str = "an orderable value (int, real, date, or an ordered enum)";
 
 fn operand_domain(
     ctx: &Context,
@@ -2306,9 +2330,26 @@ fn operand_domain(
             }
             Ok((domain, opt)) if ok(&domain) => Some((domain, opt)),
             Ok((domain, _)) => {
+                // An unordered enum the rule would admit were it `ordered`
+                // gets the hint to declare it so (ADR 0055 decision 3).
+                let hint = match &domain {
+                    ColumnType::Enum {
+                        name,
+                        variants,
+                        ordered: false,
+                    } if ok(&ColumnType::Enum {
+                        name: name.clone(),
+                        variants: variants.clone(),
+                        ordered: true,
+                    }) =>
+                    {
+                        ordered_enum_hint(&domain)
+                    }
+                    _ => String::new(),
+                };
                 errs.push(TypeError::new(
                     format!(
-                        "{label} expects {expected}, found a {}",
+                        "{label} expects {expected}, found a {}{hint}",
                         domain_name(&domain)
                     ),
                     operand.span,
@@ -2620,8 +2661,25 @@ fn collect_ty(result: Result<Ty, Vec<TypeError>>, errs: &mut Vec<TypeError>) -> 
 /// enum or `other` is not a string literal.  An optional enum lifts like any
 /// other operand (ADR 0039): the comparison is then an optional boolean.
 fn enum_vs_literal(value: &Ty, other: &Expr) -> Option<Result<Ty, Vec<TypeError>>> {
+    Some(
+        enum_literal_operand(value, other)?.map(|(_, opt)| Ty::Value {
+            domain: ColumnType::Bool,
+            opt,
+        }),
+    )
+}
+
+/// The enum side of an enum-versus-string-literal operand pair, with the
+/// literal validated against the variant set: the enum domain and its
+/// optionality.  `None` if `value` is not an enum or `other` is not a string
+/// literal.  Shared by `==`/`!=` and, for an ordered enum, the ordering
+/// operators (ADR 0055 decision 2).
+fn enum_literal_operand(
+    value: &Ty,
+    other: &Expr,
+) -> Option<Result<(ColumnType, Optionality), Vec<TypeError>>> {
     let Ty::Value {
-        domain: ColumnType::Enum { name, variants },
+        domain: domain @ ColumnType::Enum { name, variants, .. },
         opt,
     } = value
     else {
@@ -2631,15 +2689,66 @@ fn enum_vs_literal(value: &Ty, other: &Expr) -> Option<Result<Ty, Vec<TypeError>
         return None;
     };
     if variants.iter().any(|v| v == lit) {
-        Some(Ok(Ty::Value {
-            domain: ColumnType::Bool,
-            opt: *opt,
-        }))
+        Some(Ok((domain.clone(), *opt)))
     } else {
         Some(Err(vec![TypeError::new(
             format!("`{lit}` is not a variant of `{name}`"),
             other.span,
         )]))
+    }
+}
+
+/// The ordering operators (`< <= > >=`, `<<`, `>>`) with one side a string
+/// literal: if the other side is an enum, the literal is checked against its
+/// variants and the enum must be `ordered` (ADR 0055 decisions 2 and 3).
+/// `None` when neither side is a string literal facing an enum, so the
+/// ordinary matching-operand rule applies.
+fn ordered_enum_vs_literal(
+    ctx: &Context,
+    lhs: &Expr,
+    rhs: &Expr,
+    label: &str,
+) -> Option<Result<(ColumnType, Optionality), Vec<TypeError>>> {
+    let (value, lit) = match (&lhs.kind, &rhs.kind) {
+        (ExprKind::Str(_), ExprKind::Str(_)) => return None,
+        (_, ExprKind::Str(_)) => (lhs, rhs),
+        (ExprKind::Str(_), _) => (rhs, lhs),
+        _ => return None,
+    };
+    let ty = match type_expr(ctx, value) {
+        Ok(ty) => ty,
+        Err(e) => return Some(Err(e)),
+    };
+    let res = enum_literal_operand(&ty, lit)?;
+    Some(res.and_then(|(domain, opt)| {
+        if domain.is_orderable() {
+            Ok((domain, opt))
+        } else {
+            Err(vec![TypeError::new(
+                format!(
+                    "{label} expects an orderable value, found an unordered enum{}",
+                    ordered_enum_hint(&domain)
+                ),
+                value.span,
+            )])
+        }
+    }))
+}
+
+/// The hint on an ordering diagnostic whose operand is an unordered enum:
+/// an enum is orderable only when its declaration says so (ADR 0055
+/// decision 3).  Empty for any other domain.
+fn ordered_enum_hint(domain: &ColumnType) -> String {
+    match domain {
+        ColumnType::Enum {
+            name,
+            ordered: false,
+            ..
+        } => format!(
+            "; to order `{name}` by its variants' declaration order, declare it \
+             `enum {name} ordered {{ ... }}`"
+        ),
+        _ => String::new(),
     }
 }
 
@@ -2829,6 +2938,27 @@ mod tests {
                     ColumnType::Enum {
                         name: "Status".to_string(),
                         variants: vec!["active".to_string(), "closed".to_string()],
+                        ordered: false,
+                    },
+                    ColumnRole::Attr,
+                    false,
+                ),
+                scol(
+                    "severity",
+                    ColumnType::Enum {
+                        name: "Severity".to_string(),
+                        variants: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
+                        ordered: true,
+                    },
+                    ColumnRole::Attr,
+                    false,
+                ),
+                scol(
+                    "level",
+                    ColumnType::Enum {
+                        name: "Level".to_string(),
+                        variants: vec!["low".to_string(), "high".to_string()],
+                        ordered: true,
                     },
                     ColumnRole::Attr,
                     false,
@@ -3132,6 +3262,69 @@ mod tests {
     }
 
     #[test]
+    fn an_ordered_enum_is_orderable_and_checks_its_literals() {
+        let ctx = row_ctx();
+        let severity = ColumnType::Enum {
+            name: "Severity".to_string(),
+            variants: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
+            ordered: true,
+        };
+        // Two values of one ordered enum, and a literal on either side.
+        assert_eq!(
+            ty_of(&ctx, "r.severity < r.severity"),
+            Ok(total(ColumnType::Bool))
+        );
+        assert_eq!(
+            ty_of(&ctx, "r.severity >= \"medium\""),
+            Ok(total(ColumnType::Bool))
+        );
+        assert_eq!(
+            ty_of(&ctx, "\"low\" < r.severity"),
+            Ok(total(ColumnType::Bool))
+        );
+        // `<<`/`>>` return the enum, a literal operand included.
+        assert_eq!(
+            ty_of(&ctx, "r.severity >> \"medium\""),
+            Ok(total(severity.clone()))
+        );
+        assert_eq!(ty_of(&ctx, "r.severity << r.severity"), Ok(total(severity)));
+        // A misspelled literal is checked against the variants.
+        let errs = ty_of(&ctx, "r.severity >= \"meduim\"").expect_err("bad variant");
+        assert!(errs[0].message.contains("not a variant of `Severity`"));
+        // Both operands must be one enum type.
+        let errs = ty_of(&ctx, "r.severity < r.level").expect_err("two enum types");
+        assert!(
+            errs[0].message.contains("enum `Severity` and enum `Level`"),
+            "unexpected: {}",
+            errs[0].message
+        );
+        // No arithmetic on an ordinal scale.
+        assert!(ty_of(&ctx, "r.severity + r.severity").is_err());
+    }
+
+    #[test]
+    fn ordering_an_unordered_enum_suggests_ordered() {
+        let ctx = row_ctx();
+        for src in [
+            "r.status < r.status",
+            "r.status >= \"active\"",
+            "r.status >> \"closed\"",
+        ] {
+            let errs = ty_of(&ctx, src).expect_err("unordered enum");
+            assert!(
+                errs[0].message.contains("enum Status ordered"),
+                "{src}: unexpected: {}",
+                errs[0].message
+            );
+        }
+        // Equality on an unordered enum is unaffected.
+        assert_eq!(
+            ty_of(&ctx, "r.status != \"closed\""),
+            Ok(total(ColumnType::Bool))
+        );
+    }
+
+    #[test]
     fn conditional_unifies_branches() {
         let ctx = row_ctx();
         // Both branches a total int.
@@ -3178,6 +3371,30 @@ mod tests {
         // sum on a non-numeric bag, min on a non-orderable bag.
         assert!(ty_of(&ctx, "bag.sum b.note").is_err());
         assert!(ty_of(&ctx, "bag.min b.note").is_err());
+    }
+
+    #[test]
+    fn min_and_max_reduce_an_ordered_enum_only() {
+        let ctx = bag_ctx();
+        let severity = ColumnType::Enum {
+            name: "Severity".to_string(),
+            variants: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
+            ordered: true,
+        };
+        assert_eq!(
+            ty_of(&ctx, "bag.max b.severity"),
+            Ok(total(severity.clone()))
+        );
+        assert_eq!(ty_of(&ctx, "bag.min b.severity"), Ok(total(severity)));
+        // An ordered enum is still not numeric.
+        assert!(ty_of(&ctx, "bag.sum b.severity").is_err());
+        // An unordered enum has no maximum; the diagnostic says how to get one.
+        let errs = ty_of(&ctx, "bag.max b.status").expect_err("unordered");
+        assert!(
+            errs[0].message.contains("enum Status ordered"),
+            "unexpected: {}",
+            errs[0].message
+        );
     }
 
     #[test]
@@ -3573,7 +3790,8 @@ mod tests {
     #[test]
     fn a_scans_order_key_must_be_orderable_and_total() {
         let ctx = bag_ctx();
-        // An enum is equatable but not orderable, so it cannot order a scan.
+        // An unordered enum is equatable but not orderable, so it cannot
+        // order a scan; the diagnostic suggests `ordered`.
         let errs =
             ty_of(&ctx, "scan `+` (|r| r.temperature) (|r| r.status) b").expect_err("not ordered");
         assert!(
@@ -3581,6 +3799,10 @@ mod tests {
             "unexpected: {}",
             errs[0].message
         );
+        assert!(errs[0].message.contains("enum Status ordered"));
+        // An ordered enum orders a scan, ascending or descending.
+        assert!(ty_of(&ctx, "scan `+` (|r| r.size) (|r| r.severity) b").is_ok());
+        assert!(ty_of(&ctx, "scan `+` (|r| r.size) (|r| desc r.severity) b").is_ok());
         // A missing key has no position in the order.
         let errs =
             ty_of(&ctx, "scan `+` (|r| r.temperature) (|r| r.peak) b").expect_err("optional key");

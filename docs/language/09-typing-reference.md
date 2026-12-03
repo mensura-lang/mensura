@@ -328,7 +328,8 @@ total bag, and keys are total (ADR 0010).
 The scalar domain also gates which operator applies, strictly and without
 coercion (ADR 0014): numeric `number` splits into `int` and `real`; `+ -`
 need matching numeric operands; `< <= > >=` and `min`/`max`
-take the orderable domains (`int`, `real`, `date`, `instant`); and `== !=`
+take the orderable domains (`int`, `real`, `date`, `instant`, and an
+`ordered` enum, section 5.7); and `== !=`
 take the equatable domains, so they are **not** defined on `real` or any
 `real`-backed domain.
 
@@ -390,7 +391,8 @@ decidable type fact, which is why the key may be an open lambda while the
 combiner may not.  Totality is required because a missing value has no
 position in the order; the fix is upstream (filter, or coalesce the key).
 Note `string` is not orderable (ADR 0014), so ordering by a name is not
-expressible today: a real limitation rather than a design intent.
+expressible today: a real limitation rather than a design intent.  An
+`ordered` enum is orderable, by declaration position (section 5.7).
 
 **`desc` marks a key value as ordered by its dual.**  Never storable and never
 ascribable, like the rows type: it is checker-internal, so it has no spelling
@@ -589,6 +591,37 @@ An `enum` is declared by name; its variants are string literals.  In an
 expression an enumerated value is compared as a string (`r.status == "active"`),
 and the checker validates the literal against the variant set, so `== "activ"`
 is a compile error (`06`, "Enumerated values").
+
+An enum is equatable, key-eligible, and enumerable.  It is orderable exactly
+when declared `ordered` (ADR 0055), and its order is then the declaration
+order, the first variant least:
+
+```
+Gamma |- a : E    Gamma |- b : E    E ordered
+---------------------------------------------- (Ord-Enum)
+Gamma |- a < b : bool      Gamma |- a << b : E
+
+Gamma |- a : E    E ordered    "v" in variants(E)
+-------------------------------------------------- (Ord-Enum-Lit)
+Gamma |- a < "v" : bool    Gamma |- a << "v" : E
+```
+
+and likewise for `<= > >=`, `>>`, and a literal on the left.  Both operands
+are one enum type (two enums never compare, even where their variant texts
+coincide), and the literal is checked against the variants as under `==`.
+Since an ordered enum is an orderable domain, every orderable-domain rule
+admits it with no rule of its own: `desc`, a `scan` or
+`last` order key, and the `` `<<` ``/`` `>>` `` combiners (`bag.min`,
+`bag.max`).  An unordered enum under any of them is an error whose message
+suggests the `ordered` marker.  An ordered enum is not numeric: no `+`, no
+`sum`, and no ordinal conversion to `int` (`cast` does not cover enums).
+
+At runtime every comparison, reducer, and sort over an ordered enum uses the
+variant's declaration index; the storage mapping (`TEXT CHECK (...)`) is
+unchanged and its text collation is never consulted for ordering.  The store
+fingerprint renders the marker and the variants in order, so reordering an
+ordered enum, or adding or removing `ordered`, is a store change the schema
+guard refuses.
 
 ### 5.8  Conditionals
 
