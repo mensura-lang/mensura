@@ -1,0 +1,87 @@
+# 0054: Strings are NFC
+
+## Status
+
+Proposed.  Touches the ingestion decoder (`crates/mensura-runtime`,
+`ingest`), the lexer's string literals (`crates/mensura-syntax`),
+`docs/toolkit/05-ingestion.md`, `docs/language/02-stores.md`, and
+`docs/language/04-grammar.md`.  No `formal/` work.
+
+## Context
+
+A composed `"é"` (one code point) and a decomposed `"é"` (`e` plus a
+combining accent) render identically and compare unequal.  As keys they
+silently fail to join, and every count of characters differs between
+them.  For a language whose point is catching silent data mistakes this
+is a hole in equality, keys, and `lookup`, not only in string length.
+
+Today the decoder stores a `string` value exactly as the payload spells
+it (`ingest.rs` maps `Scalar::Text` straight to `Value::String`), and an
+enum value must match a declared variant byte for byte.
+
+Swift compares strings by canonical equivalence; most databases and
+Python compare code points and leave normalization to the user.  Mensura
+takes neither route: it normalizes once, where data enters, so plain
+code-point equality is canonical equality everywhere inside.
+
+## Decision
+
+### 1.  The decoder normalizes every string to NFC
+
+Every `string` value, and every value naming an `enum` variant, is
+converted to NFC (the composed Unicode form) by the ingestion decoder
+before it is typed or stored.  Normalization is not an error: two
+payloads that differ only in normalization decode to the same row.
+Inside the language every string is NFC, so equality, keys, `lookup`,
+and character counts are well defined.
+
+### 2.  Source literals are normalized, not rejected
+
+The lexer converts string literals and enum variant spellings to NFC.
+Editors produce either form invisibly, so a diagnostic would name a
+difference the author cannot see.  Two variants of one `enum` that are
+equal after normalization are a duplicate-variant error.
+
+### 3.  Produced strings stay NFC
+
+The concatenation of two NFC strings, or a case mapping of one, need not
+be NFC.  Every operation that returns a `string` (`format`, `++`, case
+mapping, and any later one) normalizes its result, and its design doc
+says so.  An implementation may skip the step where it is provably a
+no-op.
+
+### 4.  The Unicode version is pinned by the toolchain
+
+The normalization tables come from one Unicode version fixed by the
+toolchain release.  No store records a version: Unicode's normalization
+stability policy guarantees that text normalized under one version stays
+normalized under every later one for characters assigned in that
+version, so an upgrade is a release note, not a migration.
+
+### 5.  Stores written before this lands are not migrated
+
+There is no normalize-on-read path; it would put the guarantee in a
+second place.  A store ingested by an earlier toolchain is re-ingested
+if it holds non-NFC text; the toolchain is pre-1.0, and a one-off
+re-ingest is cheaper than a permanent second code path.
+
+### 6.  Unassigned code points are rejected
+
+The stability policy of decision 4 covers only characters assigned in
+the pinned version; a code point assigned later may normalize
+differently, so a string holding one would not keep its meaning across
+an upgrade.  The decoder rejects a string value containing a code point
+unassigned in the pinned version (general category `Cn`, which includes
+the noncharacters), naming the field and the code point, and the lexer
+rejects such a literal the same way.  Private-use code points are
+assigned (`Co`) and are accepted.
+
+## Consequences
+
+- `mensura-runtime` and `mensura-syntax` gain a normalization
+  dependency (the `unicode-normalization` crate) and a general-category
+  table for the same pinned version.
+- Round-trip encoding of a decoded row returns NFC, which may differ
+  byte for byte from the original payload.
+- The text module and `format`/`parse` (issues #112 and #111) build on
+  the invariant instead of restating it.
