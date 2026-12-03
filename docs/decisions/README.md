@@ -63,3 +63,4 @@ both rows.
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
 | 0052 | `#` counts the fiber only; `#b.x` is rejected; `bag.count_known b.x` counts present values; amends 0031 | Accepted |
 | 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Proposed |
+| 0054 | Strings are NFC: the ingestion decoder and the lexer normalize every string and enum spelling and reject unassigned code points; produced strings stay NFC; Unicode version pinned by the toolchain; no migration of older stores | Proposed |
