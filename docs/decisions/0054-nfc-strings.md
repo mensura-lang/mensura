@@ -65,15 +65,23 @@ second place.  A store ingested by an earlier toolchain is re-ingested
 if it holds non-NFC text; the toolchain is pre-1.0, and a one-off
 re-ingest is cheaper than a permanent second code path.
 
+### 6.  Unassigned code points are rejected
+
+The stability policy of decision 4 covers only characters assigned in
+the pinned version; a code point assigned later may normalize
+differently, so a string holding one would not keep its meaning across
+an upgrade.  The decoder rejects a string value containing a code point
+unassigned in the pinned version (general category `Cn`, which includes
+the noncharacters), naming the field and the code point, and the lexer
+rejects such a literal the same way.  Private-use code points are
+assigned (`Co`) and are accepted.
+
 ## Consequences
 
 - `mensura-runtime` and `mensura-syntax` gain a normalization
-  dependency (the `unicode-normalization` crate).
+  dependency (the `unicode-normalization` crate) and a general-category
+  table for the same pinned version.
 - Round-trip encoding of a decoded row returns NFC, which may differ
   byte for byte from the original payload.
 - The text module and `format`/`parse` (issues #112 and #111) build on
   the invariant instead of restating it.
-
-Open: whether a payload carrying unassigned code points (whose future
-normalization the stability policy does not fix) is rejected at
-ingestion.
