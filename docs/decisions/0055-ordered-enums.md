@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Touches `04-grammar.md` (`enum_decl`), `06-expressions.md`
+Accepted.  Touches `04-grammar.md` (`enum_decl`), `06-expressions.md`
 ("Enumerated values"), `09-typing-reference.md` section 5.7,
 `ColumnType::Enum` and `ColumnType::is_orderable` in
 `crates/mensura-types/src/model.rs`, the runtime's comparison of enum
