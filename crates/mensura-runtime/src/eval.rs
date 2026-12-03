@@ -3287,6 +3287,39 @@ mod tests {
     }
 
     #[test]
+    fn count_if_and_count_true_count_satisfying_values() {
+        // `bag.count_if p` counts the values satisfying `p`, over a projection
+        // or the rows themselves, and `bag.count_true` the true values of a
+        // `bool` bag; each agrees with its definition written out.  Doubling
+        // every row makes a count of 2 distinguishable from a truth test.
+        let rows = eval(
+            r#"view counted {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (
+                   .long = bag.count_if (|h| h > 20) b.hours,
+                   .serviced = bag.count_if (|r| r.last_service is known) b,
+                   .long_true = bag.count_true (map (|h| h > 20) b.hours),
+                   .spelled = fold `+` (|h| if h > 20 then 1 else 0) b.hours)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-05")),
+                machine("m2", "degraded", 30, None),
+            ],
+        );
+        // By name: long, long_true, serviced, spelled.
+        let row = |id: &str, long: i64, serviced: i64| {
+            vec![
+                Value::String(id.into()),
+                Value::Int(long),
+                Value::Int(long),
+                Value::Int(serviced),
+                Value::Int(long),
+            ]
+        };
+        assert_eq!(rows, vec![row("m1", 0, 2), row("m2", 2, 0)]);
+    }
+
+    #[test]
     fn min_max_and_the_tacks_evaluate() {
         // ADR 0031, Decision 6.  `<<`/`>>` return an operand under the same
         // total order the comparisons use; the tacks return their named side.
@@ -3891,6 +3924,7 @@ mod tests {
                           |> demote taken_at
                           |> closed
                           |> map_bags |k, b| (.n = #b,
+                                              .hot = bag.count_if (|t| t > 300.0) b.temperature,
                                               .peak = bag.max b.temperature)
                           |> dense w machines activated
                }"#,
@@ -3924,7 +3958,9 @@ mod tests {
         // Two closed slots per machine (10:00 and 10:15, since 10:30 is not
         // yet final at a 10:41 watermark), and four rows where the reduction
         // produced one.  `n` fills with `+`'s identity, which is true: zero
-        // readings were reduced.  `peak` has no identity to fill from, so it
+        // readings were reduced.  `hot` is `bag.count_if`, a fold at `+` once
+        // its predicate is applied, so it fills with `0` too: no reading in an
+        // empty window was hot.  `peak` has no identity to fill from, so it
         // is absent, and that absence is what distinguishes a silent
         // interval from a cold one.
         assert_eq!(
@@ -3934,11 +3970,13 @@ mod tests {
                     Value::String("M-07".into()),
                     Value::Instant("2026-08-10T10:00:00.000Z".into()),
                     Value::Int(1),
+                    Value::Int(1),
                     Value::Real(351.2),
                 ],
                 vec![
                     Value::String("M-07".into()),
                     Value::Instant("2026-08-10T10:15:00.000Z".into()),
+                    Value::Int(0),
                     Value::Int(0),
                     Value::Missing,
                 ],
@@ -3946,11 +3984,13 @@ mod tests {
                     Value::String("M-19".into()),
                     Value::Instant("2026-08-10T10:00:00.000Z".into()),
                     Value::Int(0),
+                    Value::Int(0),
                     Value::Missing,
                 ],
                 vec![
                     Value::String("M-19".into()),
                     Value::Instant("2026-08-10T10:15:00.000Z".into()),
+                    Value::Int(0),
                     Value::Int(0),
                     Value::Missing,
                 ],

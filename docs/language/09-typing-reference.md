@@ -513,9 +513,11 @@ supplies the order a bag lacks.  An unknown combiner is an error naming the
 table, and the table extends by decision record, never by a call site.
 
 **The derived vocabulary is a library, not language.**  `bag.sum`, `bag.prod`,
-`bag.min`, `bag.max`, `bag.any`, `bag.all`, and `bag.count_known` are const
-bindings in the bundled `bag` module (`12-modules-and-imports.md`), each a
-partial application of `fold` at one row of the table, and they are imported
+`bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.count_known`, and
+`bag.count_true` are const bindings in the bundled `bag` module
+(`12-modules-and-imports.md`), each a partial application of `fold` at one
+row of the table; `bag.count_if` takes a predicate first and becomes one
+once it is applied.  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
 `mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b)`).
 
@@ -526,7 +528,13 @@ dimensionless `int`.  Its operand is the fiber only (ADR 0052): `#b.x` is
 rejected, since projection keeps every row, and the count of present values
 is `bag.count_known b.x`, the fold
 `fold `+` (|v| if v is known then 1 else 0)` over the projection: a total
-`int` whatever the column's optionality.
+`int` whatever the column's optionality.  The count of values satisfying a
+predicate is `bag.count_if p`, `fold `+` (|v| if p v then 1 else 0)`, and
+`bag.count_true` is that count at `p = |v| v`, written as its own fold.
+Both are total `int`s, and both inherit the `if` condition's demand for a
+total `bool` (section 5.8): over an optional column `p` discharges the
+missing value (`|v| v ?? false`), and `bag.count_true` is rejected.  Under
+`dense` each fills with `0`, the identity of `+`.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison

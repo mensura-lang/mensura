@@ -1,0 +1,24 @@
+// Rejected at resolve (typing): `bag.count_true` decides with an `if`, whose
+// condition must be a total boolean, so over an optional column a missing
+// value would have to be skipped silently (ADR 0039, Decision 3).  The
+// program states the policy instead: `bag.count_if (|v| v ?? false) b.x`
+// counts a missing value as not true, and `bag.count_known b.x` counts the
+// present ones.
+import bag
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    acknowledged: bool?
+  }
+}
+
+view bad {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (.acknowledged = bag.count_true b.acknowledged)
+}
