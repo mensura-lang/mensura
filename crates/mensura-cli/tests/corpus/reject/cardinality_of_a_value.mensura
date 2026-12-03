@@ -1,5 +1,5 @@
-// Rejected at resolve (typing): `#` counts a group, and a value-scoped row
-// read is a single value, not a group.  ADR 0031 Decision 9 fixes `#`'s meaning by
+// Rejected at resolve (typing): `#` counts a bag of rows, and a value-scoped
+// row read is a single value, not a bag.  ADR 0031 Decision 9 fixes `#`'s meaning by
 // the sugar equation `#e == fold `+` (|_| 1) e`, so there is nothing to count
 // here; the language never silently bridges the cardinality axis.
 unit Machine {

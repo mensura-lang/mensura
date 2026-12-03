@@ -1,4 +1,4 @@
-// Accepted: `bag.count_known b.x` counts the rows of a group whose `x` is present
+// Accepted: `bag.count_known b.x` counts the rows of a bag whose `x` is present
 // (ADR 0052).  It is a fold at `+` whose mapper turns a missing value into a
 // zero, so it is total over an optional column, where a value reduction
 // would be refused.  `#b` beside it counts every row.

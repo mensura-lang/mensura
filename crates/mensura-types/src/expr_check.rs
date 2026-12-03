@@ -2429,7 +2429,7 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 operand.span,
             )]),
             other => Err(vec![TypeError::new(
-                format!("`#` counts a group, found {}", describe_ty(&other)),
+                format!("`#` counts a bag of rows, found {}", describe_ty(&other)),
                 operand.span,
             )]),
         },
@@ -2437,19 +2437,21 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
 }
 
 /// The diagnostic for `#` over a bag (ADR 0052).  A plain projection
-/// `g.x` (or a nested `g.course.name`) names its group and column, so the
-/// suggested spellings use them; any other bag gets the generic wording.
+/// `g.x` (or a nested `g.course.name`) names its bag of rows and column, so
+/// the suggested spellings use them; any other bag gets the generic wording.
+/// The wording says "bag of rows", never "group", which is not Mensura
+/// vocabulary (`docs/language/00-overview.md`).
 /// The count of present values is `bag.count_known`, with the import it needs
 /// when `bag` is not in scope.  Over a total column it would equal `#b`, so
 /// it is suggested only for an optional one.
 fn cardinality_of_a_bag_message(ctx: &Context, operand: &Expr, opt: Optionality) -> String {
     let Some((group, column)) = projection_of(ctx, operand) else {
-        return "`#` counts the rows of a group, not a bag of values: mapping \
-                over a group keeps every row, so count the group itself"
+        return "`#` counts a bag of rows, not a bag of values: mapping \
+                keeps every row, so count the bag of rows itself"
             .to_string();
     };
     let head = format!(
-        "`#` counts the rows of a group, not a column: projecting \
+        "`#` counts a bag of rows, not a column: projecting \
          `{column}` keeps every row, so write `#{group}`"
     );
     match opt {
@@ -3202,13 +3204,14 @@ mod tests {
 
     #[test]
     fn cardinality_counts_the_fiber() {
-        // `#b` is the group's row count (ADR 0031 Decision 1's headline).
+        // `#b` is the bag's row count (ADR 0031 Decision 1's headline).
         let ctx = bag_ctx();
         assert_eq!(ty_of(&ctx, "#b"), Ok(total(ColumnType::Int)));
         // A value has no cardinality to take.
         let row = row_ctx();
         let errs = ty_of(&row, "#r.size").expect_err("a value is not a bag");
-        assert!(errs[0].message.contains("counts a group"));
+        assert!(errs[0].message.contains("counts a bag of rows"));
+        assert!(!errs[0].message.contains("group"));
     }
 
     #[test]
@@ -3237,7 +3240,7 @@ mod tests {
         );
         // Any other bag is rejected too, with the generic wording.
         let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
-        assert!(errs[0].message.contains("count the group itself"));
+        assert!(errs[0].message.contains("count the bag of rows itself"));
     }
 
     #[test]
