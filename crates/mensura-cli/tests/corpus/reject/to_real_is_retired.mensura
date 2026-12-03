@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): `to_real` is retired; the diagnostic
+// points at its replacement, `cast[real]` (ADR 0053, Decision 6).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { hours: int }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.x = to_real r.hours)
+}

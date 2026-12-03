@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): `exact` fails on a value that is not
+// whole, so the cast's target must say so with `?`: `cast[int?, exact]`
+// (ADR 0053, Decision 2).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { load: real }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = cast[int, exact] r.load)
+}

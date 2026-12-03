@@ -121,7 +121,7 @@ import si
 The language provides a deliberately small **initial environment**: the seven
 base units (`second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
 `candela`; ADR 0026, Decision 6), the reduction primitives `fold`, `scan`,
-`prescan`, and `map`, the order marker `desc`, `to_real`, and the pipeline
+`prescan`, and `map`, the order marker `desc`, `cast`, and the pipeline
 operations.
 
 ADR 0031 Decision 8 **amends ADR 0027 Decision 4** here: the aggregate

@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): `nearest` is not a mode of a real to int
+// cast; the diagnostic lists the valid ones (ADR 0053, Decision 3).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { load: real }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = cast[int, nearest] r.load)
+}

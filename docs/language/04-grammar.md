@@ -405,8 +405,9 @@ pow_expr    = app_expr [ "^" unary_expr ] ;
 app_expr    = card_expr { card_expr } ;
 card_expr   = "#" card_expr | postfix ;
 postfix     = primary { "." ident } ;
-primary     = number | string | ident | combiner | lambda | conditional
-            | paren | block ;
+primary     = number | string | ident [ "[" type_args "]" ] | combiner
+            | lambda | conditional | paren | block ;
+type_args   = type { "," type } ;
 combiner    = template ;
 lambda      = "|" [ ident { "," ident } ] "|" [ ":" type ] logic_expr ;
 conditional = "if" logic_expr "then" logic_expr "else" logic_expr ;
@@ -441,12 +442,23 @@ is a typing diagnostic naming the table rather than a parse error
 (ADR 0031, Decision 6).
 
 The ordered primitives added no grammar either.  `scan`, `prescan`, and
-`desc` are ordinary `ident`s applied by juxtaposition, exactly like `fold`,
-`map`, and `to_real`, so none of them is a reserved word and the M0 freeze
-surface (the reserved list below, and the FIRST/FOLLOW table) is untouched.
+`desc` are ordinary `ident`s applied by juxtaposition, exactly like `fold`
+and `map`, so none of them is a reserved word and the M0 freeze surface
+(the reserved list below, and the FIRST/FOLLOW table) is untouched.
 ADR 0031 Decision 7's choice to make a scan's order key an *argument* rather
 than a `by` clause is what buys that: a clause would have needed a
 production, a reserved word, and a lookahead argument.
+
+The type application `ident [ type_args ]` is the one bracket form in
+expression position (`docs/decisions/0053-cast.md`): `cast[real] n`,
+`cast[int, round] x`.  It is generic: the parser never learns the word
+`cast`, and the lexer stays keyword-free.  Each bracket element is parsed
+with the declaration grammar's `type`, which also reads a bare mode name
+such as `round` (an `ident`); what each element means, and which heads
+accept brackets at all, is the checker's decision, so `f[int] x` parses
+and is rejected as a typing diagnostic.  The node is a `primary`, applied
+to its operand by ordinary juxtaposition, so `x |> cast[real]` is the same
+cast.  Empty brackets are a parse error.
 
 Punctuation (`== != < <= > >= + - * / ^ . | ( ) { } [ ] : ; ,`) the lexer
 already emits, so the records, blocks, and ascriptions here need no new
@@ -535,8 +547,11 @@ and lambda-return ascriptions reuse the declaration grammar's `type`.
   `<<`/`>>`/`<:`/`:>` are not: a prefix can open an argument, an infix cannot.
 - **`primary`**: `number`, `string`, `template`, and `ident` are distinct
   tokens; `(` opens a `paren`; `{` opens a `block`; `|` opens a `lambda`; the
-  reserved ident `if` opens a `conditional`.  One token decides.  A
-  `template` in this position is a `combiner`; in a declaration's attribute
+  reserved ident `if` opens a `conditional`.  One token decides.  After an
+  `ident`, a `[` opens the type arguments and any other token ends the
+  `primary`; `[` never otherwise follows an operand in an expression (it
+  starts no `card_expr` and is no infix operator), so the choice is one
+  token.  A `template` in this position is a `combiner`; in a declaration's attribute
   position the same token is a name, but that is a different parser state, as
   with `unit`'s two roles.
 - **`conditional`**: the reserved ident `if` selects it; `then` and `else`
@@ -608,6 +623,7 @@ points and their checks:
 | `pow_expr` tail `[ "^" unary_expr ]` | `^` | everything looser than `^` | yes (`^` is not in FOLLOW) |
 | each loop `{ op operand }` (`\|>`, the logic words, the glue operators, `+ -`, `* /`) | that level's operator token(s) | the next looser operator or a terminator | yes (operators are partitioned by level) |
 | `app_expr = card_expr { card_expr }` | `number string template ident( non-reserved ) ( \| { #` | any infix operator, `\|>`, `) , then else ; }` | yes (no infix operator or terminator starts a `card_expr`) |
+| `primary` type arguments `[ "[" type_args "]" ]` after an `ident` | `[` | `.`, any infix operator, `FIRST(card_expr)`, `\|> ) , then else ; }` | yes (`[` starts no `card_expr` and is no operator) |
 | `lambda` params `[ ident { "," ident } ]` | `ident` | `\|` (closing bar) | yes |
 | return / field / let ascription `[ ":" type ]` | `:` | lambda body start, `=`, `}` | yes (`:` is distinct) |
 | `collection_body = [ expr { "," expr } ]` | `FIRST(expr)` | `)` | yes (`expr` never starts with `)`) |

@@ -15,7 +15,7 @@
 //! and an op's **value** arguments (`window`'s extents, ADR 0037
 //! decision 3).  Op selector arguments (column and source names), op
 //! blocks (`assume`, `completeness_check`; runtime identities), and
-//! builtin spine heads (`sum`, `to_real`, the pipeline ops) are left
+//! builtin spine heads (`fold`, `cast[real]`, the pipeline ops) are left
 //! untouched, mirroring how the checker resolves those positions.
 
 use std::collections::BTreeMap;
@@ -394,7 +394,7 @@ fn spine_head_is_function(e: &Expr, s: &Subst, env: &[Binding]) -> bool {
 
 /// Reduce an application spine in place.  The head resolves to a function
 /// (an env-bound lambda, a top-level const function, or a lambda literal
-/// produced by a curried step); a builtin head (`sum`, `to_real`, the
+/// produced by a curried step); a builtin head (`fold`, `cast[real]`, the
 /// pipeline ops) is left in place with its arguments reduced.  `piped`
 /// carries a `|>` input as the trailing argument (ADR 0018).
 fn reduce_spine(
