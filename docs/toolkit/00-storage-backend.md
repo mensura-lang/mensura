@@ -106,6 +106,24 @@ database file does not itself say that a column holds kelvin; the source
 declaration does.  Precision types remain deferred and have no mapping
 yet.
 
+An **ordered enum** (ADR 0055) is stored exactly like any other enum: as
+its variant's text, under the same `CHECK`.  Its order is the evaluator's,
+which compares by declaration position; the storage layer never compares
+or sorts enum values (the one `ORDER BY` a scan issues is over the key,
+for a deterministic row order, not a semantic one).  Storing the position
+as an `INTEGER` instead would save bytes and let SQL sort correctly, but
+it would make every row depend on the declaration (a variant inserted in
+the middle rewrites the table), split enums into two representations, and
+turn the database file into codes no outside tool can read.  Until the
+processing layer is settled (DBSP and Polars over typed rows, above),
+storage is not micro-optimized for one computing engine: the store holds
+self-describing values, and an engine that needs codes builds them, as
+the evaluator does and as Polars' `Enum` and Arrow's dictionary types do.
+Any SQL that compares or sorts enum values must use the declaration
+position (`CASE col WHEN 'low' THEN 0 ... END`), never the text; a
+Postgres backend can use a native `ENUM` type, which orders by
+declaration.
+
 ### Example
 
 ```mensura
