@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Touches the ingestion decoder (`crates/mensura-runtime`,
+Accepted.  Touches the ingestion decoder (`crates/mensura-runtime`,
 `ingest`), the lexer's string literals (`crates/mensura-syntax`),
 `docs/toolkit/05-ingestion.md`, `docs/language/02-stores.md`, and
 `docs/language/04-grammar.md`.  No `formal/` work.
