@@ -141,12 +141,28 @@ enum ScalarError {
     Invalid(String),
 }
 
+/// The text of a `string` or enum value as the language holds it: free of
+/// code points unassigned in the pinned Unicode version, and in NFC
+/// (ADR 0054).  Normalizing is not an error: payloads that differ only in
+/// normalization decode to the same value, so to the same row and key.
+fn decode_text(s: &str) -> Result<String, ScalarError> {
+    use mensura_syntax::unicode;
+    if let Some(c) = unicode::first_unassigned(s) {
+        let (major, minor, _) = unicode::UNICODE_VERSION;
+        return Err(ScalarError::Invalid(format!(
+            "contains {}, a code point unassigned in Unicode {major}.{minor}",
+            unicode::code_point(c)
+        )));
+    }
+    Ok(unicode::to_nfc(s))
+}
+
 /// Check one scalar against a column type.
 fn decode_scalar(scalar: &Scalar, ty: &ColumnType) -> Result<Value, ScalarError> {
     use ScalarError::{Expected, Invalid};
     match ty {
         ColumnType::String => match scalar {
-            Scalar::Text(s) => Ok(Value::String(s.clone())),
+            Scalar::Text(s) => decode_text(s).map(Value::String),
             _ => Err(Expected("a string")),
         },
         ColumnType::Int => match scalar {
@@ -182,9 +198,17 @@ fn decode_scalar(scalar: &Scalar, ty: &ColumnType) -> Result<Value, ScalarError>
                 .map_err(Invalid),
             _ => Err(Expected("an RFC 3339 timestamp string")),
         },
+        // The declared variants are NFC (the lexer normalizes literals), so
+        // the payload is normalized before it is matched against them.
         ColumnType::Enum { variants, .. } => match scalar {
-            Scalar::Text(s) if variants.iter().any(|v| v == s) => Ok(Value::Enum(s.clone())),
-            Scalar::Text(_) => Err(Expected("one of the enum's declared variants")),
+            Scalar::Text(s) => {
+                let s = decode_text(s)?;
+                if variants.contains(&s) {
+                    Ok(Value::Enum(s))
+                } else {
+                    Err(Expected("one of the enum's declared variants"))
+                }
+            }
             _ => Err(Expected("a string naming an enum variant")),
         },
     }
@@ -455,6 +479,57 @@ mod tests {
         r.insert("status".into(), Scalar::Text("sideways".into()));
         let e = decode_record(&s, &r, 1).expect_err("bad variant");
         assert!(e.message.contains("declared variants"), "{e}");
+    }
+
+    const ACCENTED: &str = "
+        unit Shop { name: string }
+        enum Kind { \"caf\u{e9}\" \"bar\" }
+        registry shops {
+          unit { Shop }
+          attr { kind: Kind  note: string? }
+        }
+    ";
+
+    fn shop(name: &str, kind: &str) -> Record {
+        Record::from([
+            ("name".into(), Scalar::Text(name.into())),
+            ("kind".into(), Scalar::Text(kind.into())),
+        ])
+    }
+
+    #[test]
+    fn composed_and_decomposed_payloads_decode_to_the_same_row_and_key() {
+        let s = schema(ACCENTED, "shops");
+        let composed = decode_record(&s, &shop("Jos\u{e9}", "caf\u{e9}"), 1).unwrap();
+        let decomposed = decode_record(&s, &shop("Jose\u{301}", "cafe\u{301}"), 2).unwrap();
+        assert_eq!(composed, decomposed);
+        // The key column holds the composed spelling.
+        assert_eq!(composed[0], Value::String("Jos\u{e9}".into()));
+        assert_eq!(composed[1], Value::Enum("caf\u{e9}".into()));
+    }
+
+    #[test]
+    fn an_unassigned_code_point_is_rejected_naming_field_and_code_point() {
+        let s = schema(ACCENTED, "shops");
+        let mut r = shop("ok", "bar");
+        r.insert("note".into(), Scalar::Text("a\u{378}b".into()));
+        let e = decode_record(&s, &r, 1).expect_err("unassigned");
+        assert!(e.message.contains("field `note`"), "{e}");
+        assert!(e.message.contains("U+0378"), "{e}");
+        assert!(e.message.contains("unassigned"), "{e}");
+        // A noncharacter is unassigned, in a key or an enum value as well.
+        let e = decode_record(&s, &shop("\u{FFFE}", "bar"), 1).expect_err("noncharacter");
+        assert!(e.message.contains("field `name`"), "{e}");
+        assert!(e.message.contains("U+FFFE"), "{e}");
+        let e = decode_record(&s, &shop("ok", "bar\u{FDD0}"), 1).expect_err("in enum");
+        assert!(e.message.contains("U+FDD0"), "{e}");
+    }
+
+    #[test]
+    fn a_private_use_code_point_is_accepted() {
+        let s = schema(ACCENTED, "shops");
+        let row = decode_record(&s, &shop("\u{E000}\u{F0000}", "bar"), 1).unwrap();
+        assert_eq!(row[0], Value::String("\u{E000}\u{F0000}".into()));
     }
 
     #[test]

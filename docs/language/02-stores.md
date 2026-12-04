@@ -117,6 +117,14 @@ Each attribute has a name and a type, exactly as in a shape
 `real`, `date`, ...) or a unit reference, in the same way unit key
 fields can be either.
 
+Every `string` value in a store, key or attribute, is in NFC, the
+composed Unicode form, and holds no code point unassigned in the
+toolchain's pinned Unicode version.  Ingestion normalizes text on the
+way in rather than rejecting it, so payloads that differ only in
+normalization land on the same row and the same key; the same holds for
+values naming an `enum` variant, whose declared spellings are NFC too
+(`docs/toolkit/05-ingestion.md`, `docs/decisions/0054-nfc-strings.md`).
+
 A value is **total** by default: in an observed row every attribute is
 known.  Marking the type with a trailing `?` makes the value
 **optional**, so it may be missing even when the row is present:

@@ -58,6 +58,19 @@ A backtick-delimited **template** (`` `{col}_z` ``) lexes to a single token
 carrying its raw inner text; the parser splits it into literal and `{param}`
 segments.  Template tokens appear only as shape attribute names.
 
+A **string literal** (`"in-progress"`) is delimited by double quotes and
+takes the escapes `\"`, `\\`, `\n`, `\t`, and `\r`.  The lexer converts its
+value to NFC, the composed Unicode form
+(`docs/decisions/0054-nfc-strings.md`): a literal typed with a decomposed
+`é` (`e` plus a combining acute) is the same value as one typed with the
+composed `é`.  This is normalization, not a diagnostic, since editors
+produce either form invisibly.  A literal containing a code point
+unassigned in the toolchain's pinned Unicode version (general category
+`Cn`, including the noncharacters) is a lexical error spanned at that code
+point; private-use code points are assigned and accepted.  The pinned
+version is recorded in `docs/toolkit/05-ingestion.md`, whose decoder holds
+ingested strings to the same rule.
+
 `ident` below is a lexer `Ident` token (UAX#31 identifier); `string` is a
 string literal and `template` a backtick template token.  Punctuation tokens
 (`{`, `}`, `(`, `)`, `:`, `,`) are as the lexer produces them.
@@ -272,8 +285,10 @@ as `x / s`.
   name is a type (PascalCase); its variants are **string literals**, so their
   values are explicit and may contain characters that are not valid
   identifiers (`"in-progress"`, spaces, accents), which also matches how
-  categorical values are stored and matched.  `enum` is a keyword only in
-  declaration position.
+  categorical values are stored and matched.  Variants are compared after
+  the lexer's NFC normalization, so two spellings of one variant that
+  differ only in normalization are a duplicate-variant error.  `enum` is a
+  keyword only in declaration position.
 - **`domain` is resolved.**  A unit-reference field flattens to dotted
   columns, and each `domain` entry resolves it into a `singletons` store of
   the referenced unit; the unit key-reference graph and the store `domain`
