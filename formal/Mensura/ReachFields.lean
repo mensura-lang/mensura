@@ -63,6 +63,15 @@ is `propagate_reach`.  `Reach.view` is the record at one split, and
 
 `Pipe.sound` closes them over every pipeline, and `Pipe.reach_sound` is the result.
 
+**Support names a side** (ADR 0050).  `SplitR.supported` is the side every row lies
+on, if any, so a table that reads the other side for values (the test part with a
+statistic fitted on the training part looked up into it) keeps its rows on its own
+side; `Pipe.reach_sound` states support with no hypothesis on the sides touched.
+`Pipe.partition_separated` is the corollary behind `require { confined P.p;
+supported P.p }`: a `p` table confined and supported on its side is unchanged by
+the rows a `q` table supported on the other side can hold, and no row of one
+agrees with a row of the other on all the fields the predicate reads.
+
 **Covered operators**: every operator the checker propagates reach through: stores,
 the sides of a split, `demote`, `promote`, `map_bags`, `flat_map`, `lookup`,
 `lookup_total`, `union`, `assume`, `completeness_check`, `closed`, `last`, `window`,
@@ -398,12 +407,23 @@ def Touched.of (b : Bool) : Touched := if b then .left else .right
 /-- `Touched::union`. -/
 def Touched.union (a b : Touched) : Touched := if a = b then a else .both
 
-/-- `SplitReach`. -/
+/-- `Touched::side`: the one side touched, if any, as the predicate's value that
+selects it. -/
+def Touched.side : Touched → Option Bool
+  | .left => some true
+  | .right => some false
+  | .both => none
+
+theorem Touched.side_of (b : Bool) : (Touched.of b).side = some b := by
+  cases b <;> rfl
+
+/-- `SplitReach`.  `supported = some b` says every row lies on the side `b` (the
+rows where the predicate is `b`), read through `reads` while they stay intact. -/
 structure SplitR (N S : Type) where
   roots : Finset S
   reads : Finset N
   touched : Touched
-  supported : Bool
+  supported : Option Bool
 
 /-- `Group`. -/
 inductive Group (N : Type) where
@@ -443,13 +463,14 @@ def merge (a b : Reach N S I) (rows : Bool) (aligned : I → Bool) : Reach N S I
   splits i := match a.splits i, b.splits i with
     | some sa, some sb => some { sa with
         touched := sa.touched.union sb.touched
-        supported := if rows then sa.supported && sb.supported else sa.supported }
+        supported := if rows then (if sa.supported = sb.supported then sa.supported else none)
+          else sa.supported }
     | some sa, none => some { sa with
         touched := if b.shares sa.roots && !aligned i then .both else sa.touched
-        supported := if rows then false else sa.supported }
+        supported := if rows then none else sa.supported }
     | none, some sb => some { sb with
         touched := if a.shares sb.roots then .both else sb.touched
-        supported := false }
+        supported := none }
     | none, none => none
   groups := a.groups ∪ b.groups
   gather := none
@@ -506,7 +527,7 @@ def split (r : Reach N S I) (i : I) (reads : Finset N) (b : Bool) : Reach N S I 
       ⟨r.roots, reads,
         if decide (reads ⊆ r.intact) && decide (∀ g ∈ r.groups, g.aligned reads = true)
         then .of b else .both,
-        decide (reads ⊆ r.intact)⟩) }
+        if reads ⊆ r.intact then some b else none⟩) }
 
 /-- `Reach::union`. -/
 def union (a b : Reach N S I) (sh : Shape N) : Reach N S I :=
@@ -532,7 +553,8 @@ def gatheredAlong (left right : Reach N S I) : Option N → Option N
 def alignedAt (left right : Reach N S I) (gathered : Option N) (i : I) : Bool :=
   match left.splits i, gathered with
   | some s, some f =>
-    decide (s.touched ≠ .both) && s.supported && (right.splits i).isNone && decide (s.reads ⊆ {f})
+    decide (s.touched ≠ .both) && decide (s.supported = s.touched.side) &&
+      (right.splits i).isNone && decide (s.reads ⊆ {f})
   | _, _ => false
 
 /-- `Reach::lookup`. -/
@@ -1067,10 +1089,12 @@ def OnSide (q : Rec N V → Bool) (F : Env N V S → Multiset (Rec N V)) : Prop 
   ∀ e, ∀ r ∈ F e, q r = true
 
 /-- `View.Sound` with sides over rows rather than keys: the round trip
-`demote f |> ... |> promote f` keeps a side on `f` while `f` is an attribute. -/
+`demote f |> ... |> promote f` keeps a side on `f` while `f` is an attribute.  As
+there, the support claim does not depend on the sides touched. -/
 def RSound (Ag : Env N V S → Env N V S → Prop) (v : View) (q : Rec N V → Bool)
     (F : Env N V S → Multiset (Rec N V)) : Prop :=
-  (v.touched = some .mine → Confined Ag F ∧ (v.supported = true → OnSide q F)) ∧
+  (v.touched = some .mine → Confined Ag F) ∧
+  (v.supported = true → OnSide q F) ∧
   (v.touched = none → v.shares = false → Confined Ag F)
 
 theorem Confined.map₂ {Ag : Env N V S → Env N V S → Prop} {F R : Env N V S → Multiset (Rec N V)}
@@ -1085,62 +1109,59 @@ theorem merge_sound {Ag : Env N V S → Env N V S → Prop} {a b : View} {q r : 
     (rowsFromOther aligned : Bool)
     (hrows : rowsFromOther = true → OnSide q F → OnSide r R → OnSide q' fun e => g (F e) (R e))
     (hleft : rowsFromOther = false → OnSide q F → OnSide q' fun e => g (F e) (R e))
-    (hal : aligned = true → a.supported = true ∧
+    (hal : aligned = true → a.touched = some .mine → a.supported = true ∧
       (Confined Ag F → OnSide q F → Confined Ag fun e => g (F e) (R e)))
     (ha : RSound Ag a q F) (hb : RSound Ag b r R) :
     RSound Ag (View.merge a b rowsFromOther aligned) q' fun e => g (F e) (R e) := by
-  obtain ⟨ha₁, ha₂⟩ := ha
-  obtain ⟨hb₁, hb₂⟩ := hb
+  obtain ⟨ha₁, has, ha₂⟩ := ha
+  obtain ⟨hb₁, hbs, hb₂⟩ := hb
   unfold View.merge
   rcases hta : a.touched with _ | ta <;> rcases htb : b.touched with _ | tb
-  · refine ⟨fun ht => by simp at ht, fun _ hs => ?_⟩
+  · refine ⟨fun ht => by simp at ht, fun hs => by simp at hs, fun _ hs => ?_⟩
     simp only [Bool.or_eq_false_iff] at hs
     exact Confined.map₂ g (ha₂ hta hs.1) (hb₂ htb hs.2)
-  · refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
+  · refine ⟨fun ht => ?_, fun hs => by simp at hs, fun ht => by simp at ht⟩
     cases hsa : a.shares
     · simp only [hsa, Option.some.injEq, Bool.false_eq_true, ite_false] at ht
       subst ht
-      exact ⟨Confined.map₂ g (ha₂ hta hsa) (hb₁ htb).1, fun hs => by simp at hs⟩
+      exact Confined.map₂ g (ha₂ hta hsa) (hb₁ htb)
     · simp [hsa] at ht
-  · refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
-    simp only [Option.some.injEq] at ht
-    by_cases hkeep : (b.shares && !aligned) = true
-    · simp [hkeep] at ht
-    · simp only [Bool.not_eq_true] at hkeep
-      simp only [hkeep] at ht
-      subst ht
-      have hF := ha₁ hta
-      refine ⟨?_, fun hs => ?_⟩
-      · cases hsb : b.shares
-        · exact Confined.map₂ g hF.1 (hb₂ htb hsb)
+  · refine ⟨fun ht => ?_, fun hs => ?_, fun ht => by simp at ht⟩
+    · simp only [Option.some.injEq] at ht
+      by_cases hkeep : (b.shares && !aligned) = true
+      · simp [hkeep] at ht
+      · simp only [Bool.not_eq_true] at hkeep
+        simp only [hkeep] at ht
+        subst ht
+        have hF := ha₁ hta
+        cases hsb : b.shares
+        · exact Confined.map₂ g hF (hb₂ htb hsb)
         · have hal' : aligned = true := by
             cases aligned
             · simp [hsb] at hkeep
             · rfl
-          obtain ⟨hsup, hconf⟩ := hal hal'
-          exact hconf hF.1 (hF.2 hsup)
-      · cases rowsFromOther
-        · exact hleft rfl (hF.2 hs)
-        · simp at hs
-  · refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
-    simp only [Option.some.injEq] at ht
-    obtain ⟨rfl, rfl⟩ := Touch.join_eq_mine ht
-    have hF := ha₁ hta
-    have hR := hb₁ htb
-    refine ⟨Confined.map₂ g hF.1 hR.1, fun hs => ?_⟩
-    cases rowsFromOther
-    · exact hleft rfl (hF.2 (by simpa using hs))
-    · simp only [ite_true, Bool.and_eq_true] at hs
-      exact hrows rfl (hF.2 hs.1) (hR.2 hs.2)
+          obtain ⟨hsup, hconf⟩ := hal hal' hta
+          exact hconf hF (has hsup)
+    · cases rowsFromOther
+      · exact hleft rfl (has hs)
+      · simp at hs
+  · refine ⟨fun ht => ?_, fun hs => ?_, fun ht => by simp at ht⟩
+    · simp only [Option.some.injEq] at ht
+      obtain ⟨rfl, rfl⟩ := Touch.join_eq_mine ht
+      exact Confined.map₂ g (ha₁ hta) (hb₁ htb)
+    · cases rowsFromOther
+      · exact hleft rfl (has (by simpa using hs))
+      · simp only [ite_true, Bool.and_eq_true] at hs
+        exact hrows rfl (has hs.1) (hbs hs.2)
 
 /-- A one-input stage carries the record. -/
 theorem unary_sound {Ag : Env N V S → Env N V S → Prop} {v : View} {q q' : Rec N V → Bool}
     {F : Env N V S → Multiset (Rec N V)} (f : Multiset (Rec N V) → Multiset (Rec N V))
     (hf : OnSide q F → OnSide q' fun e => f (F e)) (h : RSound Ag v q F) :
     RSound Ag v q' fun e => f (F e) :=
-  ⟨fun ht => ⟨fun e e' hag => by beta_reduce; rw [(h.1 ht).1 e e' hag],
-      fun hs => hf ((h.1 ht).2 hs)⟩,
-    fun ht hs e e' hag => by beta_reduce; rw [(h.2 ht hs) e e' hag]⟩
+  ⟨fun ht e e' hag => by beta_reduce; rw [(h.1 ht) e e' hag],
+    fun hs => hf (h.2.1 hs),
+    fun ht hs e e' hag => by beta_reduce; rw [(h.2.2 ht hs) e e' hag]⟩
 
 /-! ### The record of `reach.rs` at one split is a `View` -/
 
@@ -1153,11 +1174,14 @@ theorem rel_union (b₀ : Bool) (x y : Touched) :
     rel b₀ (x.union y) = (rel b₀ x).join (rel b₀ y) := by
   cases x <;> cases y <;> cases b₀ <;> rfl
 
+theorem rel_mine {b₀ : Bool} {t : Touched} (h : rel b₀ t = .mine) : t = Touched.of b₀ := by
+  cases t <;> cases b₀ <;> simp_all [rel, Touched.of]
+
 /-- `Reach` at the split `i₀`, from the side `b₀`, the split's input having the roots
-`roots₀`. -/
+`roots₀`: supported when `supported` names the side `b₀`. -/
 def Reach.view (r : Reach N S I) (i₀ : I) (b₀ : Bool) (roots₀ : Finset S) : View :=
   ⟨(r.splits i₀).map fun s => rel b₀ s.touched, r.shares roots₀,
-    ((r.splits i₀).map SplitR.supported).getD false⟩
+    ((r.splits i₀).map fun s => decide (s.supported = some b₀)).getD false⟩
 
 /-- **`View.merge` is `Reach::merge` at one split.** -/
 theorem Reach.view_merge {a b : Reach N S I} {i₀ : I} {b₀ : Bool} {roots₀ : Finset S}
@@ -1177,7 +1201,13 @@ theorem Reach.view_merge {a b : Reach N S I} {i₀ : I} {b₀ : Bool} {roots₀ 
       Option.getD_none]
   · rw [hB sb hb]; split_ifs <;> simp_all [rel]
   · rw [hA sa ha]; split_ifs <;> simp_all [rel]
-  · simp [rel_union]
+  · cases rows
+    · simp [rel_union]
+    · by_cases he : sa.supported = sb.supported
+      · simp [rel_union, he]
+      · have : ¬ (sa.supported = some b₀ ∧ sb.supported = some b₀) :=
+          fun h => he (h.1.trans h.2.symm)
+        simp_all [rel_union]
 
 theorem Reach.view_lookup (a b : Reach N S I) (proj : Option N) (sh : Shape N) (i₀ : I)
     (b₀ : Bool) (roots₀ : Finset S) :
@@ -1340,7 +1370,8 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
     RSound (Agree cat b₀ p₀ X₀) ((P.reach cat).view i₀ b₀ (X₀.reach cat).roots)
       (sideAt b₀ p₀ F₀ (P.reach cat)) (P.den cat)
   | store s, _, _ => by
-    refine ⟨fun ht => by simp [Reach.view, reach, Reach.root] at ht, fun _ hs e e' hag => ?_⟩
+    refine ⟨fun ht => by simp [Reach.view, reach, Reach.root] at ht,
+      fun hs => by simp [Reach.view, reach, Reach.root] at hs, fun _ hs e e' hag => ?_⟩
     have hs' : s ∉ (X₀.reach cat).roots := by
       simpa [Reach.view, reach, Reach.root, Reach.shares] using hs
     exact hag.2 s fun h => hs' ((inv cat X₀).row h)
@@ -1348,23 +1379,30 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
     by_cases hi : i = i₀
     · subst hi
       obtain ⟨rfl, rfl, rfl⟩ := hc.1 rfl
-      refine ⟨fun ht => ?_, fun ht => by
+      refine ⟨fun ht => ?_, fun hs => ?_, fun ht => by
         simp [Reach.view, reach, Reach.split] at ht⟩
-      simp only [Reach.view, reach, Reach.split, Function.update_self, Option.map_some,
-        Option.some.injEq] at ht
-      split_ifs at ht with hcond
-      · have hb : b = b₀ := by cases b <;> cases b₀ <;> simp_all [rel, Touched.of]
-        subst hb
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-        refine ⟨fun e e' hag => ?_, fun _ e y hy => ?_⟩
-        · show (x.den cat e).filter _ = (x.den cat e').filter _
+      · simp only [Reach.view, reach, Reach.split, Function.update_self, Option.map_some,
+          Option.some.injEq] at ht
+        split_ifs at ht with hcond
+        · have hb : b = b₀ := by cases b <;> cases b₀ <;> simp_all [rel, Touched.of]
+          subst hb
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+          intro e e' hag
+          show (x.den cat e).filter _ = (x.den cat e').filter _
           rw [filter_beq, filter_beq]
           exact along cat x hwf.2 (hp₀.beq b) hcond.1 hcond.2 hag.1
             fun s _ hs => hag.2 s hs
-        · simp only [sideAt, reach, Reach.split_intact, hcond.1, ite_true]
-          have hy' : y ∈ (x.den cat e).filter fun r => p r = b := hy
-          simpa using (Multiset.mem_filter.mp hy').2
-      · simp [rel] at ht
+        · simp [rel] at ht
+      · -- supported on `b₀`: the split reads intact fields and this is the side `b₀`,
+        -- whether or not it confines
+        simp only [Reach.view, reach, Reach.split, Function.update_self, Option.map_some,
+          Option.getD_some, decide_eq_true_eq] at hs
+        split_ifs at hs with hF
+        obtain rfl : b = b₀ := Option.some.inj hs
+        intro e y hy
+        simp only [sideAt, reach, Reach.split_intact, hF, ite_true]
+        have hy' : y ∈ (x.den cat e).filter fun r => p r = b := hy
+        simpa using (Multiset.mem_filter.mp hy').2
     · have hv : ((side i b p F x).reach cat).view i₀ b₀ (X₀.reach cat).roots =
           (x.reach cat).view i₀ b₀ (X₀.reach cat).roots := by
         simp only [Reach.view, reach, Reach.split, Function.update_of_ne (Ne.symm hi)]
@@ -1427,7 +1465,7 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
         _root_.Disjoint F ((r.shape cat).cols \ (r.shape cat).key) := fun hF =>
       (hdis.mono_right (hF.trans (intact_subset cat x))).symm
     refine merge_sound (fun L R => join total K kf ((r.shape cat).cols \ (r.shape cat).key) R L)
-      _ false _ (fun h => by simp at h) (fun _ h => ?_) (fun hal => ?_) ihx ihr
+      _ false _ (fun h => by simp at h) (fun _ h => ?_) (fun hal hta => ?_) ihx ihr
     · refine sideAt_transport b₀ p₀ F₀ hp₀ (by simp) (fun hF e y hy => ?_) h
       obtain ⟨z, hz, hyz⟩ := mem_join hy
       have hF' : F₀ ⊆ (x.reach cat).intact := by
@@ -1442,7 +1480,10 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
       obtain ⟨⟨⟨-, hsup⟩, hrn⟩, hreads⟩ := hal
       obtain ⟨-, hsr, -⟩ := splits_inv cat i₀ p₀ F₀ X₀ x hwx hc.2 s hsx
       rw [hsr] at hreads
-      refine ⟨by simp [Reach.view, hsx, hsup], fun hL hS => ?_⟩
+      have hof : s.touched = Touched.of b₀ := by
+        simp only [Reach.view, hsx, Option.map_some, Option.some.injEq] at hta
+        exact rel_mine hta
+      refine ⟨by simp [Reach.view, hsx, hsup, hof, Touched.side_of], fun hL hS => ?_⟩
       cases proj with
       | none => simp [Reach.gatheredAlong] at hga
       | some f' =>
@@ -1568,25 +1609,62 @@ theorem sound (hp₀ : Reads F₀ p₀) : ∀ P : Pipe N V S I, P.WF cat → Spl
 /-- **Soundness of reach, with no field-level hypothesis.**  For a well-typed pipeline
 `P`, if the checker records the split `i₀` (of `X₀` by `p₀`, read through `F₀`) as
 touching only its side `b₀`, then `P`'s table is the same in every two worlds that
-agree on that side; and if it also records the split as supported while `F₀` is still
-intact, every row of `P` lies on the side.  A pipeline whose reach does not record
-the split and shares no root with its input is the same in every such world too. -/
+agree on that side.  If it records the split as supported on `b₀` while `F₀` is still
+intact, every row of `P` lies on the side, whatever sides `P` touches: a table may
+read the other side for values and keep its rows on this one.  A pipeline whose
+reach does not record the split and shares no root with its input is the same in
+every such world too. -/
 theorem reach_sound {P : Pipe N V S I} (hwf : P.WF cat) (hc : SplitsAt i₀ p₀ F₀ X₀ P) :
     (∀ s, (P.reach cat).splits i₀ = some s → s.touched = Touched.of b₀ →
-      Confined (Agree cat b₀ p₀ X₀) (P.den cat) ∧
-      (s.supported = true → F₀ ⊆ (P.reach cat).intact → ∀ e, ∀ r ∈ P.den cat e, p₀ r = b₀)) ∧
+      Confined (Agree cat b₀ p₀ X₀) (P.den cat)) ∧
+    (∀ s, (P.reach cat).splits i₀ = some s → s.supported = some b₀ →
+      F₀ ⊆ (P.reach cat).intact → ∀ e, ∀ r ∈ P.den cat e, p₀ r = b₀) ∧
     ((P.reach cat).splits i₀ = none → _root_.Disjoint (P.reach cat).roots (X₀.reach cat).roots →
       Confined (Agree cat b₀ p₀ X₀) (P.den cat)) := by
-  refine ⟨fun s hs ht => ?_, fun _ hd e e' hag => den_congr cat P fun s hs =>
-    hag.2 s fun h => Finset.disjoint_left.mp hd hs ((inv cat X₀).row h)⟩
-  have hp₀ := (splits_inv cat i₀ p₀ F₀ X₀ P hwf hc s hs).2.2
-  have hmine : ((P.reach cat).view i₀ b₀ (X₀.reach cat).roots).touched = some .mine := by
-    simp only [Reach.view, hs, Option.map_some, ht]
-    cases b₀ <;> rfl
-  obtain ⟨hconf, hside⟩ := (sound cat i₀ b₀ p₀ F₀ X₀ hp₀ P hwf hc).1 hmine
-  refine ⟨hconf, fun hsup hF e r hr => ?_⟩
-  have := hside (by simp [Reach.view, hs, hsup]) e r hr
-  simpa [sideAt, hF] using this
+  refine ⟨fun s hs ht => ?_, fun s hs hsup hF e r hr => ?_,
+    fun _ hd e e' hag => den_congr cat P fun s hs =>
+      hag.2 s fun h => Finset.disjoint_left.mp hd hs ((inv cat X₀).row h)⟩
+  · have hp₀ := (splits_inv cat i₀ p₀ F₀ X₀ P hwf hc s hs).2.2
+    have hmine : ((P.reach cat).view i₀ b₀ (X₀.reach cat).roots).touched = some .mine := by
+      simp only [Reach.view, hs, Option.map_some, ht]
+      cases b₀ <;> rfl
+    exact (sound cat i₀ b₀ p₀ F₀ X₀ hp₀ P hwf hc).1 hmine
+  · have hp₀ := (splits_inv cat i₀ p₀ F₀ X₀ P hwf hc s hs).2.2
+    have := (sound cat i₀ b₀ p₀ F₀ X₀ hp₀ P hwf hc).2.1 (by simp [Reach.view, hs, hsup]) e r hr
+    simpa [sideAt, hF] using this
+
+/-- **Two parts of a partition are separated** (ADR 0050, `require { confined P.p;
+supported P.p }` beside `require { supported P.q }`).  Let `P` be the `p` table and
+`Q` the `q` table, over the same split `i₀` of `X₀` by `p₀` reading `F₀`, with `p` the
+side `b` and `q` the side `!b`, and a flow that does not let `q` into `p`.  If `P`
+touches only `b` (`confined P.p`), `P` is supported on `b` (`supported P.p`), `Q` on
+`!b` (`supported P.q`), and `F₀` stays intact in both, then:
+
+1. every row of `Q` lies on `!b`, and `P` is the same in any two worlds that agree on
+   the side `b` of the split's row roots (and on every other store): changing the rows
+   on `!b`, the only rows the `q` table can hold, leaves `P` unchanged;
+2. no row of `P` and row of `Q`, in any worlds, agree on all of `F₀`: the two tables
+   share no key at the fields the predicate reads. -/
+theorem partition_separated {P Q : Pipe N V S I} {b : Bool}
+    (hwfP : P.WF cat) (hcP : SplitsAt i₀ p₀ F₀ X₀ P)
+    (hwfQ : Q.WF cat) (hcQ : SplitsAt i₀ p₀ F₀ X₀ Q)
+    {s t : SplitR N S} (hs : (P.reach cat).splits i₀ = some s)
+    (ht : (Q.reach cat).splits i₀ = some t)
+    (hconf : s.touched = Touched.of b) (hsupP : s.supported = some b)
+    (hsupQ : t.supported = some (!b))
+    (hFP : F₀ ⊆ (P.reach cat).intact) (hFQ : F₀ ⊆ (Q.reach cat).intact) :
+    ((∀ e, ∀ r ∈ Q.den cat e, p₀ r = !b) ∧
+      ∀ e e', Agree cat b p₀ X₀ e e' → P.den cat e = P.den cat e') ∧
+    ∀ e e', ∀ r ∈ P.den cat e, ∀ r' ∈ Q.den cat e', ¬ ∀ n ∈ F₀, r n = r' n := by
+  have hp₀ := (splits_inv cat i₀ p₀ F₀ X₀ P hwfP hcP s hs).2.2
+  have hQ := (reach_sound cat i₀ (!b) p₀ F₀ X₀ hwfQ hcQ).2.1 t ht hsupQ hFQ
+  have hP := (reach_sound cat i₀ b p₀ F₀ X₀ hwfP hcP).2.1 s hs hsupP hFP
+  refine ⟨⟨hQ, (reach_sound cat i₀ b p₀ F₀ X₀ hwfP hcP).1 s hs hconf⟩,
+    fun e e' r hr r' hr' hagr => ?_⟩
+  have h1 := hP e r hr
+  have h2 := hQ e' r' hr'
+  have := hp₀ r r' hagr
+  cases b <;> simp_all
 
 end Pipe
 
