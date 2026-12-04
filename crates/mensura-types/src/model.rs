@@ -132,10 +132,14 @@ pub enum ColumnType {
     /// arithmetic is the torsor rules of ADR 0036 decision 4 (`instant`'s
     /// lands with the M5 windows slice, `date`'s is deferred).
     Instant,
-    /// A named enumerated type: its declared name and its string variants.
+    /// A named enumerated type: its declared name and its string variants,
+    /// in declaration order.  An `ordered` enum is totally ordered by that
+    /// declaration position, the first variant least; its values are never
+    /// ordered by their text (ADR 0055).
     Enum {
         name: String,
         variants: Vec<String>,
+        ordered: bool,
     },
 }
 
@@ -147,7 +151,8 @@ impl ColumnType {
     }
 
     /// Has a total order, supporting `< <= > >=` and `min`/`max`: `int`, the
-    /// `real`-backed domains, and the temporal points `date` and `instant`.
+    /// `real`-backed domains, the temporal points `date` and `instant`, and
+    /// an `ordered` enum (ADR 0055).
     pub fn is_orderable(&self) -> bool {
         matches!(
             self,
@@ -156,6 +161,7 @@ impl ColumnType {
                 | ColumnType::Quantity(_)
                 | ColumnType::Date
                 | ColumnType::Instant
+                | ColumnType::Enum { ordered: true, .. }
         )
     }
 
@@ -282,6 +288,12 @@ mod tests {
         let enum_t = ColumnType::Enum {
             name: "S".into(),
             variants: vec!["a".into()],
+            ordered: false,
+        };
+        let ordered_t = ColumnType::Enum {
+            name: "O".into(),
+            variants: vec!["low".into(), "medium".into(), "high".into()],
+            ordered: true,
         };
         // real: orderable + numeric, but not equatable, so not key-eligible.
         assert!(ColumnType::Real.is_orderable() && ColumnType::Real.is_numeric());
@@ -300,6 +312,11 @@ mod tests {
         assert!(ColumnType::String.is_equatable() && !ColumnType::String.is_orderable());
         // enum: the only finite-enumerable domain; key-eligible.
         assert!(enum_t.is_enumerable() && enum_t.is_key_eligible());
+        // An unordered enum is not orderable; an ordered one is, and stays
+        // enumerable and key-eligible, but never numeric.
+        assert!(!enum_t.is_orderable());
+        assert!(ordered_t.is_orderable() && !ordered_t.is_numeric());
+        assert!(ordered_t.is_enumerable() && ordered_t.is_key_eligible());
         // bool: key-eligible but not spreadable.
         assert!(ColumnType::Bool.is_key_eligible() && !ColumnType::Bool.is_enumerable());
     }

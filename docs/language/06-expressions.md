@@ -472,6 +472,34 @@ validates the literal against the type's variant set, so `== "activ"` is
 a compile error.  The declaration form is grammar-level and is specified
 in `04-grammar.md`; it replaces the earlier inline `enum(...)` type.
 
+An enum is equatable, key-eligible, and enumerable, but not orderable:
+its variants are categories with no order between them.  An ordinal
+category (a Likert scale, a severity, an education level) is declared
+`ordered`, and its order is the declaration order, the first variant
+least (ADR 0055):
+
+```
+enum Severity ordered { "low" "medium" "high" }
+```
+
+An ordered enum is orderable: `< <= > >=`, `` `<<` ``/`` `>>` ``,
+`bag.min`/`bag.max`, `desc`, a `scan` order key, and `last` all apply.
+Both operands are the same enum type, and a string literal operand is
+checked against the variants as under `==`, so `r.severity >= "medium"`
+typechecks and `>= "meduim"` does not.  The order is never the text's:
+as strings `"high" < "low" < "medium"`, but here `"low" < "medium" <
+"high"`, and the runtime compares by declaration position everywhere it
+orders.  Comparing an unordered enum with `<` (or reducing it with
+`bag.max`) is an error whose message suggests adding `ordered`.
+
+An ordered enum has no arithmetic, no `sum`, and no conversion to `int`:
+a distance between levels is not meaningful on an ordinal scale, and a
+program that wants a numeric score writes the mapping out with `if`.
+Because the order is part of the type, reordering the variants of an
+ordered enum, or adding or removing the marker, is a change to every
+store that uses it, and the schema guard refuses it like any other store
+edit (`docs/toolkit/06-serving.md`).
+
 ## Worked examples
 
 An authorization predicate (boolean result, context exposes `principal`):

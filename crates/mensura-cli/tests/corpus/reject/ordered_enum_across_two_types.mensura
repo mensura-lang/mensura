@@ -1,0 +1,22 @@
+// Rejected at resolve (typing): both operands of a comparison must be the
+// same enum type (ADR 0055 decision 2).  Two ordered enums are each ordered
+// by their own declaration, so there is no order between their values, even
+// where the variant texts coincide.
+enum Severity ordered { "low" "medium" "high" }
+enum Priority ordered { "low" "high" }
+
+unit Report {
+  id: string
+}
+
+store reports {
+  unit { Report }
+  attr {
+    severity: Severity
+    priority: Priority
+  }
+}
+
+view bad {
+  reports |> flat_map |_, r| if r.severity < r.priority then r else ()
+}

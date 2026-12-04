@@ -2260,6 +2260,7 @@ fn eval_tl_name(id: &Ident, env: &TlEnv) -> Result<TlValue, ResolveError> {
             Ok(TlValue::Plain(ColumnType::Enum {
                 name: e.name.name.clone(),
                 variants: e.variants.iter().map(|v| v.value.clone()).collect(),
+                ordered: e.ordered,
             }))
         }
         // A unit reference is only meaningful as the *whole* type of a key
@@ -2840,10 +2841,31 @@ mod tests {
                     &ColumnType::Enum {
                         name: "Status".into(),
                         variants: vec!["active".into(), "inactive".into()],
+                        ordered: false,
                     },
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn ordered_enum_resolves_with_its_declaration_order() {
+        let src = r#"
+            enum Severity ordered { "low" "medium" "high" }
+            unit Ticket { id: string }
+            store tickets { unit { Ticket } attr { severity: Severity } }
+        "#;
+        let schemas = resolve_str(src).expect("should resolve");
+        let ty = &schemas[0].columns[1].ty;
+        assert_eq!(
+            ty,
+            &ColumnType::Enum {
+                name: "Severity".into(),
+                variants: vec!["low".into(), "medium".into(), "high".into()],
+                ordered: true,
+            }
+        );
+        assert!(ty.is_orderable());
     }
 
     #[test]

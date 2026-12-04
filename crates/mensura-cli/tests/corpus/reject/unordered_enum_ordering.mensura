@@ -1,0 +1,18 @@
+// Rejected at resolve (typing): an enum without the `ordered` marker is
+// equatable but not orderable, so `<` on it is an error, and the diagnostic
+// suggests declaring it `ordered` (ADR 0055 decision 3).  Its text order
+// ("high" < "low" < "medium") is never a fallback.
+enum Severity { "low" "medium" "high" }
+
+unit Report {
+  id: string
+}
+
+store reports {
+  unit { Report }
+  attr { severity: Severity }
+}
+
+view bad {
+  reports |> flat_map |_, r| if r.severity < "high" then r else ()
+}

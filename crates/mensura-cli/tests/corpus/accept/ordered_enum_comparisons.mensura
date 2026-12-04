@@ -1,0 +1,43 @@
+// Accepted: an `ordered` enum is orderable by declaration position, the
+// first variant least (ADR 0055).  It compares with `<`-family operators,
+// against another value of the same enum or a string literal checked
+// against its variants; it takes `<<`/`>>`, reduces with `bag.max`, and
+// orders a scan.  As text, "high" < "low" < "medium"; the declared order is
+// what every one of these follows.
+import bag
+import series
+
+enum Severity ordered { "low" "medium" "high" }
+
+unit Report {
+  team: string
+  id:   string
+}
+
+registry reports {
+  unit { Report }
+  attr {
+    severity: Severity
+    note:     string
+  }
+}
+
+view serious {
+  reports |> flat_map |_, r| if r.severity >= "medium" then r else ()
+}
+
+view capped {
+  reports |> flat_map |_, r| (.severity = r.severity << "medium")
+}
+
+view worst_per_team {
+  reports |> demote id
+          |> assume { complete }
+          |> map_bags |_, b| (.worst = bag.max b.severity, .mildest = bag.min b.severity)
+}
+
+view mildest_note {
+  reports |> demote id
+          |> assume { arranged }
+          |> map_bags |_, b| (.first = series.first_value (|r| r.note) (|r| r.severity) b)
+}

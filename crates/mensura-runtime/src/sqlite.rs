@@ -938,6 +938,7 @@ fn render_point(ty: &ColumnType, point: i64) -> String {
 fn describe_value(v: &Value) -> String {
     match v {
         Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+        Value::OrderedEnum(e) => e.text().to_string(),
         Value::Int(n) => n.to_string(),
         Value::Real(x) => x.to_string(),
         Value::Bool(b) => b.to_string(),
@@ -1020,6 +1021,9 @@ fn encode(value: &Value) -> rusqlite::types::Value {
         Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Sql::Text(s.clone())
         }
+        // Stored as its text: the order is the type's, not the storage's
+        // (ADR 0055 decision 4).
+        Value::OrderedEnum(e) => Sql::Text(e.text().to_string()),
         Value::Int(i) => Sql::Integer(*i),
         Value::Real(r) => Sql::Real(*r),
         Value::Bool(b) => Sql::Integer(i64::from(*b)),
@@ -2097,6 +2101,39 @@ mod tests {
         assert_eq!(tables, vec!["persons".to_string()]);
         assert_eq!(stored, fingerprint);
         assert_ne!(program, fingerprint);
+        assert_eq!(
+            db.guard_program(&resolve(src)).unwrap(),
+            GuardOutcome::Verified { fingerprint }
+        );
+    }
+
+    #[test]
+    fn the_guard_refuses_a_reordered_or_reclassified_ordered_enum() {
+        // A changed order would silently change the meaning of every
+        // comparison over the stored data, so it is a store change.
+        let src = r#"
+            unit Ticket { id: string }
+            enum Severity ordered { "low" "medium" "high" }
+            store tickets {
+              unit { Ticket }
+              attr { severity: Severity }
+            }
+        "#;
+        let mut db = SqliteBackend::open_in_memory().unwrap();
+        let GuardOutcome::Created { fingerprint } = db.guard_program(&resolve(src)).unwrap() else {
+            panic!("expected creation");
+        };
+        let edits = [
+            src.replace(r#""low" "medium" "high""#, r#""medium" "low" "high""#),
+            src.replace("Severity ordered {", "Severity {"),
+        ];
+        for edited in &edits {
+            let outcome = db.guard_program(&resolve(edited)).unwrap();
+            let GuardOutcome::Mismatch { tables, .. } = outcome else {
+                panic!("expected a mismatch for {edited}, got {outcome:?}");
+            };
+            assert_eq!(tables, vec!["tickets".to_string()]);
+        }
         assert_eq!(
             db.guard_program(&resolve(src)).unwrap(),
             GuardOutcome::Verified { fingerprint }

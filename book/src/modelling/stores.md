@@ -66,6 +66,29 @@ A `status` value must be one of the three variants; anything else is a type
 error.  When the store is created, the column is stored as text constrained to
 those values.
 
+The variants of a plain `enum` are categories with no order between them, so
+a status can be compared with `==` but not with `<`.  When the categories
+*are* ranked (a severity, a satisfaction score, an education level), mark the
+declaration `ordered`.  The order is the order the variants are written in,
+the first least:
+
+```mensura
+{{#include ../examples/enum-severity.mensura}}
+```
+
+`r.severity >= "medium"` keeps the medium and high tickets.  The comparison
+follows the declaration, not the spelling: as text, `"high"` would sort
+before `"low"`, but a `Severity` never compares as text.  The literal is
+checked against the variants, so a typo such as `"meduim"` is a type error,
+and `bag.max` over a team's tickets gives its most severe one.  Ordering an
+enum that is not marked `ordered` is a type error that suggests adding the
+marker.
+
+The order is part of the type.  Reordering the variants, or adding or
+removing `ordered`, changes the meaning of every comparison over data already
+stored, so a running service refuses the edit like any other change to a
+store.
+
 ## Stores of compound units
 
 When a unit's key references other units (a [compound unit](units.md)), a

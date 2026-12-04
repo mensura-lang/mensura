@@ -5,6 +5,8 @@
 //! positional: its values follow the table's column order (key columns
 //! first, then attributes).
 
+use std::sync::Arc;
+
 /// A single runtime value.  `Missing` is the runtime image of ADR 0010's
 /// optional (`?`) values and round-trips with SQL `NULL`; the checker
 /// guarantees a total column never holds it.
@@ -22,7 +24,45 @@ pub enum Value {
     Instant(String),
     /// The variant literal of a named enum.
     Enum(String),
+    /// A variant of an `ordered` enum inside the evaluator, carrying its
+    /// declaration position so every comparison orders by that position
+    /// and never by the text (ADR 0055 decision 4).  The evaluator ranks a
+    /// store's values on the way in and hands [`Value::Enum`] text back
+    /// out, so storage and the wire only ever see the variant text.
+    OrderedEnum(OrderedEnum),
     Missing,
+}
+
+/// A variant of an `ordered` enum: the enum's variants in declaration order
+/// and this value's index among them, which is its rank.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrderedEnum {
+    variants: Arc<[String]>,
+    index: usize,
+}
+
+impl OrderedEnum {
+    /// The variant `text` of the enum whose variants are `variants`, or
+    /// `None` if `text` is not one of them.
+    pub fn new(variants: Arc<[String]>, text: &str) -> Option<OrderedEnum> {
+        let index = variants.iter().position(|v| v == text)?;
+        Some(OrderedEnum { variants, index })
+    }
+
+    /// Another variant of the same enum, by its text.
+    pub fn sibling(&self, text: &str) -> Option<OrderedEnum> {
+        OrderedEnum::new(self.variants.clone(), text)
+    }
+
+    /// The variant text, as stored.
+    pub fn text(&self) -> &str {
+        &self.variants[self.index]
+    }
+
+    /// The declaration position, the first variant least.
+    pub fn rank(&self) -> usize {
+        self.index
+    }
 }
 
 impl Value {
@@ -37,6 +77,7 @@ impl Value {
     pub fn grain_key(&self) -> String {
         match self {
             Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+            Value::OrderedEnum(e) => e.text().to_string(),
             Value::Int(n) => n.to_string(),
             Value::Real(x) => x.to_string(),
             Value::Bool(b) => b.to_string(),
