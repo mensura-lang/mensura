@@ -46,7 +46,7 @@ conformance clause, and a **block** that hosts the pipeline:
 ```mensura
 view feature_window : Tabular[Machine] {
   let base = readings |> promote machine;
-  base |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] (#b), .temp_max = bag.max b.temperature)
+  base |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)
 }
 ```
 
@@ -180,7 +180,7 @@ view busy_days {
 view machine_temperature : Tabular[Machine] {
   readings
   |> promote machine
-  |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] (#b), .temp_max = bag.max b.temperature)
+  |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)
 }
 ```
 

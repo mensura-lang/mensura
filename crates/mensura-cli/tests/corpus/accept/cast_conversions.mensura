@@ -35,6 +35,6 @@ view mean_hours {
   readings
     |> assume { complete }
     |> map_bags |k, b| (
-         .mean = bag.sum (cast[real] b.hours) / cast[real] (#b)
+         .mean = bag.sum (cast[real] b.hours) / cast[real] #b
        )
 }

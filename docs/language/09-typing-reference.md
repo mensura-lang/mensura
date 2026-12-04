@@ -542,7 +542,7 @@ table, and the table extends by decision record, never by a call site.
 row of the table; `bag.count_if` takes a predicate first and becomes one
 once it is applied.  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] (#b)`).
+`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] #b`).
 
 **`#` is cardinality**, replacing `count`: `#b` is the fiber's row count.
 Unlike the value reductions it does not demand a total bag, since it never

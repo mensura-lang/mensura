@@ -2576,7 +2576,7 @@ mod tests {
             "(app cast[int? exact] x)"
         );
         assert_eq!(sexpr(&expr("x |> cast[real]")), "(|> x cast[real])");
-        assert_eq!(sexpr(&expr("cast[real] (#b)")), "(app cast[real] (# b))");
+        assert_eq!(sexpr(&expr("cast[real] #b")), "(app cast[real] (# b))");
         // The parser never learns the word: any name takes brackets here,
         // and the checker decides which heads accept them.
         assert_eq!(sexpr(&expr("f[int] x")), "(app f[int] x)");

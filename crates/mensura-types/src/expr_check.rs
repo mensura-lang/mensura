@@ -460,7 +460,7 @@ pub fn combiner_has_identity(op: BinOp) -> bool {
 ///   one such closure.
 ///
 /// Everything else, compound expressions included, has no single combiner and
-/// gets no entry.  That is the whole rule: `(bag.sum b.v) / cast[real] (#b)` is
+/// gets no entry.  That is the whole rule: `(bag.sum b.v) / cast[real] #b` is
 /// two folds joined by a division, and filling its parts from their
 /// identities would compute `0 / 0.0`, so absence is the honest answer and
 /// the caller makes the column optional.
@@ -1078,8 +1078,8 @@ fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<Strin
             ),
         },
         "mean" => match &proj {
-            Some((g, c)) => format!("`bag.sum {g}.{c} / cast[real] (#{g})`{import}"),
-            None => format!("`bag.sum b.x / cast[real] (#b)`{import}"),
+            Some((g, c)) => format!("`bag.sum {g}.{c} / cast[real] #{g}`{import}"),
+            None => format!("`bag.sum b.x / cast[real] #b`{import}"),
         },
         // `to_real` retired with the one conversion form (ADR 0053,
         // Decision 6).  Its only row was `int` to `real`, so the
@@ -3433,7 +3433,7 @@ mod tests {
         // `mean` is gone; it is recovered from sum, `#`, and a cast.
         assert!(ty_of(&ctx, "mean b.temperature").is_err());
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.temperature / cast[real] (#b)"),
+            ty_of(&ctx, "bag.sum b.temperature / cast[real] #b"),
             Ok(total(ColumnType::Real))
         );
     }
@@ -3568,7 +3568,7 @@ mod tests {
             ("sum b.size", "`bag.sum b.size`"),
             (
                 "mean b.temperature",
-                "`bag.sum b.temperature / cast[real] (#b)`",
+                "`bag.sum b.temperature / cast[real] #b`",
             ),
         ] {
             let msg = hint(&ctx, src);
@@ -4416,7 +4416,7 @@ mod tests {
         );
         // A mean-style ratio: dimensioned sum over a dimensionless count.
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.kelvin_reading / cast[real] (#b)"),
+            ty_of(&ctx, "bag.sum b.kelvin_reading / cast[real] #b"),
             Ok(total(quantity("temperature")))
         );
     }

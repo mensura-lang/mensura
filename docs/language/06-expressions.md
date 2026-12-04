@@ -386,7 +386,7 @@ bridges either gap:
   bindings in the `bag` module rather than
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
-  `bag.sum b.x / cast[real] (#b)`.  Each returns a single value.  A literal
+  `bag.sum b.x / cast[real] #b`.  Each returns a single value.  A literal
   is a single value.
 
 So a bag is always collapsed deliberately, by reduction
