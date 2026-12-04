@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): int to real is exact, so a rounding mode
+// is inapplicable (ADR 0053, Decision 3).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { hours: int }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.x = cast[real, round] r.hours)
+}

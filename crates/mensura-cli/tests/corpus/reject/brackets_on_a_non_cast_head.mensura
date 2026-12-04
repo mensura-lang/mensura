@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): only `cast` takes bracketed type
+// arguments; any other head is applied by juxtaposition (ADR 0053,
+// Decision 7).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { hours: int }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.x = desc[int] r.hours)
+}

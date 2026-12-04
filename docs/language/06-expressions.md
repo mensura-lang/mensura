@@ -290,6 +290,46 @@ result outside the representable range (years 0001-9999) is likewise an
 error.  The extents that matter most are const expressions, so the M5
 windows slice moves their check to compile time (ADR 0030).
 
+### Conversions: `cast` (ADR 0053)
+
+Typing is strict, with no implicit `int`/`real` coercion, so a
+conversion is always written.  It has one form, `cast[T] x`, or
+`cast[T, mode] x` when there is more than one way to convert.  The
+bracket holds only compile-time choices (the target type, then a mode
+name); the operand is an ordinary argument, so `x |> cast[real]` is the
+same cast.  The table is closed:
+
+| From to | Form | Notes |
+|---|---|---|
+| `int` to `real` | `cast[real] n` | total; exact up to 2^53 |
+| `real` to `int` | `cast[int, m] x` | `m` is `floor`, `ceil`, `trunc`, `round`, or `round_even` |
+| `real` to `int?` | `cast[int?, exact] x` | missing unless `x` is a whole number |
+
+`round` rounds half away from zero (`2.5` is `3`, `-2.5` is `-3`);
+`round_even` rounds half to even (`2.5` is `2`, `0.5` is `0`).  A
+rounded value outside the `int` range is an evaluation error.
+
+The bracket's type is the result type, `?` included.  A conversion that
+can fail must say so: `cast[int, exact]` is an error asking for
+`cast[int?, exact]`, and a total conversion takes no `?`.  A missing or
+inapplicable mode is an error listing the valid ones.  An optional
+operand lifts as for every operator (`cast[real]` of an `int?` is a
+`real?`), and over a bag the cast applies element-wise.
+
+Three things are never a cast:
+
+- **Dimensions.**  A quantity is made with `x * si.km` and read as a
+  number with `d / si.km` (`11-physical-units.md`).
+- **Text.**  Converting to or from `string` is the job of a
+  format-and-parse pair, not yet specified.  The name `parse` is kept
+  for it; today it is unknown.
+- **`bool` to `int`.**  Counting true values is `bag.count_true` and
+  `bag.count_if`.
+
+Only `cast` takes bracketed arguments; any other head is applied by
+juxtaposition.  The former `to_real` is retired: `cast[real]` replaces
+it, and the old spelling is rejected with a hint naming the new one.
+
 ## Cardinality and missing values
 
 A table keys a **multiset of nested rows**: at a key there may be no row
@@ -346,7 +386,7 @@ bridges either gap:
   bindings in the `bag` module rather than
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
-  `bag.sum b.x / to_real (#b)`.  Each returns a single value.  A literal
+  `bag.sum b.x / cast[real] #b`.  Each returns a single value.  A literal
   is a single value.
 
 So a bag is always collapsed deliberately, by reduction
@@ -490,15 +530,15 @@ empty collection `()` drops a row, the value row `r` keeps it; ADR 0015):
   as those sites are specified, not by this document.  What is settled is the
   **initial environment**, which ADR 0031 Decision 8 made small: the seven
   intrinsic base units (`second`, `meter`, `kilogram`, `ampere`, `kelvin`,
-  `mole`, `candela`), the reduction primitives `fold` and `map`, `to_real`,
+  `mole`, `candela`), the reduction primitives `fold` and `map`, `cast`,
   and the pipeline operations.  Nothing else, and in particular no aggregate
   vocabulary: those are const bindings in the `bag` module and must be
   imported, so ADR 0027 Decision 4's "nothing else is in scope that you did
   not import" holds without exception.  Top-level `let` bindings and imported
   module members join the context the same way
-  (`11-physical-units.md`, `12-modules-and-imports.md`).  `to_real` is the one
-  remaining word-builtin that is neither a primitive nor a pipeline
-  operation; by the same logic it belongs in a future `math` module.
+  (`11-physical-units.md`, `12-modules-and-imports.md`).  `cast`
+  (ADR 0053) is the one word-builtin that is neither a primitive nor a
+  pipeline operation.
 - **ADR follow-up.**  The authorization examples in
   `docs/decisions/0005-identity-and-authorization.md`, written today as
   `lookup(principal)` and `@auto(auth.id)`, are still to be re-spelled to

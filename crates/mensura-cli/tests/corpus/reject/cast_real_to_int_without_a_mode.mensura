@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): a cast from real to int loses the
+// fraction, so it must name how it rounds; the diagnostic lists the valid
+// modes (ADR 0053, Decision 3).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { load: real }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = cast[int] r.load)
+}

@@ -1,0 +1,40 @@
+// Accepted: the closed conversion table of `cast` (ADR 0053).  `int` to
+// `real` is total and takes no mode; `real` to `int` names its rounding
+// mode; `exact` can fail, so its target is `int?`.  An optional operand
+// lifts, a bag lifts element-wise, and the pipe form is the same cast.
+import bag
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    hours: int
+    load: real
+    spare: real?
+  }
+}
+
+view converted {
+  readings
+    |> flat_map |k, r| (
+         .hours_real = cast[real] r.hours,
+         .down = cast[int, floor] r.load,
+         .up = cast[int, ceil] r.load,
+         .toward_zero = cast[int, trunc] r.load,
+         .nearest = r.load |> cast[int, round],
+         .nearest_even = cast[int, round_even] r.load,
+         .whole = cast[int?, exact] r.load,
+         .spare_whole = cast[int, round] r.spare
+       )
+}
+
+view mean_hours {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+         .mean = bag.sum (cast[real] b.hours) / cast[real] #b
+       )
+}

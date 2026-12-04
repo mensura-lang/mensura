@@ -280,8 +280,11 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         // shrinks with the intrinsics, and covers only what is still ambient.
         // ADR 0031 Decision 7 adds the ordered primitives and the `desc` order
         // marker; the derived window vocabulary (`cumsum`, `lag`, ...) stays out,
-        // since it lives in the bundled `series` module.
-        const EXPR_BUILTINS: [&str; 6] = ["to_real", "fold", "map", "scan", "prescan", "desc"];
+        // since it lives in the bundled `series` module.  ADR 0053 retires
+        // `to_real` (an ordinary name again, like the aggregates) and adds
+        // `cast`, whose bracketed head is never looked up but must not be
+        // shadowed by a binding a reader would mistake for it.
+        const EXPR_BUILTINS: [&str; 6] = ["cast", "fold", "map", "scan", "prescan", "desc"];
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
                 format!(
@@ -4773,9 +4776,9 @@ mod tests {
     fn expression_builtins_cannot_be_redeclared() {
         // A binding that would shadow an ambient builtin in head position is
         // an error (ADR 0027, Decision 3).  The protection covers exactly
-        // what is still ambient, which after ADR 0031 Decision 8 is the
-        // primitives and `to_real`.
-        for name in ["to_real", "fold", "map"] {
+        // what is still ambient, which after ADR 0031 Decision 8 and
+        // ADR 0053 is the primitives and `cast`.
+        for name in ["cast", "fold", "map"] {
             let errs = errors(&format!("let {name} {{ |x| x }}"));
             assert!(
                 errs.iter().any(|e| e
@@ -4789,7 +4792,8 @@ mod tests {
         // to users (ADR 0031, Decision 8, and its "Positive" consequence).
         // `docs/language/03-shapes.md`'s `let count = ...` example is legal
         // again because of exactly this.
-        for name in ["sum", "min", "max", "count", "any", "all"] {
+        // `to_real` joined them when `cast` replaced it (ADR 0053).
+        for name in ["sum", "min", "max", "count", "any", "all", "to_real"] {
             assert!(
                 resolve_str(&format!("let {name} {{ |x| x }}")).is_ok(),
                 "`{name}` should be an ordinary name now"

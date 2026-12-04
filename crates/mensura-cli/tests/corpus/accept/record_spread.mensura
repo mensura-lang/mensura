@@ -40,7 +40,7 @@ registry readings {
 
 // Add one column and keep the rest, the group `coordinator` among them.
 view weighted {
-  programs |> flat_map |k, r| (.weight = to_real r.credits * 1.5, ...r)
+  programs |> flat_map |k, r| (.weight = cast[real] r.credits * 1.5, ...r)
 }
 
 // Replace `credits` in place: both branches carry the same columns.

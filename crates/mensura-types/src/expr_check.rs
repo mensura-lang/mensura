@@ -7,7 +7,7 @@
 //! (equatable / orderable / numeric); typing is strict, with no `int`/`real`
 //! coercion. The `|>` pipe routes to the same application path as juxtaposition
 //! (ADR 0018, `docs/toolkit/01-application-checking.md`), over the intrinsics
-//! (`fold` and `map`, the reduction primitives of ADR 0031; `to_real`) and
+//! (`fold` and `map`, the reduction primitives of ADR 0031; `cast`, ADR 0053) and
 //! const functions (ADR 0030), whether named bare or qualified by a module: a
 //! function value applies by the saturated-or-error rule, and a const
 //! function's body re-types at each call site.  The derived reduction
@@ -460,7 +460,7 @@ pub fn combiner_has_identity(op: BinOp) -> bool {
 ///   one such closure.
 ///
 /// Everything else, compound expressions included, has no single combiner and
-/// gets no entry.  That is the whole rule: `(bag.sum b.v) / to_real(#b)` is
+/// gets no entry.  That is the whole rule: `(bag.sum b.v) / cast[real] #b` is
 /// two folds joined by a division, and filling its parts from their
 /// identities would compute `0 / 0.0`, so absence is the honest answer and
 /// the caller makes the column optional.
@@ -906,6 +906,8 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
                 expr.span,
             )])
         }
+        // A bracketed head written without its operand (ADR 0053).
+        ExprKind::TypeApp { head, args } => apply_type_app(ctx, head, args, &[], expr.span),
         _ => Err(vec![TypeError::new(
             "unsupported in this increment",
             expr.span,
@@ -963,14 +965,24 @@ fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
 /// `op x` are checked identically (ADR 0018,
 /// `docs/toolkit/01-application-checking.md`).
 ///
-/// The head may be a const function, a reduction primitive (`fold`, `map`), or
-/// `to_real`, and may be spelled bare or qualified by a module (`bag.max`,
-/// ADR 0031 Decision 8).  Only `to_real` is still 1-ary: the primitives are
-/// curried, so a partial application is an ordinary value.
+/// The head may be a const function, a reduction primitive (`fold`, `map`),
+/// `desc`, or a bracketed `cast[T]` (ADR 0053), and may be spelled bare or
+/// qualified by a module (`bag.max`, ADR 0031 Decision 8).  Only `desc` and
+/// `cast` are 1-ary: the primitives are curried, so a partial application is
+/// an ordinary value.
 fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty, Vec<TypeError>> {
     let (head, mut args) = flatten_app(op_expr);
     if let Some(input) = piped {
         args.push(input);
+    }
+    // A bracketed head (`cast[real]`, ADR 0053) is not a value to look up:
+    // its brackets carry compile-time choices, so it is typed on its own.
+    if let ExprKind::TypeApp {
+        head: name,
+        args: targs,
+    } = &head.kind
+    {
+        return apply_type_app(ctx, name, targs, &args, head.span);
     }
     // Resolve the head to a function value, whichever way it is spelled: a
     // bare name (ADR 0030) or a module member (`bag.max`, ADR 0031
@@ -991,7 +1003,7 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
         }
     };
     // The resolver forbids a binding that collides with a builtin, so a
-    // function head can never shadow `to_real` or an aggregate.
+    // function head can never shadow `cast` or a primitive.
     match head_ty {
         Some(Ty::Fn(closure)) => {
             return apply_closure(ctx, &head_name(head), closure, &args, head.span);
@@ -1015,11 +1027,8 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
             head.span,
         )]);
     };
-    if name == "to_real" {
-        return type_to_real(ctx, arg);
-    }
-    // `desc` is 1-ary and has no slots, so it shares `to_real`'s shape rather
-    // than becoming a `Builtin` (whose contract is a curried primitive with a
+    // `desc` is 1-ary and has no slots, so it is typed directly rather than
+    // becoming a `Builtin` (whose contract is a curried primitive with a
     // per-slot rule).
     if name == "desc" {
         return type_desc(ctx, arg);
@@ -1039,7 +1048,8 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 /// exists because an unqualified `sum b.x` is the single most likely thing an
 /// existing program says.  The suggestion uses the writer's own group and
 /// column when the argument is a plain projection, and asks for `import bag`
-/// only when it is missing.
+/// only when it is missing.  The retired conversion `to_real` shares the
+/// hint (ADR 0053, Decision 6), pointing at `cast[real]`.
 fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<String> {
     let import = bag_import_suffix(ctx);
     let proj = projection_of(ctx, arg);
@@ -1068,13 +1078,17 @@ fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<Strin
             ),
         },
         "mean" => match &proj {
-            Some((g, c)) => format!("`bag.sum {g}.{c} / to_real (#{g})`{import}"),
-            None => format!("`bag.sum b.x / to_real (#b)`{import}"),
+            Some((g, c)) => format!("`bag.sum {g}.{c} / cast[real] #{g}`{import}"),
+            None => format!("`bag.sum b.x / cast[real] #b`{import}"),
         },
+        // `to_real` retired with the one conversion form (ADR 0053,
+        // Decision 6).  Its only row was `int` to `real`, so the
+        // replacement is exact.
+        "to_real" => "`cast[real]`".to_string(),
         _ => return None,
     };
     Some(format!(
-        // ADR 0031.
+        // ADR 0031 (the aggregates), ADR 0053 (`to_real`).
         "`{name}` is no longer a builtin: it is {replacement}"
     ))
 }
@@ -1871,29 +1885,262 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
     }
 }
 
-/// `to_real` (ADR 0014): `int -> real` on a value, lifted element-wise over a
-/// bag (`bag<int> -> bag<real>`); totality is preserved.
-fn type_to_real(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
-    match type_expr(ctx, arg)? {
-        Ty::Value {
-            domain: ColumnType::Int,
-            opt,
-        } => Ok(Ty::Value {
-            domain: ColumnType::Real,
-            opt,
-        }),
-        Ty::Bag {
-            domain: ColumnType::Int,
-            opt,
-        } => Ok(Ty::Bag {
-            domain: ColumnType::Real,
-            opt,
-        }),
-        _ => Err(vec![TypeError::new(
-            "`to_real` converts an int value or bag",
-            arg.span,
+/// The rounding modes of a `real` to `int` cast (ADR 0053, Decision 3), in
+/// the order a diagnostic lists them.  `exact` is the fallible sibling and
+/// is listed separately, since it needs an `int?` target.
+const ROUNDING_MODES: [&str; 5] = ["floor", "ceil", "trunc", "round", "round_even"];
+
+/// Every mode name a `cast` accepts, as one diagnostic phrase.
+fn valid_int_modes() -> String {
+    let modes: Vec<String> = ROUNDING_MODES.iter().map(|m| format!("`{m}`")).collect();
+    format!(
+        "{} (as `cast[int, m]`), or `exact` (as `cast[int?, exact]`, missing \
+         unless the value is whole)",
+        modes.join(", ")
+    )
+}
+
+/// A bracketed head applied to `args` (ADR 0053, Decision 7).  Only `cast`
+/// accepts brackets today; `parse` is reserved for the text conversions and
+/// does not exist yet, so it is reported as unknown rather than as a name
+/// that never takes brackets.
+fn apply_type_app(
+    ctx: &Context,
+    head: &Ident,
+    targs: &[mensura_syntax::TypeExpr],
+    args: &[&Expr],
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    match head.name.as_str() {
+        "cast" => match args {
+            [arg] => type_cast(ctx, targs, arg, span),
+            [] => Err(vec![TypeError::new(
+                "`cast[...]` needs the value to convert, as in `cast[real] x`",
+                span,
+            )]),
+            _ => Err(vec![TypeError::new(
+                "`cast[...]` converts one value; anything that varies per row \
+                 is not part of a cast",
+                span,
+            )]),
+        },
+        "parse" => Err(vec![TypeError::new(
+            "unknown name `parse`".to_string(),
+            head.span,
+        )]),
+        other => Err(vec![TypeError::new(
+            format!(
+                "`{other}` does not take bracketed type arguments; only `cast` \
+                 does (apply `{other}` to its arguments by juxtaposition)"
+            ),
+            span,
         )]),
     }
+}
+
+/// `cast[T] x` and `cast[T, mode] x` (ADR 0053): the one conversion form,
+/// over a closed table of numeric rows.
+///
+/// - `int` to `real`: `cast[real] n`, total, no mode.
+/// - `real` to `int`: `cast[int, m] x`, `m` a rounding mode; out of range is
+///   an evaluation error, not a missing value, so the target is total.
+/// - `real` to `int?`: `cast[int?, exact] x`, missing unless whole.
+///
+/// The bracket's type is the result type, `?` included: a fallible row must
+/// say `?` and a total one must not, so the `?` always marks a conversion
+/// that can fail.  Optional input lifts as for every operator, and a bag
+/// lifts element-wise (the behaviour of the `to_real` it replaces).
+/// Dimensioned values, text, and `bool` are never cast; each gets a pointer
+/// to what to write instead.
+fn type_cast(
+    ctx: &Context,
+    targs: &[mensura_syntax::TypeExpr],
+    arg: &Expr,
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    use mensura_syntax::TypeKind;
+    let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
+    let (target, mode) = match targs {
+        [t] => (t, None),
+        [t, m] => (t, Some(m)),
+        _ => {
+            return err(
+                "`cast` takes a target type and at most one mode, as in \
+                 `cast[int, round] x`"
+                    .to_string(),
+                span,
+            );
+        }
+    };
+    // The mode is a bare name; anything else in its slot is a type written
+    // where a mode belongs.
+    let mode = match mode {
+        None => None,
+        Some(m) => match &m.kind {
+            TypeKind::Named(id) if m.optional.is_none() => Some(id),
+            _ => {
+                return err(
+                    "the second bracket argument of `cast` is a mode name, \
+                     such as `round`"
+                        .to_string(),
+                    m.span,
+                );
+            }
+        },
+    };
+    let TypeKind::Named(tname) = &target.kind else {
+        // ADR 0053, Decision 4.
+        return err(
+            "a dimensioned quantity is never cast: make one by multiplying by \
+             its unit (`x * si.km`)"
+                .to_string(),
+            target.span,
+        );
+    };
+    let fallible_target = target.optional.is_some();
+    let (domain, opt, bag) = match type_expr(ctx, arg)? {
+        Ty::Value { domain, opt } => (domain, opt, false),
+        Ty::Bag { domain, opt } => (domain, opt, true),
+        other => {
+            return err(
+                format!(
+                    "`cast` converts a value or a bag of values, found {}",
+                    describe_ty(&other)
+                ),
+                arg.span,
+            );
+        }
+    };
+    if let ColumnType::Quantity(dim) = &domain {
+        // ADR 0053, Decision 4.
+        return err(
+            format!(
+                "a dimensioned value ({}) is never cast: read it as a number by \
+                 dividing by a unit, as in `d / si.km`",
+                dim.type_name()
+            ),
+            arg.span,
+        );
+    }
+    let text = |at: Span| {
+        err(
+            "text is not converted by `cast`; formatting and parsing text are \
+             not available yet"
+                .to_string(),
+            at,
+        )
+    };
+    if domain == ColumnType::String {
+        return text(arg.span);
+    }
+    let result_domain = match (&domain, tname.name.as_str()) {
+        (_, "string") => return text(target.span),
+        // ADR 0053, Decision 5.
+        (ColumnType::Bool, "int") => {
+            return err(
+                "there is no cast from bool to int; count true values with \
+                 `bag.count_true` or `bag.count_if`"
+                    .to_string(),
+                span,
+            );
+        }
+        (ColumnType::Int, "int") | (ColumnType::Real, "real") => {
+            return err(
+                format!("the value is already {}; no cast is needed", tname.name),
+                span,
+            );
+        }
+        (ColumnType::Int, "real") => {
+            if let Some(m) = mode {
+                return err(
+                    format!(
+                        "`int` to `real` is exact and takes no mode, found `{}`; \
+                         write `cast[real]`",
+                        m.name
+                    ),
+                    m.span,
+                );
+            }
+            if fallible_target {
+                return err(
+                    "`int` to `real` cannot fail, so its target takes no `?`; \
+                     write `cast[real]`"
+                        .to_string(),
+                    target.span,
+                );
+            }
+            ColumnType::Real
+        }
+        (ColumnType::Real, "int") => {
+            let Some(m) = mode else {
+                return err(
+                    format!(
+                        "a cast from `real` to `int` must name how it rounds: {}",
+                        valid_int_modes()
+                    ),
+                    span,
+                );
+            };
+            if m.name == "exact" {
+                if !fallible_target {
+                    return err(
+                        "`exact` fails on a value that is not whole, so the \
+                         cast must say so: write `cast[int?, exact]`"
+                            .to_string(),
+                        target.span,
+                    );
+                }
+            } else if ROUNDING_MODES.contains(&m.name.as_str()) {
+                if fallible_target {
+                    return err(
+                        format!(
+                            "`{0}` always yields an int, so the target takes no \
+                             `?`; write `cast[int, {0}]`",
+                            m.name
+                        ),
+                        target.span,
+                    );
+                }
+            } else {
+                return err(
+                    format!(
+                        "unknown mode `{}` for a cast from `real` to `int`; the \
+                         valid modes are {}",
+                        m.name,
+                        valid_int_modes()
+                    ),
+                    m.span,
+                );
+            }
+            ColumnType::Int
+        }
+        (from, to) => {
+            return err(
+                format!(
+                    "there is no cast from {} to {to}; `cast` converts `int` to \
+                     `real` and `real` to `int`",
+                    domain_name(from)
+                ),
+                span,
+            );
+        }
+    };
+    let opt = if fallible_target {
+        Optionality::Optional
+    } else {
+        opt
+    };
+    Ok(if bag {
+        Ty::Bag {
+            domain: result_domain,
+            opt,
+        }
+    } else {
+        Ty::Value {
+            domain: result_domain,
+            opt,
+        }
+    })
 }
 
 fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
@@ -3183,10 +3430,10 @@ mod tests {
     #[test]
     fn mean_is_not_a_primitive() {
         let ctx = bag_ctx();
-        // `mean` is gone; it is recovered from sum/count/to_real.
+        // `mean` is gone; it is recovered from sum, `#`, and a cast.
         assert!(ty_of(&ctx, "mean b.temperature").is_err());
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.temperature / to_real (#b)"),
+            ty_of(&ctx, "bag.sum b.temperature / cast[real] #b"),
             Ok(total(ColumnType::Real))
         );
     }
@@ -3289,7 +3536,7 @@ mod tests {
             errs[0].message
         );
         // Any other bag is rejected too, with the generic wording.
-        let errs = ty_of(&ctx, "#(to_real b.size)").expect_err("a mapped bag");
+        let errs = ty_of(&ctx, "#(cast[real] b.size)").expect_err("a mapped bag");
         assert!(errs[0].message.contains("count the bag of rows itself"));
     }
 
@@ -3321,7 +3568,7 @@ mod tests {
             ("sum b.size", "`bag.sum b.size`"),
             (
                 "mean b.temperature",
-                "`bag.sum b.temperature / to_real (#b)`",
+                "`bag.sum b.temperature / cast[real] #b`",
             ),
         ] {
             let msg = hint(&ctx, src);
@@ -3886,18 +4133,145 @@ mod tests {
     }
 
     #[test]
-    fn to_real_converts_int_value_and_bag() {
+    fn cast_to_real_converts_int_value_and_bag() {
         let row = row_ctx();
-        assert_eq!(ty_of(&row, "to_real r.size"), Ok(total(ColumnType::Real)));
+        assert_eq!(
+            ty_of(&row, "cast[real] r.size"),
+            Ok(total(ColumnType::Real))
+        );
         let bag = bag_ctx();
         assert_eq!(
-            ty_of(&bag, "to_real b.size"),
+            ty_of(&bag, "cast[real] b.size"),
             Ok(Ty::Bag {
                 domain: ColumnType::Real,
                 opt: Optionality::Total
             })
         );
-        assert!(ty_of(&row, "to_real k.machine").is_err());
+        assert!(ty_of(&row, "cast[real] k.machine").is_err());
+    }
+
+    /// The first error message of a rejected expression.
+    fn cast_error(ctx: &Context, src: &str) -> String {
+        ty_of(ctx, src).expect_err(src)[0].message.clone()
+    }
+
+    #[test]
+    fn cast_from_real_to_int_names_its_mode() {
+        // ADR 0053, Decision 3: every rounding mode yields a total `int`,
+        // and `exact` an `int?`.
+        let row = row_ctx();
+        for mode in ["floor", "ceil", "trunc", "round", "round_even"] {
+            assert_eq!(
+                ty_of(&row, &format!("cast[int, {mode}] r.temperature")),
+                Ok(total(ColumnType::Int)),
+                "{mode}"
+            );
+        }
+        let int_opt = Ty::Value {
+            domain: ColumnType::Int,
+            opt: Optionality::Optional,
+        };
+        assert_eq!(ty_of(&row, "cast[int?, exact] r.temperature"), Ok(int_opt));
+        // A missing mode and an unknown one both list the valid modes.
+        for src in [
+            "cast[int] r.temperature",
+            "cast[int, nearest] r.temperature",
+        ] {
+            let msg = cast_error(&row, src);
+            assert!(
+                msg.contains("`floor`, `ceil`, `trunc`, `round`, `round_even`")
+                    && msg.contains("`cast[int?, exact]`"),
+                "{src}: {msg}"
+            );
+        }
+        // A mode in the type slot is not a mode.
+        assert!(cast_error(&row, "cast[int, round?] r.temperature").contains("mode name"));
+        assert!(cast_error(&row, "cast[int, round, floor] r.temperature").contains("at most one"));
+    }
+
+    #[test]
+    fn cast_question_mark_marks_exactly_the_fallible_rows() {
+        // ADR 0053, Decision 2: a fallible cast must say `?`, a total one
+        // must not.
+        let row = row_ctx();
+        assert!(
+            cast_error(&row, "cast[int, exact] r.temperature")
+                .contains("write `cast[int?, exact]`")
+        );
+        assert!(
+            cast_error(&row, "cast[int?, round] r.temperature")
+                .contains("write `cast[int, round]`")
+        );
+        assert!(cast_error(&row, "cast[real?] r.size").contains("write `cast[real]`"));
+        // `int` to `real` takes no mode.
+        assert!(cast_error(&row, "cast[real, floor] r.size").contains("takes no mode"));
+    }
+
+    #[test]
+    fn cast_lifts_an_optional_operand() {
+        // Optional in, optional out, as for every operator (ADR 0039).
+        let row = row_ctx();
+        let opt = |domain| Ty::Value {
+            domain,
+            opt: Optionality::Optional,
+        };
+        assert_eq!(
+            ty_of(&row, "cast[int, floor] r.peak"),
+            Ok(opt(ColumnType::Int))
+        );
+        assert_eq!(
+            ty_of(&row, "cast[int?, exact] r.peak"),
+            Ok(opt(ColumnType::Int))
+        );
+    }
+
+    #[test]
+    fn cast_rejects_what_its_table_does_not_list() {
+        let row = row_ctx();
+        // Dimensions are made and read with units, never cast.
+        assert!(
+            cast_error(&row, "cast[real] r.kelvin_reading")
+                .contains("dividing by a unit, as in `d / si.km`")
+        );
+        assert!(cast_error(&row, "cast[int, round] r.kelvin_reading").contains("never cast"));
+        assert!(
+            cast_error(&row, "cast[temperature[real]] r.temperature")
+                .contains("multiplying by its unit")
+        );
+        // Text is format and parse, not a cast.
+        assert!(cast_error(&row, "cast[real] r.note").contains("parsing text"));
+        assert!(cast_error(&row, "cast[string] r.size").contains("parsing text"));
+        // Counting true values has its own names.
+        assert!(cast_error(&row, "cast[int] r.flag").contains("`bag.count_true`"));
+        // No identity casts, and nothing outside the table.
+        assert!(cast_error(&row, "cast[real] r.temperature").contains("already real"));
+        assert!(cast_error(&row, "cast[int] r.at").contains("no cast from date to int"));
+    }
+
+    #[test]
+    fn brackets_are_accepted_only_on_cast() {
+        let row = row_ctx();
+        assert!(
+            cast_error(&row, "desc[int] r.size")
+                .contains("`desc` does not take bracketed type arguments")
+        );
+        // `parse` is reserved for text conversion and does not exist yet.
+        assert_eq!(
+            cast_error(&row, "parse[int] r.note"),
+            "unknown name `parse`"
+        );
+        // A cast needs its operand.
+        assert!(cast_error(&row, "cast[real]").contains("needs the value to convert"));
+    }
+
+    #[test]
+    fn to_real_is_retired_with_a_hint() {
+        // ADR 0053, Decision 6, in the style of the retired aggregates.
+        let row = row_ctx();
+        assert_eq!(
+            cast_error(&row, "to_real r.size"),
+            "`to_real` is no longer a builtin: it is `cast[real]`"
+        );
     }
 
     #[test]
@@ -3936,11 +4310,15 @@ mod tests {
     }
 
     #[test]
-    fn application_equals_pipe_for_to_real() {
+    fn application_equals_pipe_for_cast() {
         let ctx = row_ctx();
         assert_eq!(
-            ty_of(&ctx, "to_real r.size"),
-            ty_of(&ctx, "r.size |> to_real")
+            ty_of(&ctx, "cast[real] r.size"),
+            ty_of(&ctx, "r.size |> cast[real]")
+        );
+        assert_eq!(
+            ty_of(&ctx, "cast[int, round] r.temperature"),
+            ty_of(&ctx, "r.temperature |> cast[int, round]")
         );
     }
 
@@ -4038,7 +4416,7 @@ mod tests {
         );
         // A mean-style ratio: dimensioned sum over a dimensionless count.
         assert_eq!(
-            ty_of(&ctx, "bag.sum b.kelvin_reading / to_real (#b)"),
+            ty_of(&ctx, "bag.sum b.kelvin_reading / cast[real] #b"),
             Ok(total(quantity("temperature")))
         );
     }

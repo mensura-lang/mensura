@@ -38,6 +38,14 @@ pub enum ExprKind {
     /// an unknown combiner gets a *typing* diagnostic naming the table rather
     /// than a parse error.
     Combiner(String),
+    /// A type application `name[T, ...]` (ADR 0053): a name followed by a
+    /// bracketed, `,`-separated list of compile-time arguments, each parsed
+    /// with the type grammar.  A bare identifier argument may be a type or a
+    /// mode name (`cast[int, round]`); which it is, and which heads accept
+    /// brackets at all, is the checker's decision, so the parser never
+    /// learns the word `cast`.  It is applied to its operand by ordinary
+    /// juxtaposition: `cast[real] x` is `App(TypeApp, x)`.
+    TypeApp { head: Ident, args: Vec<TypeExpr> },
     /// Member access `a.b`, the tightest-binding postfix.
     Member(Box<Expr>, Ident),
     /// Function application by juxtaposition: `f x`, left-associative.

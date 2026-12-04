@@ -496,7 +496,8 @@ fn walk(param: &str, expr: &Expr, key: &[String], reads: &mut BTreeSet<String>) 
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
         | ExprKind::Name(_)
-        | ExprKind::Combiner(_) => {}
+        | ExprKind::Combiner(_)
+        | ExprKind::TypeApp { .. } => {}
         ExprKind::Member(inner, _) | ExprKind::Unary(_, inner) | ExprKind::Presence(inner, _) => {
             walk(param, inner, key, reads)
         }

@@ -166,7 +166,10 @@ bare `real`):
   its dimension; `count` is dimensionless `int`.  Which rollups are
   *semantically* valid (temperature is non-additive) is the future
   measure-semantics document's concern.
-- **`to_real`** converts `int` to dimensionless `real`, as before.
+- **`cast`** never touches a dimension (ADR 0053): `cast[real]` converts
+  `int` to dimensionless `real`, and a dimensioned operand or target is
+  rejected.  A quantity is made with `x * si.km` and read as a number with
+  `d / si.km`.
 - **Keys**: a dimensioned column is not key-eligible, exactly as `real`
   is not.
 

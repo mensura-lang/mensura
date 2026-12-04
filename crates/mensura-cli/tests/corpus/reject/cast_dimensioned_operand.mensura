@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): a dimensioned value is never cast; it is
+// read as a number by dividing by a unit, `d / si.km` (ADR 0053,
+// Decision 4).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { heat: temperature[real] }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = cast[int, round] r.heat)
+}
