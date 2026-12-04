@@ -59,7 +59,37 @@ The rules, all derived from the schema:
   silently widened would be the one place the distinction did not hold.
   A JSON number counts as an `int` only when written with no fraction and
   no exponent.
-- **Enums.**  The value must be one of the type's declared variants.
+- **Strings are NFC**
+  (`docs/decisions/0054-nfc-strings.md`).  Every `string` value, and
+  every value naming an `enum` variant, is converted to NFC (the
+  composed Unicode form) before it is typed or stored.  Normalizing is
+  not an error: two payloads that differ only in normalization (a
+  composed `é` against `e` plus a combining acute) decode to the same
+  row and, in a key column, the same key.  Inside the language every
+  string is NFC, so equality, keys, and `lookup` compare canonical
+  equivalence by comparing code points.  Encoding a decoded row back
+  returns the NFC text, which may differ byte for byte from the
+  payload.  A store written by a toolchain older than this rule is not
+  migrated; one holding non-NFC text is re-ingested.
+- **Unassigned code points are rejected.**  A `string` or enum value
+  containing a code point unassigned in the pinned Unicode version
+  (general category `Cn`, which includes the noncharacters such as
+  `U+FFFE`) is an error naming the field and the code point in the
+  `U+XXXX` form (`U+0378` in field `note`).  Such a code point might
+  normalize differently once a later Unicode version assigns it, so the
+  text would not keep its meaning across an upgrade.  Private-use code
+  points are assigned (`Co`) and are accepted.
+- **The Unicode version is pinned by the toolchain: Unicode 16.0.0.**
+  The normalization tables (`unicode-normalization` 0.1.24) and the
+  general-category table (`unicode-general-category` 1.1.0) implement
+  the same version, and both crates are pinned exactly in the workspace
+  `Cargo.toml`.  No store records the version: Unicode's normalization
+  stability policy keeps text normalized under one version normalized
+  under every later one for assigned characters, so an upgrade is a
+  release note, not a migration.
+- **Enums.**  The value must be one of the type's declared variants,
+  compared after normalization (the declared spellings are NFC too, see
+  `docs/language/04-grammar.md`).
 - **Temporal columns decode or reject** (ADR 0036 decisions 6 and 7).  A
   `date` is exactly `YYYY-MM-DD` and a real calendar day.  An `instant`
   is RFC 3339 with an explicit UTC offset (`Z` or `+HH:MM`/`-HH:MM`),

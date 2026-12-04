@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): there is no bool to int cast; counting
+// true values is `bag.count_true` and `bag.count_if` (ADR 0053,
+// Decision 5).
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr { running: bool }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = cast[int] r.running)
+}

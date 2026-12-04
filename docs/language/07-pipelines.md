@@ -630,7 +630,7 @@ there is no maximum of nothing, so `bag.max b.temperature` is
 That is where the information lives: an absent `peak` says no readings, a
 present low `peak` says cold readings, and without the stage those are
 the same row shape.  A ratio is the worked non-example:
-`(bag.sum b.v) / to_real(#b)` is two folds joined by a division, no
+`(bag.sum b.v) / cast[real] #b` is two folds joined by a division, no
 single combiner produced it, and filling its parts would compute
 `0 / 0.0`, so the column is optional and honestly absent.  Note the trap
 in the decomposed spelling: `.sum` and `.n` each fill with a *total*
@@ -782,7 +782,7 @@ reduction brings a many-row bag down to one value (`fold` is the primitive,
 `scan` is its ordered sibling, `#` counts, `in` tests membership, and the
 named reductions and windows are `bag` and `series` module
 bindings such as `bag.sum` and `series.cumsum`, with `mean` derived as
-`bag.sum b.x / to_real (#b)`; ADR 0031); and a missing value propagates
+`bag.sum b.x / cast[real] #b`; ADR 0031); and a missing value propagates
 through the scalar operators and is made known by the `??` discharge
 (ADR 0039).  At the pipeline
 level `pivot` is
@@ -814,7 +814,7 @@ is.  A pipeline is a description of a table; the hosting site
 ```
 readings
 |> promote machine
-|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)
+|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)
 ```
 
 `promote` adds `machine` to the key (content: key grows; cardinality and

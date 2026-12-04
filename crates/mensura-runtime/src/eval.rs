@@ -973,7 +973,7 @@ fn field_combiner(expr: &Expr) -> Option<String> {
 
 /// The statically known domain of a `map_bags` field, used to name the output
 /// column when no row is available to infer it from.  A window copies its
-/// column; `#` is always an `int`; `to_real` is always a `real`.
+/// column; `#` is always an `int`; a `cast` is always its target.
 ///
 /// The six aggregates used to have entries here.  They are `bag` module
 /// bindings now (ADR 0031, Decision 8), so by the time this runs they have
@@ -991,9 +991,9 @@ fn bag_static_domain(input: &SourceTable, bname: &str, expr: &Expr) -> Option<Co
         },
         _ => None,
     };
-    let applied = |head: &Expr| match &head.kind {
-        ExprKind::Name(name) if name == "to_real" => Some(ColumnType::Real),
-        _ => None,
+    let applied = |head: &Expr| match cast_spec(head)?.target {
+        CastTarget::Real => Some(ColumnType::Real),
+        CastTarget::Int => Some(ColumnType::Int),
     };
     match &expr.kind {
         ExprKind::Member(..) => member_domain(expr),
@@ -2306,12 +2306,136 @@ fn identity_of(op: &str, sample: &Value) -> Result<Value, EvalError> {
     }
 }
 
+/// The target domain of a `cast` (ADR 0053, Decision 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CastTarget {
+    Real,
+    Int,
+}
+
+/// How a `real` to `int` cast picks its integer (ADR 0053, Decision 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CastMode {
+    Floor,
+    Ceil,
+    Trunc,
+    /// Nearest, ties away from zero: `2.5` is `3`, `-2.5` is `-3`.
+    Round,
+    /// Nearest, ties to even: `2.5` is `2`, `0.5` is `0`.
+    RoundEven,
+    /// The value itself when whole, missing otherwise (`cast[int?, exact]`).
+    Exact,
+}
+
+/// A checked `cast[T]` or `cast[T, mode]` head, read off its brackets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CastSpec {
+    target: CastTarget,
+    mode: Option<CastMode>,
+}
+
+/// Read a `cast` head (ADR 0053).  The checker has already admitted exactly
+/// the table's rows, so this only decodes them; `None` for any other head.
+fn cast_spec(head: &Expr) -> Option<CastSpec> {
+    let ExprKind::TypeApp { head, args } = &head.kind else {
+        return None;
+    };
+    if head.name != "cast" {
+        return None;
+    }
+    fn named(t: &mensura_syntax::TypeExpr) -> Option<&str> {
+        match &t.kind {
+            mensura_syntax::TypeKind::Named(id) => Some(id.name.as_str()),
+            _ => None,
+        }
+    }
+    let target = match named(args.first()?)? {
+        "real" => CastTarget::Real,
+        "int" => CastTarget::Int,
+        _ => return None,
+    };
+    let mode = match args.get(1) {
+        None => None,
+        Some(m) => Some(match named(m)? {
+            "floor" => CastMode::Floor,
+            "ceil" => CastMode::Ceil,
+            "trunc" => CastMode::Trunc,
+            "round" => CastMode::Round,
+            "round_even" => CastMode::RoundEven,
+            "exact" => CastMode::Exact,
+            _ => return None,
+        }),
+    };
+    Some(CastSpec { target, mode })
+}
+
+/// Apply a cast to one value.  A missing value stays missing (ADR 0039).
+fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
+    match (spec.target, v) {
+        (_, Value::Missing) => Ok(Value::Missing),
+        // Exact up to 2^53; beyond it the nearest representable real.
+        (CastTarget::Real, Value::Int(i)) => Ok(Value::Real(i as f64)),
+        (CastTarget::Int, Value::Real(x)) => match spec.mode {
+            Some(mode) => real_to_int(x, mode),
+            None => internal("a `real` to `int` cast without a mode"),
+        },
+        _ => internal("`cast` on a value the checker should have rejected"),
+    }
+}
+
+/// `real` to `int` under a mode (ADR 0053, Decision 3).  A rounded value
+/// outside the `int` range (or a non-finite one) is an evaluation error;
+/// under `exact` anything that is not a whole, representable `int` is
+/// missing instead, since that cast is typed `int?`.
+fn real_to_int(x: f64, mode: CastMode) -> Result<Value, EvalError> {
+    // `i64` spans [-2^63, 2^63); both bounds are exact in `f64`.  A NaN
+    // fails both comparisons.
+    const LO: f64 = -9_223_372_036_854_775_808.0;
+    const HI: f64 = 9_223_372_036_854_775_808.0;
+    let in_range = |r: f64| (LO..HI).contains(&r);
+    let r = match mode {
+        CastMode::Floor => x.floor(),
+        CastMode::Ceil => x.ceil(),
+        CastMode::Trunc => x.trunc(),
+        // `f64::round` rounds half away from zero.
+        CastMode::Round => x.round(),
+        CastMode::RoundEven => x.round_ties_even(),
+        CastMode::Exact => {
+            if x.fract() != 0.0 || !in_range(x) {
+                return Ok(Value::Missing);
+            }
+            x
+        }
+    };
+    if !in_range(r) {
+        return err(format!(
+            "cannot cast {x} to int: it is outside the int range"
+        ));
+    }
+    Ok(Value::Int(r as i64))
+}
+
 /// The value-level builtins: the reduction primitives `fold` and `map`, and
-/// `to_real` (`x |> op` and `op x` converge here, ADR 0018).  The derived
+/// `cast` (`x |> op` and `op x` converge here, ADR 0018).  The derived
 /// reductions are gone from here: `bag.sum` and friends beta-reduce to a
 /// `fold` spine at lowering, so the runtime only ever sees the primitive
 /// (ADR 0031, Decision 8).
 fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, EvalError> {
+    // `cast` lifts over the missing axis and, element-wise, over a bag.
+    if let Some(spec) = cast_spec(head) {
+        let [arg] = args else {
+            return internal("`cast` expects one argument");
+        };
+        return match eval_scalar(scope, arg)? {
+            RtVal::V(v) => Ok(RtVal::V(cast_value(spec, v)?)),
+            RtVal::Bag(vs) => Ok(RtVal::Bag(
+                vs.into_iter()
+                    .map(|v| cast_value(spec, v))
+                    .collect::<Result<_, _>>()?,
+            )),
+            _ => internal("`cast` applied to a record"),
+        };
+    }
     let ExprKind::Name(name) = &head.kind else {
         return internal("application of a non-name");
     };
@@ -2351,22 +2475,7 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
     if name == "desc" {
         return eval_scalar(scope, arg);
     }
-    match (name.as_str(), eval_scalar(scope, arg)?) {
-        ("to_real", RtVal::V(Value::Int(i))) => Ok(RtVal::V(Value::Real(i as f64))),
-        // `to_real` lifts over the missing axis (ADR 0039): absent in,
-        // absent out, at the value and at each bag element.
-        ("to_real", RtVal::V(Value::Missing)) => Ok(RtVal::V(Value::Missing)),
-        ("to_real", RtVal::Bag(vs)) => Ok(RtVal::Bag(
-            vs.into_iter()
-                .map(|v| match v {
-                    Value::Int(i) => Ok(Value::Real(i as f64)),
-                    Value::Missing => Ok(Value::Missing),
-                    _ => internal("`to_real` on a non-int bag element"),
-                })
-                .collect::<Result<_, _>>()?,
-        )),
-        _ => internal(format!("`{name}` applied to an unsupported value")),
-    }
+    internal(format!("`{name}` applied to an unsupported value"))
 }
 
 fn eval_unary(scope: &Scope, op: UnOp, operand: &Expr) -> Result<RtVal, EvalError> {
@@ -3040,15 +3149,16 @@ mod tests {
     }
 
     #[test]
-    fn to_real_lifts_over_a_missing_value() {
-        // Regression: `to_real` was already lifted in the checker, but the
-        // evaluator crashed on a missing operand before ADR 0039.
+    fn cast_lifts_over_a_missing_value() {
+        // Regression: the conversion (then `to_real`) was already lifted in
+        // the checker, but the evaluator crashed on a missing operand before
+        // ADR 0039.
         let rows = eval_over(
             r#"
                 unit K { id: string }
                 store counts { unit { K } attr { n: int? } }
             "#,
-            r#"view reals { counts |> flat_map |_, r| (.x = to_real r.n) }"#,
+            r#"view reals { counts |> flat_map |_, r| (.x = cast[real] r.n) }"#,
             &[(
                 "counts",
                 vec![
@@ -3063,6 +3173,127 @@ mod tests {
                 vec![Value::String("k1".into()), Value::Real(3.0)],
                 vec![Value::String("k2".into()), Value::Missing],
             ]
+        );
+    }
+
+    #[test]
+    fn cast_rounds_ties_by_its_mode() {
+        // ADR 0053, Decision 3: `round` is ties away from zero,
+        // `round_even` ties to even; the directed modes are the usual ones.
+        use CastMode::*;
+        let cases: [(f64, [i64; 5]); 7] = [
+            // x      floor ceil trunc round round_even
+            (2.5, [2, 3, 2, 3, 2]),
+            (-2.5, [-3, -2, -2, -3, -2]),
+            (0.5, [0, 1, 0, 1, 0]),
+            (-0.5, [-1, 0, 0, -1, 0]),
+            (1.5, [1, 2, 1, 2, 2]),
+            (2.4, [2, 3, 2, 2, 2]),
+            (-7.0, [-7, -7, -7, -7, -7]),
+        ];
+        for (x, want) in cases {
+            for (mode, n) in [Floor, Ceil, Trunc, Round, RoundEven].into_iter().zip(want) {
+                assert_eq!(
+                    real_to_int(x, mode).expect("in range"),
+                    Value::Int(n),
+                    "{mode:?} {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cast_exact_is_missing_unless_whole() {
+        assert_eq!(real_to_int(4.0, CastMode::Exact), Ok(Value::Int(4)));
+        assert_eq!(real_to_int(-0.0, CastMode::Exact), Ok(Value::Int(0)));
+        for x in [4.5, f64::NAN, f64::INFINITY, 1e300] {
+            assert_eq!(real_to_int(x, CastMode::Exact), Ok(Value::Missing), "{x}");
+        }
+    }
+
+    #[test]
+    fn cast_out_of_the_int_range_is_an_evaluation_error() {
+        // -2^63 is representable, 2^63 is not.
+        assert_eq!(
+            real_to_int(-9_223_372_036_854_775_808.0, CastMode::Floor),
+            Ok(Value::Int(i64::MIN))
+        );
+        for x in [
+            9_223_372_036_854_775_808.0,
+            -1e300,
+            f64::NAN,
+            f64::NEG_INFINITY,
+        ] {
+            let e = real_to_int(x, CastMode::Round).expect_err("out of range");
+            assert!(e.message.contains("outside the int range"), "{x}");
+        }
+    }
+
+    #[test]
+    fn cast_evaluates_in_a_view() {
+        // End to end: the parsed brackets reach the evaluator, a fallible
+        // cast yields missing, and a total one an int.
+        let rows = eval_over(
+            r#"
+                unit K { id: string }
+                store levels { unit { K } attr { x: real } }
+            "#,
+            r#"view ints {
+                 levels |> flat_map |_, r| (
+                   .exact = cast[int?, exact] r.x,
+                   .half  = r.x |> cast[int, round],
+                   .even  = cast[int, round_even] r.x,
+                   .back  = cast[real] (cast[int, floor] r.x)
+                 )
+               }"#,
+            &[(
+                "levels",
+                vec![
+                    vec![Value::String("a".into()), Value::Real(2.5)],
+                    vec![Value::String("b".into()), Value::Real(-3.0)],
+                ],
+            )],
+        );
+        // Attributes in alphabetical order: back, even, exact, half.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("a".into()),
+                    Value::Real(2.0),
+                    Value::Int(2),
+                    Value::Missing,
+                    Value::Int(3),
+                ],
+                vec![
+                    Value::String("b".into()),
+                    Value::Real(-3.0),
+                    Value::Int(-3),
+                    Value::Int(-3),
+                    Value::Int(-3),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_out_of_range_fails_the_view() {
+        let err = try_eval_over(
+            r#"
+                unit K { id: string }
+                store levels { unit { K } attr { x: real } }
+            "#,
+            r#"view ints { levels |> flat_map |_, r| (.n = cast[int, trunc] r.x) }"#,
+            &[(
+                "levels",
+                vec![vec![Value::String("a".into()), Value::Real(1e19)]],
+            )],
+        )
+        .expect_err("out of range");
+        assert!(
+            err.message.contains("outside the int range"),
+            "{}",
+            err.message
         );
     }
 
@@ -3583,7 +3814,7 @@ mod tests {
         let rows = eval(
             r#"view windowed {
                  let doubled = machines |> flat_map |_, r| (r, r);
-                 doubled |> map_bags |_, b| (.h = to_real b.hours)
+                 doubled |> map_bags |_, b| (.h = cast[real] b.hours)
                }"#,
             vec![machine("m1", "operational", 10, None)],
         );

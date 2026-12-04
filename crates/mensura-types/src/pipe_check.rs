@@ -3709,7 +3709,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine \
-                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)",
+                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)",
             )
             .expect("ok"),
         );
@@ -5073,7 +5073,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "readings |> promote machine \
-                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / to_real (#b), .temp_max = bag.max b.temperature)",
+                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)",
             )
             .expect("machine_temperature types"),
         );

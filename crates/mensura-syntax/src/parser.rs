@@ -1131,7 +1131,8 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
-    /// `primary = number | string | ident | lambda | paren | block`.
+    /// `primary = number | string | ident [ "[" type_args "]" ] | lambda |
+    /// paren | block`.
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         let span = self.cur_span();
         let kind = self.cur_kind().clone();
@@ -1170,6 +1171,15 @@ impl<'a> Parser<'a> {
                     _ => ExprKind::Name(s),
                 };
                 self.pos += 1;
+                if let ExprKind::Name(name) = &kind
+                    && self.check(&TokenKind::LBracket)
+                {
+                    let head = Ident {
+                        name: name.clone(),
+                        span,
+                    };
+                    return self.parse_type_app(head);
+                }
                 Ok(Expr { kind, span })
             }
             // A backticked combiner (ADR 0031, Decision 6).  The token already
@@ -1188,6 +1198,35 @@ impl<'a> Parser<'a> {
             TokenKind::LBrace => self.parse_block_expr(),
             _ => Err(self.error("expected an expression")),
         }
+    }
+
+    /// `type_app = ident "[" type { "," type } "]"`, the generic type
+    /// application in expression position (ADR 0053, Decision 7).  The
+    /// cursor is on the `[`.  `[` never followed an identifier in an
+    /// expression before, so the choice is one token.  Each element reuses
+    /// the type grammar, which also reads a mode name such as `round` (a
+    /// bare identifier); the checker decides which heads take brackets and
+    /// what each element means.
+    fn parse_type_app(&mut self, head: Ident) -> Result<Expr, ParseError> {
+        self.pos += 1; // `[`
+        if self.check(&TokenKind::RBracket) {
+            return Err(self.error(format!(
+                "expected a type inside `{}[...]`; the brackets cannot be empty",
+                head.name
+            )));
+        }
+        let mut args = vec![self.parse_type()?];
+        while self.eat(&TokenKind::Comma) {
+            args.push(self.parse_type()?);
+        }
+        let end = self
+            .expect(&TokenKind::RBracket, "`]` to close the type arguments")?
+            .end;
+        let span = Span::new(head.span.start, end);
+        Ok(Expr {
+            kind: ExprKind::TypeApp { head, args },
+            span,
+        })
     }
 
     /// `if_expr = "if" logic_expr "then" logic_expr "else" logic_expr`
@@ -2332,6 +2371,19 @@ mod tests {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Name(s) => s.clone(),
             ExprKind::Combiner(s) => format!("`{s}`"),
+            ExprKind::TypeApp { head, args } => {
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|t| match &t.kind {
+                        crate::ast::TypeKind::Named(n) if t.optional.is_some() => {
+                            format!("{}?", n.name)
+                        }
+                        crate::ast::TypeKind::Named(n) => n.name.clone(),
+                        _ => "<type>".to_string(),
+                    })
+                    .collect();
+                format!("{}[{}]", head.name, args.join(" "))
+            }
             ExprKind::Member(b, f) => format!("(. {} {})", sexpr(b), f.name),
             ExprKind::App(f, x) => format!("(app {} {})", sexpr(f), sexpr(x)),
             ExprKind::Unary(op, x) => {
@@ -2548,6 +2600,37 @@ mod tests {
         assert_eq!(sexpr(&expr("f x + g y")), "(+ (app f x) (app g y))");
         // Application is left-associative: `f x y` is `(f x) y`.
         assert_eq!(sexpr(&expr("f x y")), "(app (app f x) y)");
+    }
+
+    #[test]
+    fn a_bracketed_type_application_is_a_primary() {
+        // ADR 0053, Decision 7: `ident [` is a generic type application,
+        // applied to its operand by juxtaposition like any head.
+        assert_eq!(sexpr(&expr("cast[real] x")), "(app cast[real] x)");
+        assert_eq!(
+            sexpr(&expr("cast[int, round] r.x + 1")),
+            "(+ (app cast[int round] (. r x)) 1)"
+        );
+        assert_eq!(
+            sexpr(&expr("cast[int?, exact] x")),
+            "(app cast[int? exact] x)"
+        );
+        assert_eq!(sexpr(&expr("x |> cast[real]")), "(|> x cast[real])");
+        assert_eq!(sexpr(&expr("cast[real] #b")), "(app cast[real] (# b))");
+        // The parser never learns the word: any name takes brackets here,
+        // and the checker decides which heads accept them.
+        assert_eq!(sexpr(&expr("f[int] x")), "(app f[int] x)");
+        // A dimensioned type argument reuses the type grammar.
+        let ExprKind::App(head, _) = expr("cast[temperature[real]] x").kind else {
+            panic!("an application");
+        };
+        assert!(matches!(head.kind, ExprKind::TypeApp { ref args, .. } if args.len() == 1));
+    }
+
+    #[test]
+    fn a_type_application_needs_a_closed_nonempty_bracket() {
+        assert!(expr_err("cast[] x").message.contains("cannot be empty"));
+        assert!(expr_err("cast[real x").message.contains("`]`"));
     }
 
     #[test]

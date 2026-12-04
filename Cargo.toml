@@ -27,6 +27,13 @@ mensura-lsp = { path = "crates/mensura-lsp", version = "0.0.0" }
 mensura-serve = { path = "crates/mensura-serve", version = "0.0.0" }
 mensura-deploy = { path = "crates/mensura-deploy", version = "0.0.0" }
 unicode-xid = "0.2"
+# Strings are NFC, and code points unassigned in the pinned Unicode version
+# are rejected (ADR 0054).  The two crates must implement the same Unicode
+# version, so both are pinned exactly: 0.1.24 and 1.1.0 are Unicode 16.0.0
+# (0.1.25 of unicode-normalization moves to 17.0.0).  Bump them together,
+# with `mensura_syntax::unicode::UNICODE_VERSION`.
+unicode-normalization = "=0.1.24"
+unicode-general-category = "=1.1.0"
 clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 lsp-server = "0.10"

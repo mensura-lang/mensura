@@ -11,7 +11,7 @@ store patients {
 view cohort_mean {
   patients |> demote id
            |> assume { complete }
-           |> map_bags |k, b| (.mean_age = bag.sum b.age / to_real (#b))
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 view age_gap {
   patients |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)

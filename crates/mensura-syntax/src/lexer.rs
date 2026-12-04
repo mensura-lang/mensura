@@ -208,7 +208,9 @@ impl<'a> Lexer<'a> {
                         Span::new(start, self.pos),
                     ));
                 }
-                Some('"') => return Ok(TokenKind::Str(value)),
+                // A literal is normalized to NFC, not rejected for being
+                // decomposed: the author cannot see the difference (ADR 0054).
+                Some('"') => return Ok(TokenKind::Str(crate::unicode::to_nfc(&value))),
                 Some('\\') => {
                     let esc_start = self.pos - 1;
                     match self.bump() {
@@ -230,6 +232,20 @@ impl<'a> Lexer<'a> {
                             ));
                         }
                     }
+                }
+                // A code point unassigned in the pinned Unicode version may
+                // normalize differently once assigned, so it is rejected
+                // (ADR 0054, decision 6).
+                Some(c) if crate::unicode::is_unassigned(c) => {
+                    return Err(LexError::new(
+                        format!(
+                            "string literal contains {}, a code point unassigned in Unicode {}.{}",
+                            crate::unicode::code_point(c),
+                            crate::unicode::UNICODE_VERSION.0,
+                            crate::unicode::UNICODE_VERSION.1,
+                        ),
+                        Span::new(self.pos - c.len_utf8(), self.pos),
+                    ));
                 }
                 Some(c) => value.push(c),
             }
@@ -586,6 +602,36 @@ mod tests {
                 TokenKind::Str("machine_1".into()),
                 TokenKind::Str("a\"b\n".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn a_string_literal_is_normalized_to_nfc() {
+        // A decomposed `e` plus combining acute lexes to the composed
+        // `é`, exactly as the composed spelling does.
+        let src = "\"caf\u{65}\u{301}\" \"caf\u{e9}\"";
+        assert_eq!(
+            kinds(src),
+            vec![
+                TokenKind::Str("caf\u{e9}".into()),
+                TokenKind::Str("caf\u{e9}".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_string_literal_with_an_unassigned_code_point_is_an_error() {
+        let src = "x \"a\u{378}b\"";
+        let err = tokenize(src).unwrap_err();
+        assert!(err.message.contains("U+0378"), "{}", err.message);
+        assert!(err.message.contains("unassigned"), "{}", err.message);
+        assert_eq!(err.span.slice(src), "\u{378}");
+        // A noncharacter is unassigned too.
+        assert!(tokenize("\"\u{FDD0}\"").is_err());
+        // Private use is assigned, and accepted.
+        assert_eq!(
+            kinds("\"\u{E000}\""),
+            vec![TokenKind::Str("\u{E000}".into())]
         );
     }
 

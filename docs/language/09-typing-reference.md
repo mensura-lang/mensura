@@ -361,6 +361,29 @@ A `real`-backed domain carries a dimension exponent vector, with bare
   dimensionless operands `^` keeps the matching-domain rule
   (`real ^ real`, `int ^ int`).
 
+Since nothing coerces, a conversion is written as `cast` (ADR 0053,
+`06-expressions.md`, "Conversions").  The bracket's type is the result
+type, `?` included, over a closed table:
+
+```
+Gamma |- e : int    ==>  Gamma |- cast[real] e : real
+Gamma |- e : real   ==>  Gamma |- cast[int, m] e : int
+                         m in { floor, ceil, trunc, round, round_even }
+Gamma |- e : real   ==>  Gamma |- cast[int?, exact] e : int?
+```
+
+The operand lifts: an optional operand makes the result optional, and a
+bag operand converts element-wise to a bag.  Everything else is a type
+error with a pointer: a fallible row written without `?` (or a total row
+with one), a missing or inapplicable mode (the diagnostic lists the valid
+ones), a dimensioned operand or target (multiply or divide by a unit), a
+`string` operand or target (text is format and parse, not a cast),
+`bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
+Brackets are accepted on `cast` alone.  At evaluation, `round` is ties
+away from zero, `round_even` ties to even, and a rounded value outside
+the `int` range is an evaluation error; `exact` yields missing for any
+value that is not a whole, representable `int`.
+
 ### 5.4  Bag reduction: many to one
 
 A bag is consumed only deliberately.  Since ADR 0031 there are **two
@@ -521,7 +544,7 @@ table, and the table extends by decision record, never by a call site.
 row of the table; `bag.count_if` takes a predicate first and becomes one
 once it is applied.  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / to_real (#b)`).
+`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] #b`).
 
 **`#` is cardinality**, replacing `count`: `#b` is the fiber's row count.
 Unlike the value reductions it does not demand a total bag, since it never

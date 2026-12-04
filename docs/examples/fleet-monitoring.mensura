@@ -528,5 +528,5 @@ registry paired_readings {
 view sensor_avg {
   paired_readings |> unpivot sensor reading
                   |> demote sensor
-                  |> map_bags |k, b| (.average = (bag.sum b.reading) / to_real(#b))
+                  |> map_bags |k, b| (.average = (bag.sum b.reading) / cast[real] #b)
 }

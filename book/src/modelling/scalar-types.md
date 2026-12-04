@@ -47,8 +47,9 @@ operations a value of that type admits.
 - **numeric** values support arithmetic (`+ - * / ^`) and the `sum` aggregate.
   Arithmetic is strict: both operands must be the *same* numeric type, with no
   silent `int`-to-`real` conversion, and `/` (which can produce a fraction) is
-  defined on `real` only.  Convert explicitly with `to_real` when you need to,
-  for example `bag.sum b.x / to_real (#b)`.
+  defined on `real` only.  Convert explicitly with `cast` when you need to,
+  for example `bag.sum b.x / cast[real] #b`; see
+  [Converting between numbers](#converting-between-numbers) below.
 - **enumerable** types have a finite, listable set of values.  Only `enum`
   qualifies; this is what lets a reshape spread the values across column names.
 
@@ -60,3 +61,50 @@ so a key must support it.  That admits `string`, `int`, `bool`, `date`, and
 `enum`, and excludes `real`.  A continuous measurement is not an identity; if
 you find yourself wanting to key by one, the value you mean is almost always a
 discrete `int` (a tick, a bucket) or an `enum` (a category).
+
+## Text is normalized
+
+Unicode can spell the same visible text more than one way: `é` is either one
+code point or an `e` followed by a combining accent.  The two render
+identically, and a language comparing raw code points would treat them as
+different keys that silently fail to join.  Mensura closes the gap where text
+enters.  Every string, whether a literal in your program or a value ingested
+into a store, is converted to NFC, the composed form, so equality, keys, and
+`lookup` agree with what you see.  The conversion is silent: it never rejects
+text for being decomposed, and two payloads that differ only in this way land
+on the same row.  Enum variants are normalized too, so two variants that
+differ only in normalization are reported as a duplicate.
+
+The toolchain pins one Unicode version (16.0) for this.  A string holding a
+code point that version leaves unassigned is rejected, in source and at
+ingestion alike, with an error naming the code point (`U+0378`, say): its
+meaning could change once a later version assigns it.  Private-use code
+points are assigned, and are accepted.
+
+## Converting between numbers
+
+Because arithmetic never converts silently, a conversion is written with
+`cast`.  The brackets name the type you want, and, where there is more than
+one way to get there, how:
+
+| from     | to     | write                  | result                                  |
+| ---      | ---    | ---                    | ---                                     |
+| `int`    | `real` | `cast[real] n`         | always succeeds                         |
+| `real`   | `int`  | `cast[int, round] x`   | rounds; the mode is required            |
+| `real`   | `int?` | `cast[int?, exact] x`  | missing unless `x` is a whole number    |
+
+The rounding modes are `floor`, `ceil`, `trunc`, `round`, and `round_even`.
+`round` sends a half away from zero (`2.5` becomes `3`, `-2.5` becomes `-3`);
+`round_even` sends it to the even neighbour (`2.5` becomes `2`, `0.5` becomes
+`0`), which avoids drifting upward when many halves are summed.  A value too
+large for an `int` stops evaluation with an error rather than wrapping.
+
+The `?` in `cast[int?, exact]` is part of the result type: a conversion that
+can fail must say so, and the compiler rejects `cast[int, exact]` and asks for
+the `?`.  A missing value stays missing through any cast, and a cast over a
+bag converts each element, as `bag.sum (cast[real] b.hours)` does.
+
+A few conversions are deliberately not casts.  A physical quantity is read as
+a number by dividing by a unit (`d / si.km`), never cast.  Text is not cast
+to or from a number.  A `bool` does not become an `int`: to count true
+values, use `bag.count_true` or `bag.count_if`.

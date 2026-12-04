@@ -28,7 +28,7 @@ The checker has two type domains and they stay separate:
   (`Table` or `Pair`).  Its operations are the Tier A primitives.
 - The **value layer** (`crates/mensura-types/src/expr_check.rs`) types scalar
   expressions against a row/bag/key `Context`, producing a `Ty` (`Value`,
-  `Bag`, `Bool`, `Record`).  Its applicable builtins are `to_real` and the
+  `Bag`, `Bool`, `Record`).  Its applicable builtins are `cast` and the
   aggregates.
 
 "One rule" is **structural symmetry**, not one shared function: each layer
@@ -67,8 +67,8 @@ fn apply_application(sources, op_expr, piped: Option<PipeTy>) -> Result<PipeTy, 
 Some(type_pipeline(lhs)?)`.  `dispatch_op` is the operation match (the Tier A
 names plus the unknown-operation suggestion hint); it is unchanged from the
 old `apply_op` body and the per-operation handlers keep their signatures.  The
-value layer mirrors this with `apply_value`, dispatching to `type_to_real` and
-the aggregates.
+value layer mirrors this with `apply_value`, dispatching to `apply_type_app`
+(a bracketed `cast[T]` head) and the aggregates.
 
 Because both entry points converge on the same flatten, the same input-as-
 last-argument rule, and the same dispatch, the two spellings are
