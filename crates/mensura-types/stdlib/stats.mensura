@@ -1,0 +1,191 @@
+// The `stats` standard library: descriptive statistics over a bag.
+//
+// Every binding here is a *definition*, not a builtin: written in the
+// language from `fold` at rows of the closed combiner table (ADR 0031,
+// Decision 6), so it adds no primitive and no combiner, and anyone who asks
+// what `var_samp` means can read it below.  Unlike `bag`, a binding is not
+// one fold: a statistic combines several, so the module stands apart from
+// `bag`, whose oracle pins one combiner per binding.
+//
+// Bundled with the toolchain: a bare `import stats` resolves here and only
+// here (ADR 0027, Decision 6).  The oracle test in
+// `crates/mensura-types/src/modules.rs` (`stats_matches_its_oracle`) pins
+// the exported names; the runtime tests in `crates/mensura-runtime` pin
+// each binding's value against a hand-computed one.
+//
+// Conventions, stated once because every binding follows them:
+//
+// - **The argument is a bag of `real` or dimensioned `real` values**, a
+//   projection such as `b.temperature`, and it is the trailing argument, so
+//   `b.x |> stats.mean` composes.  The two-column statistics (`cov_*`,
+//   `corr`) take two row mappers and the fiber, as `series` does, because
+//   pairing two columns needs the row that carries both.  An `int` column
+//   is converted first (`map (|v| cast[real] v) b.n`): `/` is `real`-only.
+// - **Missing values are not skipped.**  A fold accumulates total values,
+//   so a statistic over an optional column is rejected until the writer
+//   states a policy (`map (|v| v ?? 0.0) b.x`) (ADR 0039, Decision 3).
+// - **Population or sample is in the name, never a default.**  `_pop`
+//   divides by `n` (numpy's default, `ddof=0`); `_samp` divides by `n - 1`
+//   (pandas' default, `ddof=1`).  For skewness and kurtosis `_pop` is the
+//   biased moment ratio (scipy's default) and `_samp` the adjusted
+//   estimator (pandas' default, Excel's `SKEW` and `KURT`).  Kurtosis is
+//   *excess* kurtosis in both, zero for a normal distribution.
+// - **Undefined is `NaN`**, as `real` division answers it: a sample
+//   statistic over too few values, or a ratio over a constant column.
+//
+// Two spellings are forced rather than chosen.  A binding cannot name a
+// sibling (a module closure resolves free names at the call site, where
+// only `stats.mean` exists), so each defines the helpers it needs as block
+// locals, which its closure captures.  And a square root of a dimensioned
+// value has no type yet (ADR 0031's open question on half exponents), so
+// every `^ 0.5` below is taken of a dimensionless ratio: the standard
+// deviation is the range times the square root of `var / range^2`, and the
+// correlation and skewness take the sign apart and the root of a squared,
+// dimensionless ratio.
+
+// The arithmetic mean.
+let mean { |xs| fold `+` (|v| v) xs / cast[real] (fold `+` (|_| 1) xs) }
+
+// Variance, two-pass: the squared deviations from the mean, which is exact
+// where the raw-moment shortcut `E[x^2] - E[x]^2` cancels catastrophically.
+let var_pop {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs
+}
+let var_samp {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0)
+}
+
+// Standard deviation, the root of the variance above, taken through the
+// range so that the root's operand is dimensionless.  A constant bag has a
+// zero range; the `else` branch then answers `range / (n - ddof)`, which is
+// zero, or `NaN` for a one-value sample exactly as `var_samp` is.
+let std_pop {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
+  let range = |xs| fold `>>` (|v| v) xs - fold `<<` (|v| v) xs;
+  |xs| if range xs > range xs - range xs
+       then range xs * (var xs / (range xs * range xs)) ^ 0.5
+       else range xs / n xs
+}
+let std_samp {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0);
+  let range = |xs| fold `>>` (|v| v) xs - fold `<<` (|v| v) xs;
+  |xs| if range xs > range xs - range xs
+       then range xs * (var xs / (range xs * range xs)) ^ 0.5
+       else range xs / (n xs - 1.0)
+}
+
+// Covariance of two columns of the fiber, read by row mappers:
+// `stats.cov_samp (|r| r.x) (|r| r.y) b`.
+let cov_pop {
+  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
+  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
+  |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows / n rows
+}
+let cov_samp {
+  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
+  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
+  |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows / (n rows - 1.0)
+}
+
+// Pearson's correlation coefficient.  The `n - ddof` divisors cancel, so
+// there is one.  Its magnitude is the root of `sxy^2 / (sxx * syy)`, a
+// dimensionless ratio whatever the two columns' dimensions; its sign is
+// `sxy`'s.  A constant column makes it `NaN`.
+let corr {
+  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
+  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
+  let s = |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows;
+  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
+  |x| |y| |rows| sign (s x y rows)
+    * (s x y rows * s x y rows / (s x x rows * s y y rows)) ^ 0.5
+}
+
+// Skewness from the central moments `m2` and `m3` (sums of powers of the
+// deviations, over `n`).  `skew_pop` is `g1 = m3 / m2^(3/2)`, the biased
+// ratio (scipy's `skew` default); `skew_samp` is the adjusted
+// Fisher-Pearson `G1 = g1 * sqrt(n (n - 1)) / (n - 2)` (pandas' `skew`),
+// `NaN` below three values.  As in `corr`, the root is of a dimensionless
+// ratio, `m3^2 / m2^3`, and the sign is `m3`'s.
+let skew_pop {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
+  let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
+  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
+  |xs| sign (m3 xs) * (m3 xs * m3 xs / (m2 xs * m2 xs * m2 xs)) ^ 0.5
+}
+let skew_samp {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
+  let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
+  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
+  let g1 = |xs| sign (m3 xs) * (m3 xs * m3 xs / (m2 xs * m2 xs * m2 xs)) ^ 0.5;
+  |xs| if n xs > 2.0
+       then g1 xs * (n xs * (n xs - 1.0)) ^ 0.5 / (n xs - 2.0)
+       else 0.0 / 0.0
+}
+
+// Excess kurtosis from `m2` and `m4`.  `kurt_pop` is
+// `g2 = m4 / m2^2 - 3`, the biased ratio (scipy's `kurtosis` default);
+// `kurt_samp` is the adjusted
+// `G2 = ((n + 1) g2 + 6) (n - 1) / ((n - 2) (n - 3))` (pandas' `kurt`),
+// `NaN` below four values.
+let kurt_pop {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
+  let m4 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
+  |xs| m4 xs / (m2 xs * m2 xs) - 3.0
+}
+let kurt_samp {
+  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
+  let mean = |xs| fold `+` (|v| v) xs / n xs;
+  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
+  let m4 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
+  let g2 = |xs| m4 xs / (m2 xs * m2 xs) - 3.0;
+  |xs| if n xs > 3.0
+       then ((n xs + 1.0) * g2 xs + 6.0) * (n xs - 1.0) / ((n xs - 2.0) * (n xs - 3.0))
+       else 0.0 / 0.0
+}
+
+// The order statistics.  The `k`-th smallest value (from 1) is the least
+// `v` with at least `k` values at or below it: a fold at `<<` whose mapper
+// counts with a fold at `+`, so ties need no rule and no order key is
+// claimed.  A value that does not qualify maps to the maximum, which always
+// does, so the minimum is never disturbed; for `k > n` that is the maximum
+// itself.  Counting per value makes these quadratic in the bag's size.
+//
+// `median` is the mean of the two middle values (one, when `n` is odd):
+// the lower middle is the least `v` with `2 * count >= n`, the upper the
+// least with `2 * count > n`.
+let median {
+  let at_or_below = |v| |xs| fold `+` (|w| if w <= v then 1 else 0) xs;
+  let n = |xs| fold `+` (|_| 1) xs;
+  let top = |xs| fold `>>` (|w| w) xs;
+  let lower = |xs| fold `<<` (|v| if 2 * at_or_below v xs >= n xs then v else top xs) xs;
+  let upper = |xs| fold `<<` (|v| if 2 * at_or_below v xs > n xs then v else top xs) xs;
+  |xs| (lower xs + upper xs) / 2.0
+}
+
+// The `p`-quantile by linear interpolation between the order statistics
+// around rank `h = (n - 1) p` (from 0), numpy's default `linear` method and
+// pandas' `quantile`: `x[j] + (h - j) (x[j + 1] - x[j])` with `j = floor h`.
+// A `p` below 0 gives the minimum and above 1 the maximum.
+let quantile {
+  let at_or_below = |v| |xs| fold `+` (|w| if w <= v then 1 else 0) xs;
+  let top = |xs| fold `>>` (|w| w) xs;
+  let order = |k| |xs| fold `<<` (|v| if at_or_below v xs >= k then v else top xs) xs;
+  let h = |p| |xs| cast[real] (fold `+` (|_| 1) xs - 1) * p;
+  let j = |p| |xs| cast[int, floor] (h p xs);
+  |p| |xs| order (j p xs + 1) xs
+       + (order (j p xs + 2) xs - order (j p xs + 1) xs) * (h p xs - cast[real] (j p xs))
+}

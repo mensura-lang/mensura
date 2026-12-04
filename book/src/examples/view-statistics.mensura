@@ -1,0 +1,25 @@
+import si
+import stats
+
+unit Machine {
+  id: string
+}
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real
+    vibration: length[real]
+  }
+}
+view profile {
+  readings
+  |> assume { complete }
+  |> map_bags |k, b| (
+       .mean = stats.mean b.temperature,
+       .sd = stats.std_samp b.temperature,
+       .median = stats.median b.temperature,
+       .q1 = stats.quantile 0.25 b.temperature,
+       .q3 = stats.quantile 0.75 b.temperature,
+       .spread = stats.std_samp b.vibration,
+       .r = stats.corr (|r| r.temperature) (|r| r.vibration) b)
+}

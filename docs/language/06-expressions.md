@@ -385,9 +385,11 @@ bridges either gap:
   `bag.count_known`, `bag.count_true`, and `bag.count_if`) are const
   bindings in the `bag` module rather than
   builtins, so they are imported
-  (ADR 0031, `12-modules-and-imports.md`); `mean` is derived,
-  `bag.sum b.x / cast[real] #b`.  Each returns a single value.  A literal
-  is a single value.
+  (ADR 0031, `12-modules-and-imports.md`).  The descriptive statistics
+  (`stats.mean`, `stats.var_samp`, `stats.median`, `stats.corr`, and
+  the rest) are definitions over `fold` in the bundled `stats` module
+  (`09-typing-reference.md` section 5.4).  Each returns a single value.
+  A literal is a single value.
 
 So a bag is always collapsed deliberately, by reduction
 (`bag.max b.readings > 30.0`, or `fold `>>` (|v| v) b.readings` written

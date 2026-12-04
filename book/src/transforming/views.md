@@ -109,6 +109,10 @@ answer too.  Over an optional column, say what it counts as:
 true.  `bag.count_true` over an optional column is an error rather than a
 guess.
 
+Means, standard deviations, quantiles, and correlations are reductions too,
+in the bundled `stats` module: see
+[Descriptive statistics](statistics.md).
+
 ## Windows: the other shape of `map_bags`
 
 A reduction collapses each bag to one row.  The other thing you can do with a

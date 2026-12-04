@@ -110,7 +110,7 @@ import si
 - **Acyclic.**  Module imports form a DAG; a cycle is a compile error.
 - **A bare import resolves `bundled`, and only `bundled`** (ADR 0027,
   Decision 6): it names a module that ships with the toolchain (`si`, `bag`,
-  and `series` today), needs no manifest and no network, and cannot be
+  `series`, and `stats` today), needs no manifest and no network, and cannot be
   remapped.  An
   unknown name is a compile error at the import site.  The
   manifest-resolved marked form for third-party modules is provisional
@@ -137,6 +137,27 @@ the counts of true values and of values satisfying a predicate.  The ordered sib
 a partial application of `scan` or `prescan` (ADR 0029's Stage 2 gates them,
 `formal/Mensura/Arranged.lean`), the two duals (`lead`, `last_value`) as
 lambdas that wrap the key in `desc`.
+
+The descriptive statistics live in the bundled `stats` module: `mean`,
+`var_pop`, `var_samp`, `std_pop`, `std_samp`, `cov_pop`, `cov_samp`,
+`corr`, `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp`, `median`, and
+`quantile`.  They are definitions over `fold` like `bag`'s, but each
+combines several folds rather than being one, which is why they are a
+module of their own: `bag`'s members are each one row of the combiner
+table, and its oracle test pins that.  `stats` adds no primitive and no
+combiner.  Their semantics (population versus sample, the bias
+convention, missing values, the quantile interpolation) are in
+`09-typing-reference.md` section 5.4.
+
+Two properties of the module language shape how `stats` is written.  A
+module binding cannot name a sibling: a module closure's free names
+resolve at the call site (ADR 0030), where only the qualified
+`stats.mean` exists.  So each binding is a const block whose local helper
+closures (`let mean = |xs| ...;`) its result captures.  And a two-pass
+statistic subtracts a fold over the bag inside a fold over the same bag;
+the runtime evaluates such an element-independent subexpression once per
+fold rather than once per element, an evaluation strategy that the
+language's purity makes unobservable, so the definitions stay linear.
 
 The consequence is that **"no implicit prelude" now holds without
 exception**.  `si` was already an ordinary import (`9.8 * meter / second^2`
