@@ -3197,6 +3197,20 @@ mod tests {
     }
 
     #[test]
+    fn enum_variants_equal_after_normalization_are_duplicates() {
+        // The lexer normalizes literals to NFC (ADR 0054), so a composed
+        // and a decomposed `é` are one variant spelled twice.
+        let src = "enum Bad { \"caf\u{e9}\" \"cafe\u{301}\" }";
+        let errs = errors(src);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0]
+                .message
+                .contains("duplicate enum variant `caf\u{e9}`")
+        );
+    }
+
+    #[test]
     fn duplicate_names_are_rejected() {
         let errs = errors("unit U { a: string } unit U { b: string }");
         assert!(

@@ -8,3 +8,5 @@ description = "Lexer, parser, and AST for the Mensura language."
 
 [dependencies]
 unicode-xid = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-general-category = { workspace = true }

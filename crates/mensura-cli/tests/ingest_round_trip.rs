@@ -163,6 +163,40 @@ fn a_batch_that_fails_at_the_write_rolls_back() {
 }
 
 #[test]
+fn a_key_spelled_composed_and_decomposed_is_one_key() {
+    // Strings are NFC at ingestion (ADR 0054): `m-é` composed and `m-e`
+    // plus a combining acute are the same key, so the second batch is the
+    // first one again (skipped as a repeat) instead of a lookalike machine.
+    let program = resolve(FLEET);
+    let mut db = seeded(&program);
+    let machines = table(&program, "machines");
+
+    let composed = decode_jsonl(
+        machines,
+        r#"{"machine_id":"m-é","commissioned":"2026-01-05","activated":"2026-01-09T08:00:00Z","status":"operational","last_service":null}
+"#,
+    )
+    .expect("composed decodes");
+    let decomposed = decode_jsonl(
+        machines,
+        r#"{"machine_id":"m-é","commissioned":"2026-01-05","activated":"2026-01-09T08:00:00Z","status":"operational","last_service":null}
+"#,
+    )
+    .expect("decomposed decodes");
+    assert_eq!(composed, decomposed, "the two payloads decode to one row");
+
+    db.apply(&machines.shape(), &Delta::appending(composed))
+        .expect("append the composed spelling");
+    let again = db
+        .apply(&machines.shape(), &Delta::appending(decomposed))
+        .expect("the decomposed spelling is the same row");
+    assert_eq!((again.inserted, again.skipped), (0, 1));
+    let stored = db.scan(&machines.shape()).expect("scan");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0][0], Value::String("m-\u{e9}".into()));
+}
+
+#[test]
 fn a_lateness_contract_rejects_late_batches_and_a_store_never_does() {
     // ADR 0037 decision 4: the `lateness` contract belongs to the registry,
     // because the sole append-only intake is what makes it enforceable.  The
