@@ -1242,6 +1242,20 @@ something downstream consumes:
 `confined` is the one claim made over a pair, directly after the `split` it
 is about (ADR 0048 decision 5).
 
+`require` is the dual: the same block of statements, but each **demands** a
+fact the checker derives, a compile error when it does not hold, and the
+input passes through unchanged (ADR 0050).  Its facts are about a part `p`
+of a `partition` `P` (`08-lineage.md`, "Partitions and `require`"):
+
+| fact | holds when | derived from |
+| --- | --- | --- |
+| `confined P.p` | every part the table touches at `P` is `p` or flows into `p` | reach's sides touched; a table reading `P`'s source outside its parts touches every part |
+| `supported P.p` | every row lies in part `p` | reach's support record names `p`'s side, and every field the part predicates read is intact and in the key |
+
+A table that neither carries `P` in its reach nor shares a store with `P`'s
+source does not derive from `P`, and both facts are rejected for it.  Both
+facts are backed by `Pipe.reach_sound` in `formal/Mensura/ReachFields.lean`.
+
 `arranged` is the second claim ADR 0017 anticipated when it wrote that "the
 block form generalizes later without a surface change", and it is the home ADR
 0029 Decision 11 left open for its tier 3 hatch.  No claim is a fifth
@@ -1277,6 +1291,10 @@ the full key.
 | `closed` | unchanged (rows dropped) | pres. | pres. | **establishes** | carried | A | `closedWindow_stable` |
 | `last` | `p` becomes an attribute | `singletons` | `p` total | re-established; **demanded** | carried | A | `IsArrangement.unique`, `fiberCompleteWrt_of_functional` |
 | `dense` | unchanged (rows added) | pres. | no-identity columns -> **optional** | **establishes**, plus rectangularity | carried | A | `dense_fiberMap_foldFiber`, `dense_idem`, `dense_stable_of_closed` |
+| `require` | unchanged | pres. | pres. | pres. | carried; **demands** `confined` / `supported` against a partition | A | `Pipe.reach_sound` |
+
+A part of a `partition` (`P.p`) enters a pipeline as a `split` side does:
+the source's type with the branch tag of the partition's one identity.
 
 The `demote` row's completeness arm reads the rectangularity fact as its
 second exception: a coarsening of a window column whose grid `dense`

@@ -1,0 +1,26 @@
+// Rejected at resolve: `patients` derives from the partition's source but
+// not from a part, so its rows lie in both parts (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train: |k| k.id < 500,
+    test:  otherwise
+  }
+  flow { train -> test }
+}
+
+view test_features {
+  patients |> require { supported by_patient.test }
+}

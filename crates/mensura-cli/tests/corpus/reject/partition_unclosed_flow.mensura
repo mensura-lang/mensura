@@ -1,0 +1,26 @@
+// Rejected at resolve: `train -> validation` and `validation -> test`
+// let `train` reach `test`, so the flow must state it (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train:      |k| k.id < 500,
+    validation: |k| k.id < 700,
+    test:       otherwise
+  }
+  flow {
+    train -> validation
+    validation -> test
+  }
+}

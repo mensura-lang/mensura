@@ -1,0 +1,27 @@
+// Rejected at resolve: the first implementation admits exactly two parts
+// (ADR 0050 decision 5).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train:      |k| k.id < 500,
+    validation: |k| k.id < 700,
+    test:       otherwise
+  }
+  flow {
+    train -> validation
+    train -> test
+    validation -> test
+  }
+}
