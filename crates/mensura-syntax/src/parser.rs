@@ -253,9 +253,10 @@ impl<'a> Parser<'a> {
     }
 
     /// `partition_decl = "partition" ident "{" source_block parts_block
-    /// flow_block "}"` (ADR 0050), with `parts_block = "parts" "{" part
-    /// { "," part } [ "," ] "}"`.  Each block opens with its own word, so
-    /// one token selects each production.
+    /// flow_block "}"` (ADR 0050), with `part = ident "{" ( lambda |
+    /// "otherwise" ) "}"`.  Each block opens with its own word, so one
+    /// token selects each production, and a part's own braces end its
+    /// predicate.
     fn parse_partition_decl(&mut self) -> Result<PartitionDecl, ParseError> {
         let start = self.cur_span().start;
         self.bump_keyword(); // `partition`
@@ -278,7 +279,7 @@ impl<'a> Parser<'a> {
         let mut parts = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.at_eof() {
             let part = self.expect_ident("a part name")?;
-            self.expect(&TokenKind::Colon, "`:` after the part name")?;
+            self.expect(&TokenKind::LBrace, "`{` after the part name")?;
             let (predicate, body_span) = if self.at_keyword("otherwise") {
                 let span = self.cur_span();
                 self.bump_keyword();
@@ -290,22 +291,14 @@ impl<'a> Parser<'a> {
             } else {
                 return Err(self.error("expected a predicate `|k| ...` or `otherwise`"));
             };
+            self.expect(&TokenKind::RBrace, "`}` to close the part")?;
             parts.push(PartDecl {
                 name: part,
                 predicate,
                 body_span,
             });
-            // A comma separates parts: a predicate's body is an expression,
-            // and juxtaposition is application, so without one the next
-            // part's name would read as an argument.
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
         }
-        self.expect(
-            &TokenKind::RBrace,
-            "`,` between parts, or `}` to close `parts`",
-        )?;
+        self.expect(&TokenKind::RBrace, "`}` to close `parts`")?;
         if parts.is_empty() {
             return Err(self.error("a partition needs at least one part"));
         }

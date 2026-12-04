@@ -53,8 +53,8 @@ flow between them:
 item           = ... | partition_decl ;
 partition_decl = "partition" ident "{" source_block parts_block flow_block "}" ;
 source_block   = "source" "{" ident "}" ;
-parts_block    = "parts" "{" part { "," part } [ "," ] "}" ;
-part           = ident ":" ( lambda | "otherwise" ) ;
+parts_block    = "parts" "{" part { part } "}" ;
+part           = ident "{" ( lambda | "otherwise" ) "}" ;
 flow_block     = "flow" "{" { flow_edge } "}" ;
 flow_edge      = ident "->" ident ;
 ```
@@ -63,8 +63,8 @@ flow_edge      = ident "->" ident ;
 partition by_patient {
   source { patients }
   parts {
-    train: |k| k.id < 500,
-    test:  otherwise
+    train { |k| k.id < 500 }
+    test  { otherwise }
   }
   flow { train -> test }
 }
@@ -89,10 +89,11 @@ partition by_patient {
 `partition`, `source`, `parts`, `flow`, and `otherwise` are contextual
 keywords at their positions; one token selects each production, so the
 grammar stays LL(1).  A part predicate is always a lambda, so
-`otherwise` never competes with an expression.  Parts are separated by
-commas: a lambda's body is an expression, and juxtaposition is
-application, so without a separator the next part's name would read as
-an argument of the predicate (`k.id < 500 test`).
+`otherwise` never competes with an expression.  Each part's body is
+braced, as every other block of the language is (`source { ... }`,
+`unit { ... }`): a lambda's body is an expression, and juxtaposition is
+application, so an unbraced predicate would read the next part's name as
+an argument (`k.id < 500 test`).  The closing brace ends it.
 
 The partition is a declaration, not a pipeline stage, because its
 identity must outlive one view.  Its parts are disjoint by construction
@@ -268,9 +269,9 @@ admitted).**
 partition by_patient {
   source { patients }
   parts {
-    train:      |k| k.id < 500,
-    validation: |k| k.id < 700,
-    test:       otherwise
+    train      { |k| k.id < 500 }
+    validation { |k| k.id < 700 }
+    test       { otherwise }
   }
   flow {
     train -> validation
@@ -455,8 +456,8 @@ scheme kfold[k: int] {
   family { f in 0 .. k }              // one partition per fold f
   fold   { |key| hash key.id % k }    // each row's fold, a function of its key
   parts {
-    test:  |key| fold key == f
-    train: otherwise
+    test  { |key| fold key == f }
+    train { otherwise }
   }
   flow { train -> test }
 }

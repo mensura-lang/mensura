@@ -15,16 +15,17 @@ A `partition` names a division of a source table into parts:
 partition by_patient {
   source { patients }
   parts {
-    train: |k| k.id < 500,
-    test:  otherwise
+    train { |k| k.id < 500 }
+    test  { otherwise }
   }
   flow { train -> test }
 }
 ```
 
 - **`source`** is the table divided: a store, a registry, or a view.
-- **`parts`** lists the parts, separated by commas.  Each part but the
-  last has a predicate over the source's key, like a `split` predicate.
+- **`parts`** lists the parts, each a name followed by its body in
+  braces.  Each part but the last has a predicate over the source's key,
+  like a `split` predicate.
   A row belongs to the first part whose predicate holds, and the last part
   is `otherwise`, so every row belongs to exactly one part.
 - **`flow`** says which part may read which.  `train -> test` lets a table

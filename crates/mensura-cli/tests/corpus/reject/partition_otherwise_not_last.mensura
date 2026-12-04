@@ -15,8 +15,8 @@ store patients {
 partition by_patient {
   source { patients }
   parts {
-    train: otherwise,
-    test:  |k| k.id >= 500
+    train { otherwise }
+    test { |k| k.id >= 500 }
   }
   flow { train -> test }
 }

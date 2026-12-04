@@ -117,8 +117,8 @@ view_decl     = "view" ident [ conforms ] block ;
 
 partition_decl = "partition" ident "{" source_block parts_block flow_block "}" ;
 source_block  = "source" "{" ident "}" ;
-parts_block   = "parts" "{" part { "," part } [ "," ] "}" ;
-part          = ident ":" ( lambda | "otherwise" ) ;
+parts_block   = "parts" "{" part { part } "}" ;
+part          = ident "{" ( lambda | "otherwise" ) "}" ;
 flow_block    = "flow" "{" { flow_edge } "}" ;
 flow_edge     = ident "->" ident ;
 
@@ -144,12 +144,12 @@ tl_factor     = ident [ "[" ident "]" ]
   disjoint words.
 - **`partition_decl`** (ADR 0050): its three blocks come in a fixed
   order, each opened by its own word (`source`, `parts`, `flow`).  Inside
-  `parts`, after a name and `:`, the word `otherwise` or a `|` (a lambda)
-  decides the part's body.  Parts are separated by commas: a predicate's
-  body is an expression, and juxtaposition is application, so without a
-  separator `k.id < 500 test` would read the next part's name as an
-  argument.  After a part the next token is `,` (another part, or a
-  trailing comma before `}`) or `}`.  A flow edge is two names around
+  `parts`, after a name and `{`, the word `otherwise` or a `|` (a lambda)
+  decides the part's body, and the part's `}` ends it.  The braces are
+  what make it LL(1): a predicate's body is an expression, and
+  juxtaposition is application, so an unbraced `k.id < 500 test` would
+  read the next part's name as an argument.  After a part the next token
+  is a name (another part) or `}`.  A flow edge is two names around
   `->`, so edges need no separator.  `partition`, `source`, `parts`,
   `flow`, and `otherwise` are contextual keywords at these positions
   only.

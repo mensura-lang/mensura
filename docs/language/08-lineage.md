@@ -297,8 +297,8 @@ which part may read which
 partition by_patient {
   source { patients }
   parts {
-    train: |k| k.id < 500,
-    test:  otherwise
+    train { |k| k.id < 500 }
+    test  { otherwise }
   }
   flow { train -> test }
 }

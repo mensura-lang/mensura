@@ -5096,7 +5096,7 @@ mod tests {
 
     #[test]
     fn a_flow_must_be_closed_and_one_way() {
-        let two = "train: |k| k.id < 500, test: otherwise";
+        let two = "train { |k| k.id < 500 } test { otherwise }";
         assert!(
             messages(&partition(two, "train -> test test -> train"))
                 .iter()
@@ -5113,7 +5113,7 @@ mod tests {
                 .any(|m| m.contains("unknown part `nope`"))
         );
         // Closure is checked even where the part count is not yet admitted.
-        let three = "a: |k| k.id < 5, b: |k| k.id < 7, c: otherwise";
+        let three = "a { |k| k.id < 5 } b { |k| k.id < 7 } c { otherwise }";
         let ms = messages(&partition(three, "a -> b b -> c"));
         assert!(ms.iter().any(|m| m.contains("must also state `a -> c`")));
         assert!(
@@ -5124,7 +5124,10 @@ mod tests {
 
     #[test]
     fn part_names_are_distinct() {
-        let ms = messages(&partition("train: |k| k.id < 500, train: otherwise", ""));
+        let ms = messages(&partition(
+            "train { |k| k.id < 500 } train { otherwise }",
+            "",
+        ));
         assert!(ms.iter().any(|m| m.contains("duplicate part `train`")));
     }
 
@@ -5139,7 +5142,7 @@ mod tests {
             }}
             partition by_adult {{
               source {{ adults }}
-              parts {{ train: |k| k.id < 500, test: otherwise }}
+              parts {{ train {{ |k| k.id < 500 }} test {{ otherwise }} }}
               flow {{ }}
             }}
             view adults {{
@@ -5159,7 +5162,7 @@ mod tests {
             "{PATIENTS}
             partition by_patient {{
               source {{ patients }}
-              parts {{ train: otherwise, test: otherwise }}
+              parts {{ train {{ otherwise }} test {{ otherwise }} }}
               flow {{ }}
             }}
             view f {{ by_patient.train }}"
@@ -5174,7 +5177,7 @@ mod tests {
             "{PATIENTS}
             partition patients {{
               source {{ patients }}
-              parts {{ a: |k| k.id < 5, b: otherwise }}
+              parts {{ a {{ |k| k.id < 5 }} b {{ otherwise }} }}
               flow {{ }}
             }}"
         );
@@ -5189,7 +5192,10 @@ mod tests {
     fn an_unknown_part_lists_the_parts() {
         let src = format!(
             "{}view f {{ by_patient.validation }}",
-            partition("train: |k| k.id < 500, test: otherwise", "train -> test")
+            partition(
+                "train { |k| k.id < 500 } test { otherwise }",
+                "train -> test"
+            )
         );
         assert!(messages(&src).iter().any(|m| m.contains(
             "partition `by_patient` has no part `validation`; its parts are `train`, `test`"
