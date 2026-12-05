@@ -1,0 +1,74 @@
+# Descriptive statistics
+
+The mean, the standard deviation, quantiles, and correlations are reductions
+like any other: each collapses a bag to one value inside a `map_bags`.  They
+live in the bundled `stats` module, so a program that uses them says
+`import stats`.
+
+```mensura
+{{#include ../examples/view-statistics.mensura}}
+```
+
+Each statistic takes a bag of `real` values as its last argument, usually a
+column of the bag of rows (`b.temperature`), so it also reads well at the
+end of a pipe: `b.temperature |> stats.mean`.  The two-column statistics,
+`stats.corr` and the covariances, take one function per column and the bag
+of rows itself, because pairing two columns needs the row that carries both.
+
+A reducing `map_bags` needs whole bags, and the statistics are no
+exception: here `assume { complete }` states it, as in
+[Aggregating over a bag](views.md#aggregating-over-a-bag).
+
+## Population or sample
+
+The two common conventions for the spread of a sample disagree: dividing
+the sum of squared deviations by `n` gives the population variance, and
+dividing by `n - 1` the unbiased sample estimate.  numpy's `var` and `std`
+default to the first, pandas' to the second.  Mensura has no default; the
+choice is in the name:
+
+| statistic | divides by `n` | divides by `n - 1` |
+| --- | --- | --- |
+| variance | `stats.var_pop` | `stats.var_samp` |
+| standard deviation | `stats.std_pop` | `stats.std_samp` |
+| covariance | `stats.cov_pop` | `stats.cov_samp` |
+
+Skewness and kurtosis follow the same naming.  `stats.skew_pop` is the
+plain moment ratio `m3 / m2^(3/2)`, scipy's default, and `stats.skew_samp`
+the adjusted estimator that pandas' `skew` and a spreadsheet's `SKEW`
+report.  `stats.kurt_pop` and `stats.kurt_samp` are the same pair for
+kurtosis, and both are *excess* kurtosis: zero for a normal distribution.
+`stats.corr` is Pearson's correlation, where the two conventions cancel.
+
+A statistic that does not exist comes out as `NaN`, the same answer `real`
+division gives for zero over zero: the sample variance of a single value,
+the sample skewness of fewer than three, the sample kurtosis of fewer than
+four, or a correlation with a column that never varies.
+
+## Median and quantiles
+
+`stats.median` is the middle value of the bag, or the mean of the two
+middle values when the bag has an even number of them.  `stats.quantile p`
+interpolates linearly between the two values around position `(n - 1) p`
+of the sorted bag, counted from zero, which is numpy's and pandas' default
+method; `p` is a fraction, `0.25` for the first quartile, and a `p` outside
+`[0, 1]` gives the smallest or largest value.  Ties need no special
+handling.  The median and quantiles compare every value with every other,
+so they cost more on large bags than the other statistics do.
+
+## Units come along
+
+A statistic of a dimensioned column keeps the column's dimension.  Above,
+`spread` is a length, like the `vibration` it summarizes.  A variance
+squares the dimension, so `stats.var_pop b.vibration` is an area, while a
+correlation, a skewness, and a kurtosis have no dimension at all, whatever
+their columns measure.
+
+## Missing values and integer columns
+
+A statistic never skips a missing value silently.  Over an optional column
+it is an error, and the program says what a missing value should count as
+before reducing, for example
+`stats.mean (map (|v| v ?? 0.0) b.temperature)`.  The same goes for an
+`int` column, which is converted first:
+`stats.mean (map (|c| cast[real] c) b.cycles)`.

@@ -1077,10 +1077,13 @@ fn retired_aggregate_hint(ctx: &Context, name: &str, arg: &Expr) -> Option<Strin
                  present values"
             ),
         },
-        "mean" => match &proj {
-            Some((g, c)) => format!("`bag.sum {g}.{c} / cast[real] #{g}`{import}"),
-            None => format!("`bag.sum b.x / cast[real] #b`{import}"),
-        },
+        "mean" => {
+            let import = stats_import_suffix(ctx);
+            match &proj {
+                Some((g, c)) => format!("`stats.mean {g}.{c}`{import}"),
+                None => format!("`stats.mean b.x`{import}"),
+            }
+        }
         // `to_real` retired with the one conversion form (ADR 0053,
         // Decision 6).  Its only row was `int` to `real`, so the
         // replacement is exact.
@@ -2830,6 +2833,14 @@ fn bag_import_suffix(ctx: &Context) -> &'static str {
     }
 }
 
+/// The same for the bundled `stats` module.
+fn stats_import_suffix(ctx: &Context) -> &'static str {
+    match ctx.ambient.get("stats") {
+        Some(Ty::Record(members)) if members.contains_key("var_samp") => "",
+        _ => " after `import stats`",
+    }
+}
+
 /// `==` / `!=` (equatable, ADR 0014): both sides values of the same
 /// equatable domain (so `real` is rejected), with the enum-vs-string-literal
 /// exception of section 5.7.  Optional operands lift (ADR 0039): the
@@ -3249,7 +3260,7 @@ mod tests {
     /// fixtures reading as a user would write them.
     fn test_ambient() -> Ambient {
         let mut ambient = intrinsics();
-        for name in ["bag", "series"] {
+        for name in ["bag", "series", "stats"] {
             let env = crate::modules::bundled(name)
                 .expect("bundled")
                 .as_ref()
@@ -3656,6 +3667,35 @@ mod tests {
     }
 
     #[test]
+    fn stats_bindings_type_as_reals_and_demand_a_total_real_bag() {
+        let ctx = bag_ctx();
+        for src in [
+            "stats.mean b.temperature",
+            "stats.var_samp b.temperature",
+            "stats.std_pop b.temperature",
+            "stats.skew_samp b.temperature",
+            "stats.kurt_pop b.temperature",
+            "stats.median b.temperature",
+            "stats.quantile 0.75 b.temperature",
+            "stats.corr (|r| r.temperature) (|r| cast[real] r.size) b",
+            "stats.cov_samp (|r| r.temperature) (|r| r.temperature) b",
+            "stats.mean (map (|v| cast[real] v) b.size)",
+            "b.temperature |> stats.var_pop",
+        ] {
+            assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Real)), "{src}");
+        }
+        // Missing values are never skipped: the fold inside rejects an
+        // optional bag, and the diagnostic lands on the call, not inside
+        // the module's source.
+        let src = "stats.std_samp b.peak";
+        let errs = ty_of(&ctx, src).expect_err("an optional bag");
+        assert!(errs.iter().any(|e| e.message.contains("total")), "{errs:?}");
+        assert!(errs.iter().all(|e| e.span.end <= src.len()), "{errs:?}");
+        // An `int` bag is converted first: `/` is `real`-only.
+        assert!(ty_of(&ctx, "stats.mean b.size").is_err());
+    }
+
+    #[test]
     fn aggregates_require_a_total_bag() {
         let ctx = bag_ctx();
         let errs = ty_of(&ctx, "bag.sum b.peak").expect_err("optional bag");
@@ -3783,10 +3823,7 @@ mod tests {
                  write `bag.count_true b.flag`",
             ),
             ("sum b.size", "`bag.sum b.size`"),
-            (
-                "mean b.temperature",
-                "`bag.sum b.temperature / cast[real] #b`",
-            ),
+            ("mean b.temperature", "`stats.mean b.temperature`"),
         ] {
             let msg = hint(&ctx, src);
             assert!(
@@ -3801,6 +3838,10 @@ mod tests {
                 "`bag.count_known b.peak` after `import bag`",
             ),
             ("sum b.size", "`bag.sum b.size` after `import bag`"),
+            (
+                "mean b.temperature",
+                "`stats.mean b.temperature` after `import stats`",
+            ),
         ] {
             let msg = hint(&bare, src);
             assert!(msg.contains(tail), "{src}: {msg}");

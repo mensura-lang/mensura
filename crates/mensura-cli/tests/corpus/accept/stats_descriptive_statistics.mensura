@@ -1,0 +1,42 @@
+// Accepted: the descriptive statistics of the bundled `stats` module, each
+// a definition over `fold`s rather than a builtin.  Population or sample is
+// in the name (`_pop` divides by `n`, `_samp` by `n - 1`), never a default.
+// A dimensioned column keeps its dimension: the mean and deviation of a
+// length are lengths, its variance an area, and a correlation is
+// dimensionless whatever its two columns are.  An `int` column is converted
+// first, since `/` is `real`-only.
+import si
+import stats
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real
+    vibration: length[real]
+    cycles: int
+  }
+}
+
+view summary {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+         .mean = stats.mean b.temperature,
+         .var = stats.var_samp b.temperature,
+         .sd = stats.std_samp b.temperature,
+         .sd_pop = stats.std_pop b.temperature,
+         .spread = stats.std_samp b.vibration,
+         .area = stats.var_pop b.vibration,
+         .r = stats.corr (|r| r.temperature) (|r| r.vibration) b,
+         .cov = stats.cov_samp (|r| r.temperature) (|r| r.vibration) b,
+         .skew = stats.skew_samp b.temperature,
+         .kurt = stats.kurt_samp b.temperature,
+         .median = stats.median b.vibration,
+         .q1 = stats.quantile 0.25 b.temperature,
+         .q3 = b.temperature |> stats.quantile 0.75,
+         .mean_cycles = stats.mean (map (|c| cast[real] c) b.cycles))
+}

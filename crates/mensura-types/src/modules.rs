@@ -59,10 +59,16 @@ const BAG_SOURCE: &str = include_str!("../stdlib/bag.mensura");
 /// `series_matches_its_oracle` pins each binding's primitive and combiner.
 const SERIES_SOURCE: &str = include_str!("../stdlib/series.mensura");
 
+/// The `stats` standard library: the descriptive statistics (mean,
+/// variance, standard deviation, correlation, the moment ratios, order
+/// statistics), each a definition over several `fold`s rather than one.
+/// The oracle test in `stats_matches_its_oracle` pins each binding's name.
+const STATS_SOURCE: &str = include_str!("../stdlib/stats.mensura");
+
 /// Every bundled module, for the "unknown module" diagnostic.  Kept beside
 /// [`bundled`] so a new module cannot be added without appearing in the
 /// suggestion.
-pub(crate) const BUNDLED_MODULES: [&str; 3] = ["si", "bag", "series"];
+pub(crate) const BUNDLED_MODULES: [&str; 4] = ["si", "bag", "series", "stats"];
 
 /// Resolve a bundled module by name, memoized.  `None` means no bundled
 /// module has that name (the importer's "unknown module" case); `Err` is
@@ -71,10 +77,12 @@ pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<Strin
     static SI: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static BAG: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static SERIES: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
+    static STATS: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     match name {
         "si" => Some(SI.get_or_init(|| load("si", SI_SOURCE))),
         "bag" => Some(BAG.get_or_init(|| load("bag", BAG_SOURCE))),
         "series" => Some(SERIES.get_or_init(|| load("series", SERIES_SOURCE))),
+        "stats" => Some(STATS.get_or_init(|| load("stats", STATS_SOURCE))),
         _ => None,
     }
 }
@@ -412,6 +420,61 @@ mod tests {
             .as_ref()
             .expect("resolves");
         assert!(env.values.values().all(|v| v.literal().is_none()));
+    }
+
+    /// The `stats` oracle: each binding and how many arguments it takes
+    /// before the bag (`quantile` takes `p`; the two-column statistics take
+    /// two row mappers).  A statistic is several folds, not one, so the
+    /// oracle pins the surface; the runtime tests pin the values.
+    fn stats_oracle() -> Vec<(&'static str, usize)> {
+        vec![
+            ("mean", 0),
+            ("var_pop", 0),
+            ("var_samp", 0),
+            ("std_pop", 0),
+            ("std_samp", 0),
+            ("cov_pop", 2),
+            ("cov_samp", 2),
+            ("corr", 2),
+            ("skew_pop", 0),
+            ("skew_samp", 0),
+            ("kurt_pop", 0),
+            ("kurt_samp", 0),
+            ("median", 0),
+            ("quantile", 1),
+        ]
+    }
+
+    #[test]
+    fn stats_matches_its_oracle() {
+        let env = bundled("stats")
+            .expect("stats is bundled")
+            .as_ref()
+            .expect("stats resolves cleanly");
+        let oracle = stats_oracle();
+        for (name, leading) in &oracle {
+            let value = env
+                .values
+                .get(*name)
+                .unwrap_or_else(|| panic!("stats has no binding `{name}`: stale oracle row"));
+            // Count the curried parameters, the bag included.
+            let ConstValue::Closure(c) = value else {
+                panic!("`{name}` is not a function binding");
+            };
+            let mut arity = 1;
+            let mut body = &c.body;
+            while let mensura_syntax::ExprKind::Lambda { body: inner, .. } = &body.kind {
+                arity += 1;
+                body = inner;
+            }
+            assert_eq!(arity, leading + 1, "`{name}` takes {arity} arguments");
+        }
+        for name in env.values.keys() {
+            assert!(
+                oracle.iter().any(|(n, _)| n == name),
+                "binding `{name}` has no oracle row: add it to `stats_oracle`"
+            );
+        }
     }
 
     #[test]

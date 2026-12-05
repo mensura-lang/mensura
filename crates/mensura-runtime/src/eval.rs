@@ -2072,17 +2072,180 @@ fn eval_mapped(scope: &Scope, mapper: &Expr, bag: &Expr) -> Result<Vec<Value>, E
         return internal("a mapper that does not take exactly one element");
     };
     let mut out = Vec::new();
+    let elements = mapper_elements(scope, bag)?;
     // One copy of the scope, the parameter rebound per element: the scope
     // holds the bag itself, so a copy per element would be quadratic in it.
     let mut inner = scope.clone();
-    for element in mapper_elements(scope, bag)? {
+    // The applications that do not read the element are evaluated once, not
+    // once per element; see [`hoist_invariants`].
+    let mut hoisted = Vec::new();
+    let mut body = if elements.is_empty() {
+        body.as_ref().clone()
+    } else {
+        let bound = BTreeSet::from([param.name.clone()]);
+        hoist_invariants(body, &bound, false, &mut hoisted)
+    };
+    for lifted in hoisted {
+        match eval_scalar(&inner, &lifted.expr) {
+            Ok(value) => {
+                inner.insert(lifted.name, value);
+            }
+            // A branch that fails may never have been taken: put it back, so
+            // it fails only if and when an element takes it.
+            Err(_) if lifted.conditional => restore(&mut body, &lifted.name, &lifted.expr),
+            Err(e) => return Err(e),
+        }
+    }
+    for element in elements {
         inner.insert(param.name.clone(), element);
-        match eval_scalar(&inner, body)? {
+        match eval_scalar(&inner, &body)? {
             RtVal::V(v) => out.push(v),
             _ => return internal("a mapper that did not produce a value"),
         }
     }
     Ok(out)
+}
+
+/// An expression lifted out of a mapper body by [`hoist_invariants`].
+struct Lifted {
+    /// The placeholder that replaced it, a name no source identifier can
+    /// spell.
+    name: String,
+    expr: Expr,
+    /// Whether it sat in an `if` branch, which no element may take.
+    conditional: bool,
+}
+
+/// Lift out of a mapper body the applications that do not read the element,
+/// so they are evaluated once per mapper rather than once per element.  An
+/// evaluation strategy, not semantics: the language is pure, so a value
+/// computed once equals the value computed each time.
+///
+/// This is what keeps a two-pass statistic linear: `stats.var_samp`
+/// subtracts the mean, itself a fold over the same bag, inside its mapper,
+/// and without hoisting every element would recompute it.  Lifted are the
+/// maximal subexpressions that contain an application and mention no name
+/// in `bound` (the element).  An inner lambda's body is left alone: it is
+/// lifted from when its own mapper runs.  The caller lifts only over a
+/// non-empty bag, so an unconditional expression is evaluated exactly when
+/// it would have been; one from an `if` branch is evaluated even if no
+/// element takes the branch, so the caller puts it back if it fails.
+fn hoist_invariants(
+    body: &Expr,
+    bound: &BTreeSet<String>,
+    conditional: bool,
+    out: &mut Vec<Lifted>,
+) -> Expr {
+    if has_application(body) && !mentions_any(body, bound) {
+        let name = format!("hoisted#{}", out.len());
+        out.push(Lifted {
+            name: name.clone(),
+            expr: body.clone(),
+            conditional,
+        });
+        return Expr {
+            kind: ExprKind::Name(name),
+            span: body.span,
+        };
+    }
+    let mut e = body.clone();
+    let lift = |x: &mut Box<Expr>, conditional: bool, out: &mut Vec<Lifted>| {
+        **x = hoist_invariants(x, bound, conditional, out);
+    };
+    match &mut e.kind {
+        // Only the arguments: a partial spine (`fold `+``) is not a value
+        // the evaluator can produce on its own.
+        ExprKind::App(..) => {
+            let mut cur = &mut e;
+            while let ExprKind::App(f, a) = &mut cur.kind {
+                lift(a, conditional, out);
+                cur = f;
+            }
+        }
+        ExprKind::Binary(_, l, r) => {
+            lift(l, conditional, out);
+            lift(r, conditional, out);
+        }
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            lift(x, conditional, out)
+        }
+        // The condition always runs; the branches only sometimes.
+        ExprKind::If { cond, then, els } => {
+            lift(cond, conditional, out);
+            lift(then, true, out);
+            lift(els, true, out);
+        }
+        _ => {}
+    }
+    e
+}
+
+/// Put a lifted expression back in place of its placeholder.
+fn restore(e: &mut Expr, name: &str, expr: &Expr) {
+    match &mut e.kind {
+        ExprKind::Name(n) if n == name => *e = expr.clone(),
+        ExprKind::App(f, a) | ExprKind::Binary(_, f, a) => {
+            restore(f, name, expr);
+            restore(a, name, expr);
+        }
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            restore(x, name, expr)
+        }
+        ExprKind::If { cond, then, els } => {
+            restore(cond, name, expr);
+            restore(then, name, expr);
+            restore(els, name, expr);
+        }
+        _ => {}
+    }
+}
+
+/// Whether an expression applies a function anywhere (`fold`, `map`,
+/// `cast`, a pipe): the only work worth lifting out of a mapper.
+fn has_application(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::App(..) | ExprKind::Binary(BinOp::Pipe, ..) => true,
+        ExprKind::Binary(_, l, r) => has_application(l) || has_application(r),
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            has_application(x)
+        }
+        ExprKind::If { cond, then, els } => {
+            has_application(cond) || has_application(then) || has_application(els)
+        }
+        _ => false,
+    }
+}
+
+/// Whether any name in `names` occurs in `e`, binders included: an inner
+/// lambda that rebinds one counts as a mention, which only forgoes a lift.
+fn mentions_any(e: &Expr, names: &BTreeSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::Name(n) => names.contains(n),
+        ExprKind::Member(x, _) | ExprKind::Unary(_, x) | ExprKind::Presence(x, _) => {
+            mentions_any(x, names)
+        }
+        ExprKind::App(f, a) | ExprKind::Binary(_, f, a) => {
+            mentions_any(f, names) || mentions_any(a, names)
+        }
+        ExprKind::If { cond, then, els } => {
+            mentions_any(cond, names) || mentions_any(then, names) || mentions_any(els, names)
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            params.iter().any(|p| names.contains(&p.name)) || mentions_any(body, names)
+        }
+        ExprKind::Tuple(items) => items.iter().any(|i| mentions_any(i, names)),
+        ExprKind::Record(fields) => fields.iter().any(|f| mentions_any(f.value(), names)),
+        // Literals, combiners, and a `cast[T]` head (whose brackets are
+        // types) mention nothing; any other form is kept in place, which is
+        // always correct.
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Combiner(_)
+        | ExprKind::TypeApp { .. } => false,
+        _ => true,
+    }
 }
 
 /// `fold` (ADR 0031, Decision 4): map each element, then combine with the
@@ -4708,5 +4871,256 @@ mod tests {
                 &Value::Instant("2026-08-10T10:05:00.000Z".into()),
             ]
         );
+    }
+
+    /// Two groups of samples for the `stats` module: `a` has the textbook
+    /// values `2 4 4 4 5 5 7 9` in `x` (mean 5, population variance 4), and
+    /// `b` the pairs `(1, 2) (2, 4) (3, 5) (4, 4) (5, 5)` in `(x, y)`.  `len`
+    /// is `x` in meters, so a dimensioned column can be checked against the
+    /// same numbers.
+    const SAMPLES: &str = r#"
+        import si
+        import stats
+        unit Sample { group: string  id: int }
+        registry samples {
+          unit { Sample }
+          attr { x: real  y: real  len: length[real]  n: int }
+        }
+    "#;
+
+    fn samples() -> Vec<(&'static str, Vec<Row>)> {
+        let a = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+        let b = [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0), (4.0, 4.0), (5.0, 5.0)];
+        let sample = |g: &str, id: i64, x: f64, y: f64| {
+            vec![
+                Value::String(g.into()),
+                Value::Int(id),
+                Value::Real(x),
+                Value::Real(y),
+                Value::Real(x),
+                Value::Int(x as i64),
+            ]
+        };
+        let mut rows = Vec::new();
+        for (i, x) in a.iter().enumerate() {
+            rows.push(sample("a", i as i64, *x, 0.0));
+        }
+        for (i, (x, y)) in b.iter().enumerate() {
+            rows.push(sample("b", 100 + i as i64, *x, *y));
+        }
+        vec![("samples", rows)]
+    }
+
+    /// One statistic per group, as `(group, value)` pairs.
+    fn statistic(expr: &str) -> Vec<(String, f64)> {
+        let rows = eval_over(
+            SAMPLES,
+            &format!(
+                "view s {{ samples |> demote id |> assume {{ complete }} \
+                 |> map_bags |k, b| (.v = {expr}) }}"
+            ),
+            &samples(),
+        );
+        rows.into_iter()
+            .map(|row| match &row[..] {
+                [Value::String(g), Value::Real(v)] => (g.clone(), *v),
+                other => panic!("unexpected row {other:?} for `{expr}`"),
+            })
+            .collect()
+    }
+
+    fn assert_close(expr: &str, expected: &[(&str, f64)]) {
+        let got = statistic(expr);
+        assert_eq!(got.len(), expected.len(), "`{expr}`: {got:?}");
+        for ((g, v), (eg, ev)) in got.iter().zip(expected) {
+            assert_eq!(g, eg, "`{expr}`");
+            assert!(
+                (v - ev).abs() < 1e-12 || (v.is_nan() && ev.is_nan()),
+                "`{expr}` at `{g}`: {v} is not {ev}"
+            );
+        }
+    }
+
+    #[test]
+    fn stats_moments_match_hand_computed_values() {
+        // Group `a`: deviations from 5 are -3 -1 -1 -1 0 0 2 4, so the sums
+        // of their squares, cubes, and fourth powers are 32, 42, and 356, and
+        // over n = 8 the central moments are m2 = 4, m3 = 5.25, m4 = 44.5.
+        // Group `b`, x = 1..5: deviations -2 -1 0 1 2, squares summing to 10.
+        assert_close("stats.mean b.x", &[("a", 5.0), ("b", 3.0)]);
+        assert_close("stats.var_pop b.x", &[("a", 4.0), ("b", 2.0)]);
+        assert_close("stats.var_samp b.x", &[("a", 32.0 / 7.0), ("b", 2.5)]);
+        assert_close("stats.std_pop b.x", &[("a", 2.0), ("b", 2.0f64.sqrt())]);
+        assert_close(
+            "stats.std_samp b.x",
+            &[("a", (32.0f64 / 7.0).sqrt()), ("b", 2.5f64.sqrt())],
+        );
+        // g1 = m3 / m2^1.5 = 5.25 / 8; G1 = g1 sqrt(n (n - 1)) / (n - 2).
+        // Group `b` is symmetric, so both are zero.
+        let g1 = 5.25 / 8.0;
+        assert_close("stats.skew_pop b.x", &[("a", g1), ("b", 0.0)]);
+        assert_close(
+            "stats.skew_samp b.x",
+            &[("a", g1 * 56.0f64.sqrt() / 6.0), ("b", 0.0)],
+        );
+        // g2 = m4 / m2^2 - 3; G2 = ((n + 1) g2 + 6) (n - 1) / ((n - 2) (n - 3)).
+        // Group `b`: m2 = 2, m4 = 34 / 5, so g2 = 1.7 - 3 = -1.3.
+        let g2 = |m2: f64, m4: f64| m4 / (m2 * m2) - 3.0;
+        let big_g2 = |n: f64, g2: f64| ((n + 1.0) * g2 + 6.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0));
+        let (ga, gb) = (g2(4.0, 44.5), g2(2.0, 6.8));
+        assert_close("stats.kurt_pop b.x", &[("a", ga), ("b", gb)]);
+        assert_close(
+            "stats.kurt_samp b.x",
+            &[("a", big_g2(8.0, ga)), ("b", big_g2(5.0, gb))],
+        );
+        // A dimensioned column gives the same magnitudes, in its own unit
+        // (meters, then square meters for the variance).
+        assert_close(
+            "stats.std_samp b.len",
+            &[("a", (32.0f64 / 7.0).sqrt()), ("b", 2.5f64.sqrt())],
+        );
+        assert_close("stats.var_pop b.len", &[("a", 4.0), ("b", 2.0)]);
+        assert_close(
+            "stats.skew_samp b.len",
+            &[("a", g1 * 56.0f64.sqrt() / 6.0), ("b", 0.0)],
+        );
+        // An `int` column is converted first.
+        assert_close(
+            "stats.mean (map (|v| cast[real] v) b.n)",
+            &[("a", 5.0), ("b", 3.0)],
+        );
+    }
+
+    #[test]
+    fn a_lifted_branch_that_fails_is_raised_only_when_taken() {
+        // The `else` branch reads no element, so it is lifted out of the
+        // mapper and evaluated once; casting `NaN` to `int` fails, and since
+        // no element takes the branch, that failure must not surface.
+        let src = |cond: &str| {
+            format!(
+                "view v {{ machines |> assume {{ complete }} |> map_bags |_, b| (
+                   .n = fold `+` (|h| if {cond} then h else
+                          cast[int, floor] (bag.sum (map (|x| cast[real] x) b.hours) * 0.0 / 0.0))
+                        b.hours) }}"
+            )
+        };
+        let rows = || vec![machine("m1", "operational", 10, None)];
+        let out = eval(&src("h > 0"), rows());
+        assert_eq!(out, vec![vec![Value::String("m1".into()), Value::Int(10)]]);
+        // Taken, it fails as it always did.
+        let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
+            .expect_err("the branch is taken");
+        assert!(e.message.contains("NaN"), "{e}");
+    }
+
+    #[test]
+    fn a_captured_helper_applied_to_a_function_parameter_reduces() {
+        // The helper's parameter `x` captures the enclosing closure's `x`,
+        // so lowering renames one of them; the renamed name must reach the
+        // head of `x r` too, or the runtime meets an unbound function.
+        for (def, expected) in [
+            ("|x| |rows| fold `+` (|r| x r) rows", (40.0, 15.0)),
+            (
+                "let m = |x| |rows| fold `+` (|r| x r) rows; |x| |rows| m x rows",
+                (40.0, 15.0),
+            ),
+            (
+                "let m = |x| |rows| fold `+` (|r| x r) rows; \
+                 |x| |rows| fold `+` (|r| x r - m x rows) rows",
+                (-280.0, -60.0),
+            ),
+        ] {
+            let stores = format!("{SAMPLES}\nlet total {{ {def} }}");
+            let rows = eval_over(
+                &stores,
+                "view s { samples |> demote id |> assume { complete } \
+                 |> map_bags |k, b| (.v = total (|r| r.x) b) }",
+                &samples(),
+            );
+            let (a, b) = expected;
+            assert_eq!(
+                rows,
+                vec![
+                    vec![Value::String("a".into()), Value::Real(a)],
+                    vec![Value::String("b".into()), Value::Real(b)],
+                ],
+                "{def}"
+            );
+        }
+    }
+
+    #[test]
+    fn stats_covariance_and_correlation_match_hand_computed_values() {
+        // Group `b`: dx = -2 -1 0 1 2, dy = -2 0 1 0 1, so sxy = 6, sxx = 10,
+        // syy = 6, and r = 6 / sqrt(60).  Group `a` has a constant `y`: its
+        // covariance is zero and its correlation undefined.
+        assert_close(
+            "stats.cov_pop (|r| r.x) (|r| r.y) b",
+            &[("a", 0.0), ("b", 6.0 / 5.0)],
+        );
+        assert_close(
+            "stats.cov_samp (|r| r.x) (|r| r.y) b",
+            &[("a", 0.0), ("b", 6.0 / 4.0)],
+        );
+        assert_close(
+            "stats.corr (|r| r.x) (|r| r.y) b",
+            &[("a", f64::NAN), ("b", 6.0 / 60.0f64.sqrt())],
+        );
+        // The sign is the covariance's, and the dimensions cancel.
+        assert_close(
+            "stats.corr (|r| r.len) (|r| 0.0 - r.y) b",
+            &[("a", f64::NAN), ("b", -6.0 / 60.0f64.sqrt())],
+        );
+        assert_close(
+            "stats.corr (|r| r.x) (|r| r.x) b",
+            &[("a", 1.0), ("b", 1.0)],
+        );
+    }
+
+    #[test]
+    fn stats_order_statistics_interpolate_like_numpy() {
+        // Group `a` sorted: 2 4 4 4 5 5 7 9.  Even n, so the median is the
+        // mean of the 4th and 5th values.  For the quantiles, h = 7 p:
+        // p = 0.25 gives h = 1.75 between 4 and 4; p = 0.9 gives h = 6.3,
+        // 7 + 0.3 (9 - 7) = 7.6.  Group `b`, 1..5: odd n, median 3;
+        // h = 4 p, so 0.25 is exactly the 2nd value and 0.9 is 4.6.
+        assert_close("stats.median b.x", &[("a", 4.5), ("b", 3.0)]);
+        assert_close("stats.quantile 0.25 b.x", &[("a", 4.0), ("b", 2.0)]);
+        assert_close("stats.quantile 0.9 b.x", &[("a", 7.6), ("b", 4.6)]);
+        assert_close("stats.quantile 0.0 b.x", &[("a", 2.0), ("b", 1.0)]);
+        assert_close("stats.quantile 1.0 b.x", &[("a", 9.0), ("b", 5.0)]);
+        assert_close("stats.quantile 0.5 b.len", &[("a", 4.5), ("b", 3.0)]);
+        // Outside [0, 1] the ends are the answer, not an extrapolation.
+        assert_close("stats.quantile 1.5 b.x", &[("a", 9.0), ("b", 5.0)]);
+        assert_close("stats.quantile (0.0 - 0.5) b.x", &[("a", 2.0), ("b", 1.0)]);
+    }
+
+    #[test]
+    fn stats_sample_statistics_of_too_few_values_are_nan() {
+        // One value per group: the sample variance and deviation divide by
+        // zero, and the population ones are zero.
+        let rows = |src: &str| {
+            eval_over(
+                SAMPLES,
+                &format!("view s {{ samples |> map_bags |k, b| (.v = {src}) }}"),
+                &samples(),
+            )
+        };
+        for (src, nan) in [
+            ("stats.var_samp b.x", true),
+            ("stats.std_samp b.x", true),
+            ("stats.skew_samp b.x", true),
+            ("stats.kurt_samp b.x", true),
+            ("stats.var_pop b.x", false),
+            ("stats.std_pop b.x", false),
+            ("stats.median b.x", false),
+        ] {
+            for row in rows(src) {
+                let Some(Value::Real(v)) = row.last() else {
+                    panic!("`{src}`: {row:?}");
+                };
+                assert_eq!(v.is_nan(), nan, "`{src}`: {v}");
+            }
+        }
     }
 }
