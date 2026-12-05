@@ -544,7 +544,8 @@ table, and the table extends by decision record, never by a call site.
 row of the table; `bag.count_if` takes a predicate first and becomes one
 once it is applied.  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] #b`).
+`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] #b`),
+and is named `stats.mean` in the statistics module below.
 
 **`#` is cardinality**, replacing `count`: `#b` is the fiber's row count.
 Unlike the value reductions it does not demand a total bag, since it never
@@ -560,6 +561,21 @@ Both are total `int`s, and both inherit the `if` condition's demand for a
 total `bool` (section 5.8): over an optional column `p` discharges the
 missing value (`|v| v ?? false`), and `bag.count_true` is rejected.  Under
 `dense` each fills with `0`, the identity of `+`.
+
+**The descriptive statistics are a library too.**  The bundled `stats`
+module (`12-modules-and-imports.md`) defines them from `fold`, with no new
+primitive or combiner, so this reference carries no rule of its own for
+any of them: each binding types as its definition does, and its value and
+convention are documented beside that definition in
+`crates/mensura-types/stdlib/stats.mensura`.  Three consequences hold for
+every binding, present and future.  A statistic's dimension is what its
+arithmetic gives (a mean keeps the column's, a variance squares it, a
+ratio is dimensionless).  It inherits its folds' demands: completeness of
+the bag (section 8), and a **total** bag, so over an optional column it is
+rejected until the writer states a policy (`map (|v| v ?? 0.0) b.x`),
+never skipping the missing values silently (ADR 0039, Decision 3).  And
+since none is a single fold, under `dense` (section 6.10) each is absent
+on a filled row, like `bag.max`.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison

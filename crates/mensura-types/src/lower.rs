@@ -413,6 +413,17 @@ fn reduce_spine(
     if let Some(input) = piped {
         args.push(input); // already reduced by the caller
     }
+    // A head bound to a non-lambda payload is an alpha-renamed parameter
+    // (`x` to `x__1`, by `shadow_params`): rename the head too, or the
+    // application keeps a name nothing binds any more.  This arises when a
+    // captured helper is applied to its enclosing closure's function-valued
+    // parameter (`let m = |x| ...; |x| m x`).
+    if let ExprKind::Name(n) = &head.kind
+        && let Some(Binding::Subst(_, payload)) = env.iter().rev().find(|b| b.name() == n)
+        && let ExprKind::Name(_) = payload.kind
+    {
+        head = payload.clone();
+    }
     // Resolve the head to a lambda, if it is a const function.  A builtin
     // name stays a name; the checker has already vetted it.
     let fun: Option<Expr> = match &head.kind {

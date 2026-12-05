@@ -1,0 +1,23 @@
+// Rejected at resolve (typing): a statistic is built from folds, and a fold
+// accumulates total values, so over an optional column the missing values
+// would have to be skipped silently (ADR 0039, Decision 3).  The program
+// states the policy instead, for instance
+// `stats.mean (map (|v| v ?? 0.0) b.temperature)`.
+import stats
+
+unit Machine {
+  id: string
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real?
+  }
+}
+
+view bad {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (.mean = stats.mean b.temperature)
+}
