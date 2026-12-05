@@ -81,7 +81,8 @@ string literal and `template` a backtick template token.  Punctuation tokens
 program       = { item } EOF ;
 
 item          = unit_decl | store_decl | registry_decl | shape_decl
-              | enum_decl | view_decl | let_decl | import_decl ;
+              | enum_decl | view_decl | partition_decl | let_decl
+              | import_decl ;
 
 unit_decl     = "unit" ident "{" { field } "}" ;
 field         = ident ":" type ;
@@ -114,6 +115,13 @@ attr_name     = ident | template ;
 
 view_decl     = "view" ident [ conforms ] block ;
 
+partition_decl = "partition" ident "{" source_block parts_block flow_block "}" ;
+source_block  = "source" "{" ident "}" ;
+parts_block   = "parts" "{" part { part } "}" ;
+part          = ident "{" ( lambda | "otherwise" ) "}" ;
+flow_block    = "flow" "{" { flow_edge } "}" ;
+flow_edge     = ident "->" ident ;
+
 let_decl      = "let" ident ( value_let | alias_let ) ;
 value_let     = [ ":" type ] block ;
 alias_let     = "[" ident { "," ident } "]" "{" tl_expr "}" ;
@@ -131,8 +139,20 @@ tl_factor     = ident [ "[" ident "]" ]
 - **`item`**: the parser peeks one token.  `unit` selects `unit_decl`,
   `store` selects `store_decl`, `registry` selects `registry_decl`, `shape`
   selects `shape_decl`, `enum` selects `enum_decl`, `view` selects
-  `view_decl`, `let` selects `let_decl`, and `import` selects
-  `import_decl`; the eight FIRST sets are disjoint words.
+  `view_decl`, `partition` selects `partition_decl`, `let` selects
+  `let_decl`, and `import` selects `import_decl`; the nine FIRST sets are
+  disjoint words.
+- **`partition_decl`** (ADR 0050): its three blocks come in a fixed
+  order, each opened by its own word (`source`, `parts`, `flow`).  Inside
+  `parts`, after a name and `{`, the word `otherwise` or a `|` (a lambda)
+  decides the part's body, and the part's `}` ends it.  The braces are
+  what make it LL(1): a predicate's body is an expression, and
+  juxtaposition is application, so an unbraced `k.id < 500 test` would
+  read the next part's name as an argument.  After a part the next token
+  is a name (another part) or `}`.  A flow edge is two names around
+  `->`, so edges need no separator.  `partition`, `source`, `parts`,
+  `flow`, and `otherwise` are contextual keywords at these positions
+  only.
 - **`registry_decl`**: its body is `store_decl`'s verbatim (a mandatory
   `unit_clause`, then `attr` and `domain` blocks in any order), so the
   `store_block` loop justification below applies unchanged and no new

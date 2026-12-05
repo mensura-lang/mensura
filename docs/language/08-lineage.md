@@ -202,10 +202,10 @@ disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
   decision 4).  These operations are not yet specified in the algebra
   documents; when they are, this demand is their defining precondition,
   the direct analogue of the reducer's completeness demand.  The
-  proposed `partition` item and `require` operation make the demand
-  explicit before then: a named partition declares which part may read
-  which, and a view requires its table confined to a part and its rows
-  in it (`docs/decisions/0050-partitions-and-required-flow.md`).
+  `partition` item and the `require` operation make the demand explicit
+  before then: a named partition declares which part may read which, and
+  a view requires its table confined to a part and its rows in it (the
+  next section, "Partitions and `require`").
 - `union` consumes a disjointness fact to *preserve* a cardinality guarantee:
   binding disjoint inputs keeps `singletons`, binding overlapping inputs
   raises the bound to `bag` (`07-pipelines.md`, the `split` / `union` entry).
@@ -273,11 +273,10 @@ a side of a split when its values depend on that side's rows only.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
-Nothing rejects a confinement failure until the learning operations exist:
-building and splitting a contaminated table is not an error, and
-recombining its sides is the identity (the proposed `require` of
-`docs/decisions/0050-partitions-and-required-flow.md` is the first
-consumer).  The ADR has the full rules, and
+Building and splitting a contaminated table is not an error, and
+recombining its sides is the identity.  A confinement failure is an
+error where a table demands confinement: at `require` (next section),
+and later at the learning operations.  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
 a confined table is the same whatever the other side's rows are.  The
 field-level part, which fields are intact and which groups align, is
@@ -285,6 +284,56 @@ mechanized too, over pipelines with named fields
 (`formal/Mensura/ReachFields.lean`), for every operator, with `dense`'s
 population keyed by the residual fields themselves rather than through
 a unit reference.
+
+## Partitions and `require`
+
+A `split` is anonymous and local to one view, so a training view and an
+evaluation view written separately cannot be related.  A `partition`
+item names a division of a source into parts, with the **flow** saying
+which part may read which
+(`docs/decisions/0050-partitions-and-required-flow.md`):
+
+```mensura
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test  { otherwise }
+  }
+  flow { train -> test }
+}
+```
+
+- A row belongs to the first part whose predicate holds; the last part
+  is `otherwise`, so every row belongs to exactly one part.
+- `p -> q` lets a table of part `q` depend on rows of part `p`.  The flow
+  must be acyclic and transitively closed, and is always written;
+  `flow { }` isolates every part.
+- A part is read as a source, `by_patient.train`.  It is a side of a
+  split under the partition's one identity, so lineage, reach, and every
+  view that reads the part, directly or through another view, agree on
+  it.
+- The first implementation admits exactly two parts.
+
+`require { ... }` is a pipeline stage that demands facts and passes its
+input through unchanged, the dual of `assume`:
+
+- **`confined P.p`**: the table's values depend on no row of a part that
+  does not flow into `p`.  Decided by reach: every part the table touches
+  at `P` is `p` or flows into it.  A table that reads `P`'s source
+  outside its parts touches every part.
+- **`supported P.p`**: every row of the table lies in part `p`.  Decided
+  by reach's support record: the side every row lies on, established by
+  the partition and kept by unary stages and the left of a lookup, lost
+  by a `union` or `dense` that brings rows of another side, and valid
+  only while the fields the predicates read stay unchanged in the key.
+
+The two come apart in the commonest case: a statistic fitted on `train`
+is confined to `train` but its rows are cohorts, not training patients;
+a test table centred by it is supported on `test` and depends on
+`train`, which `train -> test` allows.  A fact that does not hold is a
+compile error, labelled at the `require` and at the stage that first
+made the table depend on the other part.
 
 ## Decidability and the key-change cliff
 

@@ -1,0 +1,27 @@
+// Rejected at resolve: a union of both parts has rows outside either part
+// (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view everyone {
+  (by_patient.train, by_patient.test) |> union
+                                      |> require { supported by_patient.train }
+}

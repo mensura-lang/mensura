@@ -71,7 +71,9 @@ view feature_window : Tabular[Machine] {
   `06-expressions.md`: the site supplies the named tables, the grammar
   stays the same.  A view source is presented with its computed type,
   every qualifier intact, exactly as a `let` binding of its body would be
-  ("Reading another view", below).
+  ("Reading another view", below).  A part of a `partition` is a source
+  too, written `by_patient.train`; a view reading it depends on the
+  partition's source (`08-lineage.md`, "Partitions and `require`").
 - **The conformance clause is optional.**  When present, the `:` clause claims
   one or more shapes the view's *output* must satisfy, with the same meaning and
   the same check as a store's `:` clause (`03-shapes.md`, "Conformance").

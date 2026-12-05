@@ -1,0 +1,35 @@
+// Rejected at resolve: with `flow { }`, applying a training statistic to
+// the test part is not permitted, so the test features are not confined
+// to `test` (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { }
+}
+
+view train_mean {
+  by_patient.train |> demote id
+                   |> assume { complete }
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view test_features {
+  by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
+                  |> flat_map |_, r| (.age = r.age - r.mean_age)
+                  |> require { confined by_patient.test }
+}

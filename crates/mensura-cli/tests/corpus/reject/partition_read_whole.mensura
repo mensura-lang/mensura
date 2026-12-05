@@ -1,0 +1,26 @@
+// Rejected at resolve: a partition is not a table; a view reads one of its
+// parts (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view all_rows {
+  by_patient
+}

@@ -1,0 +1,31 @@
+// Rejected at resolve: a table that does not derive from the partition has
+// no part to be confined to (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+store cohorts {
+  unit { Patient }
+  attr { size: int }
+}
+
+view sizes {
+  cohorts |> require { confined by_patient.train }
+}

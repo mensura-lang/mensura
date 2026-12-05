@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Block, Expr, ExprKind, RecordItem, Span, Stmt};
+use mensura_syntax::{BinOp, Block, Expr, ExprKind, PartitionDecl, RecordItem, Span, Stmt};
 
 use crate::expr_check::{
     Context, Optionality, Ty, TypeError, combiner_has_identity, domain_name, field_reduction,
@@ -23,7 +23,7 @@ use crate::record::{Clash, Elaborated, elaborate, spread_path};
 use crate::suggest::suffix;
 use crate::table::{
     Arranged, Cardinality, Column, Completeness, Content, Exhaustive, Functional, Lineage,
-    Qualifiers, Rectangles, Reductions, SplitId, TableType, Totality, WindowFact, Windows,
+    Qualifiers, Rectangles, Reductions, Side, SplitId, TableType, Totality, WindowFact, Windows,
 };
 
 /// The type of a table-valued (pipeline) expression.
@@ -58,6 +58,57 @@ pub struct Sources {
     /// extent has to be the magnitude, so the values travel separately.
     consts: BTreeMap<String, crate::consts::ConstValue>,
     modules: BTreeMap<String, &'static crate::modules::ModuleEnv>,
+    /// The checked partitions, by name, for `require` (ADR 0050).  Their
+    /// parts are bound in `bound` as `name.part`.
+    partitions: BTreeMap<String, PartitionInfo>,
+}
+
+/// What `require` needs to know of a checked partition (ADR 0050): its
+/// identity as a split, its parts in order (the first is the split's left
+/// side), and its flow.
+#[derive(Clone, Debug)]
+pub struct PartitionInfo {
+    pub id: SplitId,
+    pub parts: Vec<String>,
+    /// `(from, to)`: rows of part `from` may reach tables of part `to`.
+    pub flow: BTreeSet<(String, String)>,
+    /// The roots of the source.
+    pub roots: BTreeSet<String>,
+}
+
+impl PartitionInfo {
+    fn side_of(&self, part: &str) -> Option<Side> {
+        match self.parts.iter().position(|p| p == part) {
+            Some(0) => Some(Side::Left),
+            Some(1) => Some(Side::Right),
+            _ => None,
+        }
+    }
+
+    fn part_at(&self, side: Side) -> &str {
+        match side {
+            Side::Left => &self.parts[0],
+            Side::Right => &self.parts[1],
+        }
+    }
+
+    fn flows(&self, from: &str, to: &str) -> bool {
+        from == to || self.flow.contains(&(from.to_string(), to.to_string()))
+    }
+}
+
+/// The table a pipeline position names: a source `name`, or a part
+/// `partition.part` (ADR 0050), spelled with the dot.  `None` for any
+/// other expression.
+pub fn table_name(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Member(inner, part) => match &inner.kind {
+            ExprKind::Name(partition) => Some(format!("{partition}.{}", part.name)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl Sources {
@@ -98,6 +149,52 @@ impl Sources {
     fn get(&self, name: &str) -> Option<&PipeTy> {
         self.bound.get(name)
     }
+
+    /// Whether `name` is a source table, so a partition may divide it.
+    pub fn table(&self, name: &str) -> Option<&TableType> {
+        match self.bound.get(name) {
+            Some(PipeTy::Table(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Bind a checked partition: each part as the source `name.part`.
+    pub fn with_partition(
+        mut self,
+        name: &str,
+        info: PartitionInfo,
+        parts: Vec<(String, TableType)>,
+    ) -> Self {
+        for (part, table) in parts {
+            self.bound
+                .insert(format!("{name}.{part}"), PipeTy::Table(table));
+        }
+        self.partitions.insert(name.to_string(), info);
+        self
+    }
+
+    /// The diagnostic for a name that is not a bound source.
+    fn unknown(&self, name: &str) -> String {
+        if self.partitions.contains_key(name) {
+            return format!(
+                "`{name}` is a partition, not a table; read one of its parts, as `{name}.{}`",
+                self.partitions[name].parts[0]
+            );
+        }
+        if let Some((partition, part)) = name.split_once('.')
+            && let Some(info) = self.partitions.get(partition)
+        {
+            let parts = info
+                .parts
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("partition `{partition}` has no part `{part}`; its parts are {parts}");
+        }
+        let hint = suffix(name, self.bound.keys().cloned().collect::<Vec<_>>());
+        format!("unknown source `{name}`{hint}")
+    }
 }
 
 fn te(message: impl Into<String>, span: Span) -> TypeError {
@@ -120,11 +217,16 @@ pub fn type_pipeline(sources: &Sources, expr: &Expr) -> Result<PipeTy, Vec<TypeE
                 format!("`{name}` is a constant, not a table"),
                 expr.span,
             )),
-            None => {
-                let hint = suffix(name, sources.bound.keys().cloned().collect::<Vec<_>>());
-                Err(error(format!("unknown source `{name}`{hint}"), expr.span))
-            }
+            None => Err(error(sources.unknown(name), expr.span)),
         },
+        // A part of a partition, `by_patient.train` (ADR 0050).
+        ExprKind::Member(..) if table_name(expr).is_some() => {
+            let name = table_name(expr).unwrap_or_default();
+            match sources.get(&name) {
+                Some(pipe) => Ok(pipe.clone()),
+                None => Err(error(sources.unknown(&name), expr.span)),
+            }
+        }
         ExprKind::Tuple(items) if items.len() == 2 => {
             let a =
                 type_pipeline(sources, &items[0]).and_then(|p| expect_table(p, items[0].span))?;
@@ -222,6 +324,7 @@ fn dispatch_op(
         "unpivot" => op_unpivot(input, args, span),
         "pivot" => op_pivot(input, args, span),
         "assume" => op_assume(input, args, span),
+        "require" => op_require(sources, input, args, span),
         "completeness_check" => op_completeness_check(sources, input, args, span),
         "window" => op_window(sources, input, args, span),
         "closed" => op_closed(input, args, span),
@@ -232,7 +335,8 @@ fn dispatch_op(
             // pointed diagnostic ("no `map` in Mensura: `flat_map` receives a
             // row, `map_bags` receives the bag") instead of the generic
             // edit-distance suggestion below.
-            const OPS: [&str; 16] = [
+            const OPS: [&str; 17] = [
+                "require",
                 "promote",
                 "demote",
                 "flat_map",
@@ -266,7 +370,8 @@ fn dispatch_op(
     // its own output cardinality, the conservative rule until the per-op
     // transport table is mechanized.
     let result = match op {
-        "promote" | "demote" | "assume" | "completeness_check" | "window" | "closed" => result,
+        "promote" | "demote" | "assume" | "require" | "completeness_check" | "window"
+        | "closed" => result,
         // `dense` adds rows at fresh keys of the key it already has, so
         // every grading it was handed still holds (ADR 0038 decision 4's
         // fact is about the window column, and the gradings are what let
@@ -282,7 +387,7 @@ fn dispatch_op(
     // content-identity stages carry both, having changed nothing either
     // fact speaks about.
     Ok(match op {
-        "map_bags" | "assume" | "completeness_check" | "dense" | "demote" => result,
+        "map_bags" | "assume" | "require" | "completeness_check" | "dense" | "demote" => result,
         _ => clear_grid_facts(result),
     })
 }
@@ -311,12 +416,9 @@ fn propagate_reach(
     span: Span,
 ) -> PipeTy {
     let (input, second) = before;
-    let named = |arg: Option<&&Expr>| match arg.map(|a| &a.kind) {
-        Some(ExprKind::Name(name)) => match sources.get(name) {
-            Some(PipeTy::Table(t)) => Some(t.qualifiers.reach.clone()),
-            _ => None,
-        },
-        _ => None,
+    let named = |arg: Option<&&Expr>| {
+        arg.and_then(|a| table_name(a))
+            .and_then(|name| sources.table(&name).map(|t| t.qualifiers.reach.clone()))
     };
     match output {
         PipeTy::Pair(mut a, mut b) => {
@@ -335,6 +437,8 @@ fn propagate_reach(
                 let (left, right) = input.split(split_id(span), reads);
                 a.qualifiers.reach = left;
                 b.qualifiers.reach = right;
+                a.qualifiers.reach.mark_widened(span);
+                b.qualifiers.reach.mark_widened(span);
             }
             PipeTy::Pair(a, b)
         }
@@ -381,13 +485,11 @@ fn propagate_reach(
                         Some(ExprKind::Name(w)) => w.as_str(),
                         _ => "",
                     };
-                    let pop_key = match args.get(1).map(|a| &a.kind) {
-                        Some(ExprKind::Name(name)) => match sources.get(name) {
-                            Some(PipeTy::Table(p)) => key_columns(p),
-                            _ => Vec::new(),
-                        },
-                        _ => Vec::new(),
-                    };
+                    let pop_key = args
+                        .get(1)
+                        .and_then(|a| table_name(a))
+                        .and_then(|name| sources.table(&name).map(key_columns))
+                        .unwrap_or_default();
                     let residual: Vec<(String, String)> = key_columns(&t)
                         .into_iter()
                         .filter(|c| c != window)
@@ -395,8 +497,11 @@ fn propagate_reach(
                         .collect();
                     Reach::dense(&input, &population, &residual, &shape)
                 }
+                // `require` checks facts and passes its input through.
+                "require" => input,
                 _ => input.unary(op, &shape),
             };
+            t.qualifiers.reach.mark_widened(span);
             PipeTy::Table(t)
         }
     }
@@ -449,12 +554,13 @@ fn op_join(
     let [right_arg, key_arg] = args else {
         return Err(error("a join expects a right table and a key lambda", span));
     };
-    let ExprKind::Name(right_name) = &right_arg.kind else {
+    let Some(right_name) = table_name(right_arg) else {
         return Err(error(
             "a join's right side must be a source name",
             right_arg.span,
         ));
     };
+    let right_name = &right_name;
     let right = match sources.get(right_name) {
         Some(PipeTy::Table(t)) => t,
         Some(PipeTy::Pair(..)) => {
@@ -464,10 +570,13 @@ fn op_join(
             ));
         }
         None => {
-            return Err(error(
-                format!("unknown source `{right_name}`"),
-                right_arg.span,
-            ));
+            let message = if sources.partitions.contains_key(right_name) || right_name.contains('.')
+            {
+                sources.unknown(right_name)
+            } else {
+                format!("unknown source `{right_name}`")
+            };
+            return Err(error(message, right_arg.span));
         }
     };
     let (params, body) = lambda_params(&[key_arg], "join", 2, key_arg.span)?;
@@ -2163,13 +2272,14 @@ fn op_dense(
     // The population.  Resolved by name like a join's right side, and
     // `singletons`, since one row per entity is what makes the grid a
     // rectangle rather than a product.
-    let ExprKind::Name(pop_name) = &pop_arg.kind else {
+    let Some(pop_name) = table_name(pop_arg) else {
         return Err(error(
             "`dense`'s population must be a source name (the store whose rows \
              say which entities should have windows)",
             pop_arg.span,
         ));
     };
+    let pop_name = &pop_name;
     let population = match sources.get(pop_name) {
         Some(PipeTy::Table(t)) => t,
         Some(PipeTy::Pair(..)) => {
@@ -2178,13 +2288,7 @@ fn op_dense(
                 pop_arg.span,
             ));
         }
-        None => {
-            let hint = suffix(pop_name, sources.bound.keys().cloned().collect::<Vec<_>>());
-            return Err(error(
-                format!("unknown source `{pop_name}`{hint}"),
-                pop_arg.span,
-            ));
-        }
+        None => return Err(error(sources.unknown(pop_name), pop_arg.span)),
     };
     if population.qualifiers.cardinality != Cardinality::Singletons {
         return Err(error(
@@ -2978,6 +3082,333 @@ fn assume_confined(
     }
 }
 
+/// `require { confined P.p; supported P.p }` (ADR 0050 decision 3): demand
+/// facts of the table at this point, a compile error when one does not
+/// hold.  The input passes through unchanged.
+fn op_require(
+    sources: &Sources,
+    input: PipeTy,
+    args: &[&Expr],
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
+    let [block_arg] = args else {
+        return Err(error("`require` takes a `{ ... }` block of facts", span));
+    };
+    let ExprKind::Block(block) = &block_arg.kind else {
+        return Err(error("`require` expects a `{ ... }` block", block_arg.span));
+    };
+    let table = match input {
+        PipeTy::Table(t) => t,
+        PipeTy::Pair(..) => {
+            return Err(error(
+                "`require` states facts of one table; take the pair apart first",
+                span,
+            ));
+        }
+    };
+    const USAGE: &str = "`require` accepts the facts `confined P.p` and `supported P.p`, \
+                         for a part `p` of a partition `P`";
+    let mut errs = Vec::new();
+    for stmt in &block.stmts {
+        let fact = match stmt {
+            Stmt::Expr(e) => e,
+            Stmt::Let { value, .. } | Stmt::LetPair { value, .. } => {
+                errs.push(te(
+                    "`require` blocks hold facts, not `let` bindings",
+                    value.span,
+                ));
+                continue;
+            }
+            Stmt::Assert(e) => {
+                errs.push(te("`require` blocks hold facts, not `assert`s", e.span));
+                continue;
+            }
+        };
+        let ExprKind::App(head, arg) = &fact.kind else {
+            errs.push(te(USAGE, fact.span));
+            continue;
+        };
+        let (ExprKind::Name(word), ExprKind::Member(inner, part)) = (&head.kind, &arg.kind) else {
+            errs.push(te(USAGE, fact.span));
+            continue;
+        };
+        if word != "confined" && word != "supported" {
+            errs.push(te(USAGE, head.span));
+            continue;
+        }
+        let ExprKind::Name(partition) = &inner.kind else {
+            errs.push(te(USAGE, arg.span));
+            continue;
+        };
+        let Some(info) = sources.partitions.get(partition) else {
+            errs.push(te(format!("unknown partition `{partition}`"), inner.span));
+            continue;
+        };
+        let part = part.name.as_str();
+        let Some(side) = info.side_of(part) else {
+            errs.push(te(
+                sources.unknown(&format!("{partition}.{part}")),
+                arg.span,
+            ));
+            continue;
+        };
+        let reach = &table.qualifiers.reach;
+        let entry = reach.splits.get(&info.id);
+        let derives = entry.is_some() || !reach.roots.is_disjoint(&info.roots);
+        if !derives {
+            errs.push(te(
+                format!(
+                    "this table does not derive from `{partition}`, so it has no part \
+                     to be {word} to"
+                ),
+                fact.span,
+            ));
+            continue;
+        }
+        if word == "confined" {
+            // The parts the table's values depend on: one side, both, or,
+            // for a table that reads the source outside its parts, every
+            // part.
+            let touched: Vec<&str> = match entry.map(|s| s.touched) {
+                Some(t) => match t.side() {
+                    Some(s) => vec![info.part_at(s)],
+                    None => info.parts.iter().map(String::as_str).collect(),
+                },
+                None => info.parts.iter().map(String::as_str).collect(),
+            };
+            for q in touched {
+                if info.flows(q, part) {
+                    continue;
+                }
+                errs.push(te(
+                    format!(
+                        "this table depends on rows of part `{q}` of `{partition}`, which \
+                         does not flow into `{part}`; compute the statistic from part \
+                         `{part}` and look it up where it is needed"
+                    ),
+                    fact.span,
+                ));
+                if let Some(at) = entry.and_then(|s| s.widened) {
+                    errs.push(te(
+                        format!("this stage made the table depend on part `{q}`"),
+                        at,
+                    ));
+                }
+            }
+        } else {
+            let outside = |cause: String| {
+                te(
+                    format!("this table has rows outside part `{part}` of `{partition}`: {cause}"),
+                    fact.span,
+                )
+            };
+            match entry {
+                None => errs.push(outside(format!(
+                    "it reads `{partition}`'s source directly, not one of its parts"
+                ))),
+                Some(s) => {
+                    let lost: Vec<&String> = s
+                        .reads
+                        .iter()
+                        .filter(|f| !reach.intact.contains(*f) || !table.key_names().contains(*f))
+                        .collect();
+                    if let Some(f) = lost.first() {
+                        errs.push(outside(format!(
+                            "the field `{f}` the part predicates read is no longer \
+                             carried unchanged in the key"
+                        )));
+                    } else if s.supported == Some(side) {
+                        // Every row lies in the part.
+                    } else if let Some(other) = s.supported {
+                        errs.push(outside(format!(
+                            "its rows lie in part `{}`",
+                            info.part_at(other)
+                        )));
+                    } else {
+                        errs.push(outside(
+                            "a union or population brought in rows of another part".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if errs.is_empty() {
+        Ok(PipeTy::Table(table))
+    } else {
+        Err(errs)
+    }
+}
+
+/// A checked partition: what `require` needs, and each part's table by
+/// part name.
+pub type CheckedPartition = (PartitionInfo, Vec<(String, TableType)>);
+
+/// Check a `partition` declaration against its source (ADR 0050 decisions
+/// 1, 2, and 5), returning what `require` needs and each part's table.  A
+/// part is a side of a split of the source under the partition's own
+/// identity, so lineage and reach treat it as they treat a `split` side,
+/// with one identity for the whole program.
+pub fn type_partition(
+    sources: &Sources,
+    decl: &PartitionDecl,
+) -> Result<CheckedPartition, Vec<TypeError>> {
+    let mut errs = Vec::new();
+    let names: Vec<&str> = decl.parts.iter().map(|p| p.name.name.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    for p in &decl.parts {
+        if !seen.insert(p.name.name.as_str()) {
+            errs.push(te(format!("duplicate part `{}`", p.name.name), p.name.span));
+        }
+    }
+    let last = decl.parts.len() - 1;
+    for (i, p) in decl.parts.iter().enumerate() {
+        match (&p.predicate, i == last) {
+            (None, false) => errs.push(te("`otherwise` may only be the last part", p.body_span)),
+            (Some(_), true) => errs.push(te(
+                "the last part of a partition must be `otherwise`",
+                p.body_span,
+            )),
+            _ => {}
+        }
+    }
+
+    // The flow: known parts, no self-edge, acyclic, and transitively
+    // closed.
+    let mut flow: BTreeSet<(String, String)> = BTreeSet::new();
+    for e in &decl.flow {
+        let mut known = true;
+        for end in [&e.from, &e.to] {
+            if !names.contains(&end.name.as_str()) {
+                known = false;
+                errs.push(te(
+                    format!("unknown part `{}` in the flow", end.name),
+                    end.span,
+                ));
+            }
+        }
+        if !known {
+            continue;
+        }
+        if e.from.name == e.to.name {
+            errs.push(te(
+                format!(
+                    "every part reads itself, so the flow does not state `{0} -> {0}`",
+                    e.from.name
+                ),
+                e.span,
+            ));
+            continue;
+        }
+        if !flow.insert((e.from.name.clone(), e.to.name.clone())) {
+            errs.push(te(
+                format!("the flow states `{} -> {}` twice", e.from.name, e.to.name),
+                e.span,
+            ));
+        }
+    }
+    let edge_span = |a: &str, b: &str| {
+        decl.flow
+            .iter()
+            .find(|e| e.from.name == a && e.to.name == b)
+            .map_or(decl.span, |e| e.span)
+    };
+    for (p, q) in &flow {
+        if p < q && flow.contains(&(q.clone(), p.clone())) {
+            errs.push(te(
+                format!("the flow between `{p}` and `{q}` runs both ways, so the parts are not separated"),
+                edge_span(q, p),
+            ));
+        }
+    }
+    for (p, q) in &flow {
+        for (q2, r) in &flow {
+            if q == q2 && p != r && !flow.contains(&(p.clone(), r.clone())) {
+                errs.push(te(
+                    format!(
+                        "the flow `{q} -> {r}` and `{p} -> {q}` let `{p}` reach `{r}`, so the \
+                         flow must also state `{p} -> {r}`"
+                    ),
+                    edge_span(q, r),
+                ));
+            }
+        }
+    }
+    // A longer cycle needs every edge closed transitively, which yields a
+    // two-way pair, reported above; so acyclicity needs no separate pass.
+
+    let source = match sources.get(&decl.source.name) {
+        Some(PipeTy::Table(t)) => Some(t.clone()),
+        Some(PipeTy::Pair(..)) => {
+            errs.push(te(
+                format!("`{}` is a pair of tables, not a source", decl.source.name),
+                decl.source.span,
+            ));
+            None
+        }
+        None => {
+            errs.push(te(sources.unknown(&decl.source.name), decl.source.span));
+            None
+        }
+    };
+
+    // Two parts in the first slice: reach records a split's touch as one
+    // side or both (ADR 0050 decision 5).
+    if decl.parts.len() != 2 {
+        errs.push(te(
+            format!(
+                "a partition into {} parts is not yet supported; write exactly two parts",
+                decl.parts.len()
+            ),
+            decl.name.span,
+        ));
+    }
+    let Some(source) = source else {
+        return Err(errs);
+    };
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let first = &decl.parts[0];
+    let Some(predicate) = &first.predicate else {
+        return Err(errs);
+    };
+    let (params, body) = lambda_params(&[predicate], "partition", 1, predicate.span)?;
+    let ctx = Context::key(&sources.ambient, params[0], &source);
+    if !matches!(
+        type_expr(&ctx, body)?,
+        Ty::Value {
+            domain: ColumnType::Bool,
+            opt: Optionality::Total,
+        }
+    ) {
+        return Err(error(
+            "a part's predicate must be a known boolean",
+            body.span,
+        ));
+    }
+    let id = split_id(decl.span);
+    let reads = key_reads(params[0], body, &key_columns(&source));
+    let (left_lineage, right_lineage) = source.qualifiers.lineage.split(id);
+    let (mut left_reach, mut right_reach) = source.qualifiers.reach.split(id, reads);
+    left_reach.mark_widened(decl.span);
+    right_reach.mark_widened(decl.span);
+    let mut left = split_side(&source, left_lineage);
+    let mut right = split_side(&source, right_lineage);
+    left.qualifiers.reach = left_reach;
+    right.qualifiers.reach = right_reach;
+    let info = PartitionInfo {
+        id,
+        parts: names.iter().map(|n| n.to_string()).collect(),
+        flow,
+        roots: source.qualifiers.reach.roots.clone(),
+    };
+    Ok((
+        info,
+        vec![(names[0].to_string(), left), (names[1].to_string(), right)],
+    ))
+}
+
 /// `completeness_check { assert <bool>; ... }` (section 8, ADR 0017): a pipe
 /// stage whose boolean asserts witness that the partition is complete over the
 /// current key. Each assert is a boolean over the key context (`k`). Establishes
@@ -3119,9 +3550,12 @@ pub fn type_view_body(sources: &Sources, block: &Block) -> Result<PipeTy, Vec<Ty
             }
         }
     }
+    // A trailing expression that failed has been reported already.
+    let trailing_failed = matches!(block.stmts.last(), Some(Stmt::Expr(_))) && !errs.is_empty();
     match result {
         Some(pipe) if errs.is_empty() => Ok(pipe),
         Some(_) => Err(errs),
+        None if trailing_failed => Err(errs),
         None => {
             errs.push(te("a view body must end in a table expression", block.span));
             Err(errs)
@@ -3167,6 +3601,14 @@ fn pipeline_refs(expr: &Expr, local: &[&str], found: &mut Vec<(String, Span)>) {
                 found.push((name.clone(), expr.span));
             }
         }
+        // A part `partition.part` (ADR 0050), reported with its dot.
+        ExprKind::Member(..) => {
+            if let Some(name) = table_name(expr)
+                && !found.iter().any(|(n, _)| *n == name)
+            {
+                found.push((name, expr.span));
+            }
+        }
         ExprKind::Tuple(items) => {
             for item in items {
                 pipeline_refs(item, local, found);
@@ -3197,9 +3639,68 @@ fn stage_refs(stage: &Expr, bare: bool, local: &[&str], found: &mut Vec<(String,
         _ => None,
     };
     if let Some(named) = named
-        && matches!(named.kind, ExprKind::Name(_))
+        && table_name(named).is_some()
     {
         pipeline_refs(named, local, found);
+    }
+}
+
+/// Rewrite every part reference `partition.part` in a table position to the
+/// plain name `partition.part`, which a lowered body binds (ADR 0050).  The
+/// positions are [`table_references`]'s, so a member access inside a lambda
+/// is never touched.
+pub fn rename_part_refs(block: &mut Block, parts: &BTreeSet<String>) {
+    fn pipeline(expr: &mut Expr, parts: &BTreeSet<String>) {
+        if matches!(expr.kind, ExprKind::Member(..))
+            && let Some(name) = table_name(expr).filter(|n| parts.contains(n))
+        {
+            expr.kind = ExprKind::Name(name);
+            return;
+        }
+        match &mut expr.kind {
+            ExprKind::Tuple(items) => items.iter_mut().for_each(|i| pipeline(i, parts)),
+            ExprKind::Binary(BinOp::Pipe, lhs, rhs) => {
+                pipeline(lhs, parts);
+                stage(rhs, false, parts);
+            }
+            ExprKind::App(..) => stage(expr, true, parts),
+            _ => {}
+        }
+    }
+    fn stage(expr: &mut Expr, bare: bool, parts: &BTreeSet<String>) {
+        // The spine `op a b ... input`: read the operation first, then walk
+        // the arguments mutably.
+        let (head, args) = flatten_app(expr);
+        let ExprKind::Name(op) = &head.kind else {
+            return;
+        };
+        let named = match op.as_str() {
+            "lookup" | "lookup_total" => Some(0),
+            "dense" => Some(1),
+            _ => None,
+        };
+        let n = args.len();
+        let input = if bare { n.checked_sub(1) } else { None };
+        let mut spine: Vec<&mut Expr> = Vec::new();
+        let mut cur = expr;
+        while let ExprKind::App(func, arg) = &mut cur.kind {
+            spine.push(arg.as_mut());
+            cur = func.as_mut();
+        }
+        spine.reverse();
+        for (i, arg) in spine.into_iter().enumerate() {
+            if Some(i) == input || Some(i) == named {
+                pipeline(arg, parts);
+            }
+        }
+    }
+    for stmt in &mut block.stmts {
+        match stmt {
+            Stmt::Let { value, .. } | Stmt::LetPair { value, .. } | Stmt::Expr(value) => {
+                pipeline(value, parts)
+            }
+            Stmt::Assert(_) => {}
+        }
     }
 }
 
@@ -6005,7 +6506,7 @@ mod tests {
         );
         let (id, touched) = only_split(&t);
         assert_eq!(touched, Touched::Left);
-        assert!(!t.qualifiers.reach.splits[&id].supported);
+        assert_eq!(t.qualifiers.reach.splits[&id].supported, None);
     }
 
     #[test]
@@ -6294,7 +6795,7 @@ mod tests {
         );
         let reach = &t.qualifiers.reach;
         assert_eq!(reach.confined_to(id), Some(Side::Left));
-        assert!(!reach.splits[&id].supported);
+        assert_eq!(reach.splits[&id].supported, None);
         assert!(reach.groups.is_empty());
     }
 

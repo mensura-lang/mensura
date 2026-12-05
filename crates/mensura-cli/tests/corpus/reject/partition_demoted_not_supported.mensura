@@ -1,0 +1,28 @@
+// Rejected at resolve: a test table demoted past `id`, the field the part
+// predicate reads, no longer has its rows in the test part by its key
+// (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view test_by_cohort {
+  by_patient.test |> demote id
+                  |> require { supported by_patient.test }
+}

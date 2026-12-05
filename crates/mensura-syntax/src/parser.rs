@@ -6,9 +6,9 @@
 //! on the `Ident` text in the position where they are expected.
 
 use crate::ast::{
-    Attr, DomainEntry, EnumDecl, Field, Ident, ImportDecl, Item, LatenessEntry, LetDecl, LetKind,
-    NameSeg, NameTemplate, Program, ShapeArg, ShapeDecl, ShapeParam, ShapeRef, StoreDecl,
-    StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
+    Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
+    LetKind, NameSeg, NameTemplate, PartDecl, PartitionDecl, Program, ShapeArg, ShapeDecl,
+    ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
 use crate::expr::{BinOp, Block, Expr, ExprKind, Presence, RecordField, RecordItem, Stmt, UnOp};
 use crate::token::{Span, Token, TokenKind};
@@ -238,16 +238,97 @@ impl<'a> Parser<'a> {
             Ok(Item::Enum(self.parse_enum_decl()?))
         } else if self.at_keyword("view") {
             Ok(Item::View(self.parse_view_decl()?))
+        } else if self.at_keyword("partition") {
+            Ok(Item::Partition(self.parse_partition_decl()?))
         } else if self.at_keyword("let") {
             Ok(Item::Let(self.parse_let_decl()?))
         } else if self.at_keyword("import") {
             Ok(Item::Import(self.parse_import_decl()?))
         } else {
             Err(self.error(
-                "expected a `unit`, `store`, `registry`, `shape`, `enum`, `view`, `let`, or \
-                 `import` declaration",
+                "expected a `unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`, \
+                 `let`, or `import` declaration",
             ))
         }
+    }
+
+    /// `partition_decl = "partition" ident "{" source_block parts_block
+    /// flow_block "}"` (ADR 0050), with `part = ident "{" ( lambda |
+    /// "otherwise" ) "}"`.  Each block opens with its own word, so one
+    /// token selects each production, and a part's own braces end its
+    /// predicate.
+    fn parse_partition_decl(&mut self) -> Result<PartitionDecl, ParseError> {
+        let start = self.cur_span().start;
+        self.bump_keyword(); // `partition`
+        let name = self.expect_ident("a partition name")?;
+        self.expect(&TokenKind::LBrace, "`{` to open the partition body")?;
+
+        if !self.at_keyword("source") {
+            return Err(self.error("expected `source { ... }`, the table the partition divides"));
+        }
+        self.bump_keyword();
+        self.expect(&TokenKind::LBrace, "`{` after `source`")?;
+        let source = self.expect_ident("the name of the table to partition")?;
+        self.expect(&TokenKind::RBrace, "`}` to close `source`")?;
+
+        if !self.at_keyword("parts") {
+            return Err(self.error("expected `parts { ... }` after the source"));
+        }
+        self.bump_keyword();
+        self.expect(&TokenKind::LBrace, "`{` after `parts`")?;
+        let mut parts = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.at_eof() {
+            let part = self.expect_ident("a part name")?;
+            self.expect(&TokenKind::LBrace, "`{` after the part name")?;
+            let (predicate, body_span) = if self.at_keyword("otherwise") {
+                let span = self.cur_span();
+                self.bump_keyword();
+                (None, span)
+            } else if self.check(&TokenKind::Pipe) {
+                let lambda = self.parse_lambda()?;
+                let span = lambda.span;
+                (Some(lambda), span)
+            } else {
+                return Err(self.error("expected a predicate `|k| ...` or `otherwise`"));
+            };
+            self.expect(&TokenKind::RBrace, "`}` to close the part")?;
+            parts.push(PartDecl {
+                name: part,
+                predicate,
+                body_span,
+            });
+        }
+        self.expect(&TokenKind::RBrace, "`}` to close `parts`")?;
+        if parts.is_empty() {
+            return Err(self.error("a partition needs at least one part"));
+        }
+
+        if !self.at_keyword("flow") {
+            return Err(self.error(
+                "expected `flow { ... }` after the parts (write `flow { }` to isolate every part)",
+            ));
+        }
+        self.bump_keyword();
+        self.expect(&TokenKind::LBrace, "`{` after `flow`")?;
+        let mut flow = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.at_eof() {
+            let from = self.expect_ident("a part name")?;
+            self.expect(&TokenKind::Arrow, "`->` between two part names")?;
+            let to = self.expect_ident("a part name")?;
+            let span = Span::new(from.span.start, to.span.end);
+            flow.push(FlowEdge { from, to, span });
+        }
+        self.expect(&TokenKind::RBrace, "`}` to close `flow`")?;
+        let end = self
+            .expect(&TokenKind::RBrace, "`}` to close the partition body")?
+            .end;
+        Ok(PartitionDecl {
+            name,
+            source,
+            parts,
+            flow,
+            span: Span::new(start, end),
+        })
     }
 
     /// `import_decl = "import" ident`
@@ -2072,11 +2153,10 @@ mod tests {
     #[test]
     fn junk_at_top_level_is_an_error() {
         let err = parse_str("wat X { }").unwrap_err();
-        assert!(
-            err.message.contains(
-                "`unit`, `store`, `registry`, `shape`, `enum`, `view`, `let`, or `import`"
-            )
-        );
+        assert!(err.message.contains(
+            "`unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`, `let`, or \
+             `import`"
+        ));
     }
 
     // --- top-level `let` and `import` (`12-modules-and-imports.md`) ---------

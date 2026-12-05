@@ -36,6 +36,7 @@
 # Splitting without leaking
 
 - [Looking up another table](splitting/lookup.md)
+- [Partitions and `require`](splitting/partitions.md)
 
 ---
 

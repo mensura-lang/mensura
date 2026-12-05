@@ -421,7 +421,9 @@ fn apply_op(
         // through (ADR 0048 decision 5); every other claim is about one
         // table.  Claims are compile-time facts, so the data is unchanged.
         "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
-        "assume" | "completeness_check" => Ok(TableVal::Table(expect_table(input)?)),
+        // `require` demands compile-time facts (ADR 0050), so it too
+        // passes the data through.
+        "assume" | "require" | "completeness_check" => Ok(TableVal::Table(expect_table(input)?)),
         "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
         "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
         "closed" => Ok(TableVal::Table(eval_closed(

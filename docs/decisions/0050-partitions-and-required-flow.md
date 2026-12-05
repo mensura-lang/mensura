@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  The consumer that
+Accepted.  The consumer that
 `docs/decisions/0048-reach-and-self-derived-lookups.md` decision 4
 leaves to M6: the first place a reach failure is a compile error.  Taken
 ahead of M6's learning operations because a pipeline that ends at
@@ -54,7 +54,7 @@ item           = ... | partition_decl ;
 partition_decl = "partition" ident "{" source_block parts_block flow_block "}" ;
 source_block   = "source" "{" ident "}" ;
 parts_block    = "parts" "{" part { part } "}" ;
-part           = ident ":" ( lambda | "otherwise" ) ;
+part           = ident "{" ( lambda | "otherwise" ) "}" ;
 flow_block     = "flow" "{" { flow_edge } "}" ;
 flow_edge      = ident "->" ident ;
 ```
@@ -63,8 +63,8 @@ flow_edge      = ident "->" ident ;
 partition by_patient {
   source { patients }
   parts {
-    train: |k| k.id < 500
-    test:  otherwise
+    train { |k| k.id < 500 }
+    test  { otherwise }
   }
   flow { train -> test }
 }
@@ -89,7 +89,11 @@ partition by_patient {
 `partition`, `source`, `parts`, `flow`, and `otherwise` are contextual
 keywords at their positions; one token selects each production, so the
 grammar stays LL(1).  A part predicate is always a lambda, so
-`otherwise` never competes with an expression.
+`otherwise` never competes with an expression.  Each part's body is
+braced, as every other block of the language is (`source { ... }`,
+`unit { ... }`): a lambda's body is an expression, and juxtaposition is
+application, so an unbraced predicate would read the next part's name as
+an argument (`k.id < 500 test`).  The closing brace ends it.
 
 The partition is a declaration, not a pipeline stage, because its
 identity must outlive one view.  Its parts are disjoint by construction
@@ -212,7 +216,7 @@ training patients by a cohort mean computed from every patient:
 view cohort_mean {
   patients |> demote id
            |> assume { complete }
-           |> map_bags |k, b| (.mean_age = bag.sum b.age / to_real (#b.age))
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
 view train_features {
@@ -234,7 +238,7 @@ joined-back whole-table statistic are the same shape.
 view train_mean {
   by_patient.train |> demote id
                    |> assume { complete }
-                   |> map_bags |k, b| (.mean_age = bag.sum b.age / to_real (#b.age))
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
                    |> require { confined by_patient.train }
 }
 
@@ -265,9 +269,9 @@ admitted).**
 partition by_patient {
   source { patients }
   parts {
-    train:      |k| k.id < 500
-    validation: |k| k.id < 700
-    test:       otherwise
+    train      { |k| k.id < 500 }
+    validation { |k| k.id < 700 }
+    test       { otherwise }
   }
   flow {
     train -> validation
@@ -302,11 +306,19 @@ For two parts, both facts rest on proved statements.  Confinement is
 the checker's field bookkeeping, by `Pipe.reach_sound` in
 `ReachFields.lean`; reading it against a flow `train -> test` makes the
 `test` demand vacuous and the `train` demand ADR 0048's.  Support is
-`OnSide`, which both give for a supported split.  One corollary is to be
-added at implementation: `confined P.p` together with `supported P.p`
-and `supported P.q` (for `q` not flowing into `p`) implies that the
-`p` table is unchanged by any change to the rows of the `q` table, and
-that the two share no key at the fields the predicates read.
+`OnSide`.  Implementation refined the support record from a flag to the
+side every row lies on (decision 4), and proved it independently of the
+sides touched: `Checked.onSide` in `ReachSound.lean`, and the support
+clause of `Pipe.reach_sound` in `ReachFields.lean`, which needs only that
+the predicate's fields are intact.  Without the refinement a test table
+centred by a training statistic, which touches both parts, could not be
+shown supported on `test`.  The corollary is `Pipe.partition_separated`:
+`confined P.p` together with `supported P.p` and `supported P.q` (for
+`q` not flowing into `p`) implies that the `p` table is unchanged by any
+change to the rows of the `q` table, and that the two share no key at
+the fields the predicates read.  The checker demands more than the
+proof for support: the fields must also stay in the key, as decision 4
+states.
 
 More than two parts need the touch of a split entry generalized from
 left, right, or both to a set of parts, and `Pipe.reach_sound` restated
@@ -444,8 +456,8 @@ scheme kfold[k: int] {
   family { f in 0 .. k }              // one partition per fold f
   fold   { |key| hash key.id % k }    // each row's fold, a function of its key
   parts {
-    test:  |key| fold key == f
-    train: otherwise
+    test  { |key| fold key == f }
+    train { otherwise }
   }
   flow { train -> test }
 }
