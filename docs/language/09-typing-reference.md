@@ -564,49 +564,18 @@ missing value (`|v| v ?? false`), and `bag.count_true` is rejected.  Under
 
 **The descriptive statistics are a library too.**  The bundled `stats`
 module (`12-modules-and-imports.md`) defines them from `fold`, with no new
-primitive or combiner.  Each takes a bag of `real` values, dimensioned or
-not, as its trailing argument, or two row mappers and the fiber for the
-two-column ones, and returns a total `real`:
-
-| binding | value | convention |
-| --- | --- | --- |
-| `stats.mean xs` | `sum / n` | |
-| `stats.var_pop xs`, `stats.var_samp xs` | `sum (x - mean)^2 / (n - ddof)` | `ddof` 0 and 1 |
-| `stats.std_pop xs`, `stats.std_samp xs` | the root of the variance | `ddof` 0 and 1 |
-| `stats.cov_pop x y b`, `stats.cov_samp x y b` | `sum (x - mx)(y - my) / (n - ddof)` | `ddof` 0 and 1 |
-| `stats.corr x y b` | Pearson's `r` | |
-| `stats.skew_pop xs`, `stats.skew_samp xs` | `g1 = m3 / m2^(3/2)`; `G1 = g1 sqrt(n (n - 1)) / (n - 2)` | biased; adjusted |
-| `stats.kurt_pop xs`, `stats.kurt_samp xs` | `g2 = m4 / m2^2 - 3`; `G2 = ((n + 1) g2 + 6)(n - 1) / ((n - 2)(n - 3))` | excess; biased; adjusted |
-| `stats.median xs` | the middle value, or the mean of the two middles | |
-| `stats.quantile p xs` | `x[j] + (h - j)(x[j + 1] - x[j])`, `h = (n - 1) p`, `j = floor h` | linear |
-
-Here `m_k` is the `k`-th central moment `sum (x - mean)^k / n` and `x[i]`
-the `i`-th smallest value from 0.  The conventions are explicit by
-design: population or sample is in the name, never a default, because
-the two common libraries disagree (numpy divides by `n`, pandas by
-`n - 1`); `_pop` is numpy's and scipy's default, `_samp` pandas' default.
-`quantile` is numpy's default `linear` method, and a `p` outside `[0, 1]`
-gives the minimum or the maximum.  The order statistics are counting
-folds, `fold `<<`` over the values with at least `k` values at or below
-them, so ties need no rule and no order key is claimed; the count makes
-them quadratic in the bag's size.
-
-The typing follows from the definitions.  The mean, deviation, median,
-and quantiles keep the column's dimension, the variance squares it, the
-covariance multiplies the two, and the correlation, skewness, and
-kurtosis are dimensionless.  No square root of a dimensioned value is
-taken: the half-exponent question is open (ADR 0031), so each root is of
-a dimensionless ratio, and the sign is taken apart where one is needed.
-A statistic inherits its folds' demands: completeness of the bag (section
-8), and a **total** bag, so over an optional column it is rejected until
-the writer states a policy (`map (|v| v ?? 0.0) b.x`), never skipping the
-missing values silently (ADR 0039, Decision 3).  An `int` column is
-converted first (`map (|v| cast[real] v) b.n`), since `/` is `real`-only.
-Undefined values are `NaN`, as `real` division answers them: a sample
-statistic over too few values (`n - ddof` of zero, `skew_samp` below
-three values, `kurt_samp` below four) or a ratio over a constant column.
-No statistic is a single fold, so under `dense` (section 6.10) each is
-absent on a filled row, like `bag.max`.
+primitive or combiner, so this reference carries no rule of its own for
+any of them: each binding types as its definition does, and its value and
+convention are documented beside that definition in
+`crates/mensura-types/stdlib/stats.mensura`.  Three consequences hold for
+every binding, present and future.  A statistic's dimension is what its
+arithmetic gives (a mean keeps the column's, a variance squares it, a
+ratio is dimensionless).  It inherits its folds' demands: completeness of
+the bag (section 8), and a **total** bag, so over an optional column it is
+rejected until the writer states a policy (`map (|v| v ?? 0.0) b.x`),
+never skipping the missing values silently (ADR 0039, Decision 3).  And
+since none is a single fold, under `dense` (section 6.10) each is absent
+on a filled row, like `bag.max`.
 
 `in` still tests membership.  The `b` of a bag lambda `|k, b| ...` is the
 **fiber**, the bag of rows at that key (section 5.5), and a scalar comparison

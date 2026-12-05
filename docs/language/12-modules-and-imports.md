@@ -138,16 +138,14 @@ a partial application of `scan` or `prescan` (ADR 0029's Stage 2 gates them,
 `formal/Mensura/Arranged.lean`), the two duals (`lead`, `last_value`) as
 lambdas that wrap the key in `desc`.
 
-The descriptive statistics live in the bundled `stats` module: `mean`,
-`var_pop`, `var_samp`, `std_pop`, `std_samp`, `cov_pop`, `cov_samp`,
-`corr`, `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp`, `median`, and
-`quantile`.  They are definitions over `fold` like `bag`'s, but each
-combines several folds rather than being one, which is why they are a
-module of their own: `bag`'s members are each one row of the combiner
-table, and its oracle test pins that.  `stats` adds no primitive and no
-combiner.  Their semantics (population versus sample, the bias
-convention, missing values, the quantile interpolation) are in
-`09-typing-reference.md` section 5.4.
+The descriptive statistics live in the bundled `stats` module.  They are
+definitions over `fold` like `bag`'s, but each combines several folds
+rather than being one, which is why they are a module of their own:
+`bag`'s members are each one row of the combiner table, and its oracle
+test pins that.  `stats` adds no primitive and no combiner.  The module
+source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
+its members and their conventions; `09-typing-reference.md` section 5.4
+gives the typing rules every member inherits.
 
 Two properties of the module language shape how `stats` is written.  A
 module binding cannot name a sibling: a module closure's free names
