@@ -314,7 +314,10 @@ partition by_patient {
   split under the partition's one identity, so lineage, reach, and every
   view that reads the part, directly or through another view, agree on
   it.
-- The first implementation admits exactly two parts.
+- The first implementation admits exactly two parts.  More come from
+  nesting: a partition whose source is a view of another's part, as
+  train and validation inside the `dev` part of a `dev`/`test`
+  partition.
 
 `require { ... }` is a pipeline stage that demands facts and passes its
 input through unchanged, the dual of `assume`:

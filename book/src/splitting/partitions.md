@@ -33,7 +33,8 @@ partition by_patient {
   statistic fitted on the training set means.  Nothing lets a training
   table depend on test rows.  `flow { }` keeps every part to itself.
 
-A partition currently has exactly two parts.
+A partition currently has exactly two parts.  For more, nest partitions:
+see "Train, validation, and test" below.
 
 Unlike a `split` inside a view, a partition is declared once and has one
 identity everywhere: a training view and a test view written separately
@@ -175,6 +176,34 @@ that part and the field the predicate reads is still in the key, unchanged:
 - Reading `patients` directly, rather than a part, never had it: its rows
   lie in both parts.
 
+## Train, validation, and test
+
+A partition has two parts, but a partition's source may be a view,
+including a view of a part.  Three parts come from two partitions, one
+inside the other:
+
+```mensura
+{{#include ../examples/partition-nested.mensura}}
+```
+
+`outer` sets the test patients aside; `inner` divides the rest into
+training and validation.  The flows combine as you would expect.  The
+training mean may reach validation, by `train -> validation`, and test,
+by `dev -> test`, since `train` lies inside `dev`.  A training view that
+reads a validation statistic is rejected by `inner`, and a training or
+validation view that reads a test statistic is rejected by `outer`.
+
+Any chain of periods nests the same way: `{ past, p3 }` with `past`
+divided into `{ p1, p2 }` gives `p1 -> p2 -> p3`.  What nesting cannot
+say is a flow that treats the parts of one group differently, such as
+`a -> c` without `b -> c` when `a` and `b` are nested together.
+
+A view of `inner.train` that reads a test statistic gets two messages:
+the one from `outer`, which is the real cause, and one claiming it
+depends on `validation`.  The checker cannot tell that test rows lie
+outside `inner`'s source, so it assumes they could be in either of its
+parts.  Fix the first and the second goes with it.
+
 ## Reading the errors
 
 - ``this view's rows come from part `train`, and it depends on rows of
@@ -202,4 +231,5 @@ that part and the field the predicate reads is still in the key, unchanged:
   read each other are not separated.  Keep one direction.
 - ``the flow `q -> r` and `p -> q` let `p` reach `r`, so the flow must also
   state `p -> r` ``: the flow is written in full, never completed for you.
-- `a partition into 3 parts is not yet supported`: write exactly two parts.
+- `a partition into 3 parts is not yet supported`: write exactly two parts,
+  and nest partitions for more.

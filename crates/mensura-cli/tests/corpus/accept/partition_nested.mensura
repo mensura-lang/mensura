@@ -1,0 +1,48 @@
+// Accepted: train, validation, and test by nesting two-part partitions
+// (ADR 0050 decision 5).  `inner` divides a view of `outer.dev`; the
+// training mean reaches validation through `train -> validation` and
+// test through `dev -> test`, since `train` lies inside `dev`.
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition outer {
+  source { patients }
+  parts {
+    dev { |k| k.id < 700 }
+    test { otherwise }
+  }
+  flow { dev -> test }
+}
+view dev_pool { outer.dev }
+partition inner {
+  source { dev_pool }
+  parts {
+    train { |k| k.id < 500 }
+    validation { otherwise }
+  }
+  flow { train -> validation }
+}
+
+view train_mean {
+  inner.train |> demote id
+              |> assume { complete }
+              |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+view validation_features {
+  inner.validation |> lookup train_mean |k, _| (.cohort = k.cohort)
+                   |> flat_map |_, r| (.gap = r.age - r.mean_age)
+                   |> require { supported inner.validation }
+}
+view test_features {
+  outer.test |> lookup train_mean |k, _| (.cohort = k.cohort)
+             |> flat_map |_, r| (.gap = r.age - r.mean_age)
+             |> require { supported outer.test }
+}

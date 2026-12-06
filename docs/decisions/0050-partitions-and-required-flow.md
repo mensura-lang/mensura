@@ -178,6 +178,35 @@ the soundness proofs are stated for two sides.  More parts need the
 touch to become a set of parts and the proofs restated over a partition
 (see "Formal status").  The flow relation is checked in full already.
 
+Until then, more parts are had by nesting, added in review: a
+partition's source may be a view of a part, so train, validation, and
+test are two partitions, one dividing a view of the other's first part:
+
+```mensura
+partition outer {
+  source { patients }
+  parts { dev { |k| k.id < 700 }  test { otherwise } }
+  flow { dev -> test }
+}
+view dev_pool { outer.dev }
+partition inner {
+  source { dev_pool }
+  parts { train { |k| k.id < 500 }  validation { otherwise } }
+  flow { train -> validation }
+}
+```
+
+No rule is added.  Each partition is its own split entry, and a table
+derived from `inner.train` is confined at both: a training statistic
+reaches validation through `train -> validation` and test through
+`dev -> test`, and a statistic of either later part is rejected for a
+training view by the partition that separates them.  Nesting expresses
+every flow in which the parts of one nested group relate uniformly to
+the parts outside it, which covers chains (`p1 -> p2 -> p3` as
+`{past, p3}` over `{p1, p2}`) and train, validation, and test; it
+cannot state `a -> c` without `b -> c` for `a` and `b` nested together.
+The cost is a diagnostic: see "Open questions".
+
 ### 6.  Diagnostics
 
 Messages carry no decision numbers.
@@ -362,7 +391,8 @@ partition by_patient {
 First match makes `validation` the patients with `500 <= id < 700`.  A
 model selected on `validation` may be applied to `test`; nothing fitted
 on `test` may reach either other part.  Omitting `train -> test` is
-rejected as an unclosed flow.
+rejected as an unclosed flow.  Until three parts are admitted, the
+nesting of decision 5 states the same flow.
 
 **A table that is not in its part (rejected).**
 
@@ -481,6 +511,18 @@ does not model the checker's tag sets, and the rule as fixed is what
 
 ## Open questions
 
+- **A spurious message under nesting.**  With `inner` dividing a view of
+  `outer.dev`, a view of `inner.train` that reads a statistic of
+  `outer.test` is rightly rejected at `outer`, and also told that it
+  depends on `validation` of `inner`, which is false.  `outer.test`
+  shares the store `patients` with `inner`'s source without descending
+  from `inner`, and reach makes such a table touch both sides (ADR 0048
+  decision 3); it cannot see that `dev` and `test` are disjoint.  No
+  wrong rejection follows that we know of, since every statistic of
+  `patients` not read through `inner` leaks at `outer` already, but the
+  message misleads.  Admitting more parts removes the need to nest;
+  short of that, a merge could treat a table supported on another part
+  of a partition the source descends from as disjoint from the source.
 - **Dependence within a part.**  A test table may depend on other test
   rows (centering the test part by its own mean).  That is not a flow
   between parts, so it is accepted, but it is not what a deployed model

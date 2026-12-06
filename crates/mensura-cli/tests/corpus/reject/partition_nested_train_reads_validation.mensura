@@ -1,0 +1,41 @@
+// Rejected at resolve: with partitions nested for train, validation, and
+// test, a training view centred by a validation statistic depends on rows
+// of `validation`, which does not flow into `train` (ADR 0050 decision 5).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition outer {
+  source { patients }
+  parts {
+    dev { |k| k.id < 700 }
+    test { otherwise }
+  }
+  flow { dev -> test }
+}
+view dev_pool { outer.dev }
+partition inner {
+  source { dev_pool }
+  parts {
+    train { |k| k.id < 500 }
+    validation { otherwise }
+  }
+  flow { train -> validation }
+}
+
+view validation_mean {
+  inner.validation |> demote id
+                   |> assume { complete }
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+view train_features {
+  inner.train |> lookup validation_mean |k, _| (.cohort = k.cohort)
+              |> flat_map |_, r| (.gap = r.age - r.mean_age)
+}
