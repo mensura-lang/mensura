@@ -24,11 +24,9 @@ use mensura_syntax::{
     UnitDecl, ViewDecl,
 };
 
-use crate::consts::{ConstDecl, eval_const_bindings};
+use crate::consts::{ConstDecl, ConstValue, eval_const_bindings};
 use crate::model::{ColumnType, ResolvedProgram};
 use crate::modules::ModuleEnv;
-use crate::pipe_check::{Sources, table_references, type_view, view_demands};
-use crate::table::TableType;
 
 mod naming;
 mod shapes;
@@ -37,13 +35,11 @@ mod type_level;
 mod views;
 
 use naming::{Case, check_case};
-use shapes::{ResolvedShape, check_conformance, check_view_conformance, resolve_shape};
-use stores::{
-    PendingRef, check_store_graph, flatten_units, resolve_domains, resolve_lateness, resolve_store,
-};
+use shapes::resolve_shapes;
+use stores::{flatten_units, resolve_schemas};
 pub(crate) use type_level::resolve_type_builtin;
 use type_level::{DimAliases, TlBacking, TlEnv, TlValue, collect_dim_alias, eval_tl, resolve_type};
-use views::{bind_partition, fail_parts, lower_parts, view_order, view_plan};
+use views::check_views;
 
 // The names the tests reach through `use super::*`.
 #[cfg(test)]
@@ -73,7 +69,58 @@ impl ResolveError {
 pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> {
     let mut errors = Vec::new();
 
-    // Pass 1: collect unit, store, shape, and enum names (separate namespaces).
+    let decls = collect_declarations(program, &mut errors);
+    check_dim_aliases(&decls, &mut errors);
+    check_value_names(program, &decls, &mut errors);
+    let env = value_environment(&decls, &mut errors);
+    let tables = check_table_names(&decls, &mut errors);
+
+    // Pass 1.5 (ADR 0032): flatten each unit's key depth-first, detecting
+    // key-reference cycles.  The flattened form drives store columns,
+    // `domain` resolution, and unit-fixing shape conformance alike.
+    let flat_units = flatten_units(&decls.units, &mut errors);
+
+    let resolved_shapes = resolve_shapes(&decls, &mut errors);
+    let schemas = resolve_schemas(&decls, &resolved_shapes, &flat_units, &env, &mut errors);
+    let view_plans = check_views(
+        &decls,
+        &tables,
+        &schemas,
+        &env,
+        &resolved_shapes,
+        &flat_units,
+        &mut errors,
+    );
+
+    if errors.is_empty() {
+        Ok(ResolvedProgram {
+            schemas,
+            views: view_plans,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+/// Every top-level declaration of a program, by kind.
+struct Declarations<'a> {
+    units: HashMap<&'a str, &'a UnitDecl>,
+    store_names: HashSet<&'a str>,
+    stores: Vec<&'a StoreDecl>,
+    shapes: HashMap<&'a str, &'a ShapeDecl>,
+    enums: HashMap<&'a str, &'a EnumDecl>,
+    views: Vec<&'a ViewDecl>,
+    partitions: Vec<&'a PartitionDecl>,
+    dim_aliases: DimAliases<'a>,
+    imports: Vec<&'a mensura_syntax::ImportDecl>,
+    const_decls: Vec<ConstDecl<'a>>,
+}
+
+/// Pass 1: collect unit, store, shape, and enum names (separate namespaces).
+fn collect_declarations<'a>(
+    program: &'a Program,
+    errors: &mut Vec<ResolveError>,
+) -> Declarations<'a> {
     let mut units: HashMap<&str, &UnitDecl> = HashMap::new();
     let mut store_names: HashSet<&str> = HashSet::new();
     let mut stores: Vec<&StoreDecl> = Vec::new();
@@ -88,13 +135,13 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     for item in &program.items {
         match item {
             Item::Unit(u) => {
-                check_case(&u.name.name, u.name.span, Case::Pascal, "unit", &mut errors);
+                check_case(&u.name.name, u.name.span, Case::Pascal, "unit", errors);
                 // Index field names are checked here, once per unit, rather
                 // than in `add_column` (which runs once per store that uses
                 // the unit) to avoid duplicate diagnostics.
                 for f in &u.fields {
                     if let Some(lit) = f.name.as_literal() {
-                        check_case(lit, f.name.span, Case::Snake, "attribute", &mut errors);
+                        check_case(lit, f.name.span, Case::Snake, "attribute", errors);
                     }
                 }
                 if units.insert(&u.name.name, u).is_some() {
@@ -108,7 +155,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             // resolution; only its `kind` differs (ADR 0033).
             Item::Store(s) | Item::Registry(s) => {
                 let noun = s.kind.keyword();
-                check_case(&s.name.name, s.name.span, Case::Snake, noun, &mut errors);
+                check_case(&s.name.name, s.name.span, Case::Snake, noun, errors);
                 if !store_names.insert(&s.name.name) {
                     errors.push(ResolveError::new(
                         format!("duplicate {noun} `{}`", s.name.name),
@@ -118,13 +165,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                 stores.push(s);
             }
             Item::Shape(sh) => {
-                check_case(
-                    &sh.name.name,
-                    sh.name.span,
-                    Case::Pascal,
-                    "shape",
-                    &mut errors,
-                );
+                check_case(&sh.name.name, sh.name.span, Case::Pascal, "shape", errors);
                 if shapes.insert(&sh.name.name, sh).is_some() {
                     errors.push(ResolveError::new(
                         format!("duplicate shape `{}`", sh.name.name),
@@ -133,7 +174,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                 }
             }
             Item::Enum(e) => {
-                check_case(&e.name.name, e.name.span, Case::Pascal, "enum", &mut errors);
+                check_case(&e.name.name, e.name.span, Case::Pascal, "enum", errors);
                 let mut seen = HashSet::new();
                 for v in &e.variants {
                     if !seen.insert(v.value.as_str()) {
@@ -151,44 +192,26 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                 }
             }
             Item::View(v) => {
-                check_case(&v.name.name, v.name.span, Case::Snake, "view", &mut errors);
+                check_case(&v.name.name, v.name.span, Case::Snake, "view", errors);
                 views.push(v);
             }
             Item::Partition(p) => {
-                check_case(
-                    &p.name.name,
-                    p.name.span,
-                    Case::Snake,
-                    "partition",
-                    &mut errors,
-                );
+                check_case(&p.name.name, p.name.span, Case::Snake, "partition", errors);
                 for part in &p.parts {
-                    check_case(
-                        &part.name.name,
-                        part.name.span,
-                        Case::Snake,
-                        "part",
-                        &mut errors,
-                    );
+                    check_case(&part.name.name, part.name.span, Case::Snake, "part", errors);
                 }
                 partitions.push(p);
             }
             Item::Import(i) => {
-                check_case(
-                    &i.name.name,
-                    i.name.span,
-                    Case::Snake,
-                    "import",
-                    &mut errors,
-                );
+                check_case(&i.name.name, i.name.span, Case::Snake, "import", errors);
                 imports.push(i);
             }
             Item::Let(l) => match &l.kind {
                 LetKind::DimAlias { params, body } => {
-                    collect_dim_alias(&l.name, params, body, &mut dim_aliases, &mut errors);
+                    collect_dim_alias(&l.name, params, body, &mut dim_aliases, errors);
                 }
                 LetKind::Value { ty, value } => {
-                    check_case(&l.name.name, l.name.span, Case::Snake, "let", &mut errors);
+                    check_case(&l.name.name, l.name.span, Case::Snake, "let", errors);
                     const_decls.push(ConstDecl {
                         name: &l.name,
                         ty: ty.as_ref(),
@@ -199,13 +222,34 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         }
     }
 
-    // Validate each alias body in an environment where its parameter stands
-    // for itself; this also catches cross-alias reference cycles.
-    for (name, def) in &dim_aliases {
+    Declarations {
+        units,
+        store_names,
+        stores,
+        shapes,
+        enums,
+        views,
+        partitions,
+        dim_aliases,
+        imports,
+        const_decls,
+    }
+}
+
+/// Validate each alias body in an environment where its parameter stands
+/// for itself; this also catches cross-alias reference cycles.
+fn check_dim_aliases(decls: &Declarations, errors: &mut Vec<ResolveError>) {
+    let Declarations {
+        units,
+        enums,
+        dim_aliases,
+        ..
+    } = decls;
+    for (name, def) in dim_aliases {
         let env = TlEnv {
-            units: &units,
-            enums: &enums,
-            aliases: &dim_aliases,
+            units,
+            enums,
+            aliases: dim_aliases,
             param: Some((def.param, TlBacking::Param(def.param.to_string()))),
         };
         let mut stack = vec![name.to_string()];
@@ -221,16 +265,21 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             Err(e) => errors.push(e),
         }
     }
+}
 
-    // The value namespace (`12-modules-and-imports.md`): imports, top-level
-    // `let`s (both kinds), and the intrinsic base units form one namespace,
-    // and a collision is an error, not a shadow (ADR 0027, Decision 3).  A
-    // value name may not reuse a store or view name either: pipeline
-    // positions resolve table names and expression positions resolve value
-    // names, and one name in both would read ambiguously (and make constant
-    // folding unsound).
+/// The value namespace (`12-modules-and-imports.md`): imports, top-level
+/// `let`s (both kinds), and the intrinsic base units form one namespace,
+/// and a collision is an error, not a shadow (ADR 0027, Decision 3).  A
+/// value name may not reuse a store or view name either: pipeline
+/// positions resolve table names and expression positions resolve value
+/// names, and one name in both would read ambiguously (and make constant
+/// folding unsound).
+fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<ResolveError>) {
+    let Declarations {
+        store_names, views, ..
+    } = decls;
     let mut table_names: HashSet<&str> = store_names.clone();
-    for v in &views {
+    for v in views {
         table_names.insert(&v.name.name);
     }
     let mut value_names: HashSet<&str> = HashSet::new();
@@ -291,12 +340,34 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             ));
         }
     }
+}
+
+/// What an expression site may name: the imported modules, the evaluated
+/// consts, the ambient environment they make, and the substitution that
+/// folds them into a view body.
+struct ValueEnv {
+    modules: BTreeMap<String, &'static ModuleEnv>,
+    const_values: BTreeMap<String, ConstValue>,
+    ambient: crate::expr_check::Ambient,
+    subst: crate::lower::Subst,
+}
+
+/// Resolve the imports and evaluate the consts into the [`ValueEnv`].
+fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> ValueEnv {
+    let Declarations {
+        units,
+        enums,
+        dim_aliases,
+        imports,
+        const_decls,
+        ..
+    } = decls;
 
     // Resolve imports: a bare import is bundled-only (ADR 0027, Decision 6).
     // A bundled module's own diagnostics carry no usable span here (spans
     // have no file identity yet), so they report at the import site.
     let mut modules: BTreeMap<String, &'static ModuleEnv> = BTreeMap::new();
-    for i in &imports {
+    for i in imports {
         match crate::modules::bundled(&i.name.name) {
             None => errors.push(ResolveError::new(
                 format!(
@@ -325,9 +396,9 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     // Evaluate the const bindings: order-independent and non-recursive, so
     // evaluation is demand-driven with cycle detection (`crate::consts`).
     let ascription = |ty: &TypeExpr| -> Result<ColumnType, ResolveError> {
-        resolve_type(ty, &units, &enums, &dim_aliases)
+        resolve_type(ty, units, enums, dim_aliases)
     };
-    let (const_values, const_errors) = eval_const_bindings(&const_decls, &modules, &ascription);
+    let (const_values, const_errors) = eval_const_bindings(const_decls, &modules, &ascription);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -355,13 +426,37 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         ambient.insert(name.clone(), crate::expr_check::Ty::Record(members));
     }
     let subst = crate::lower::Subst::new(&const_values, &modules);
+    ValueEnv {
+        modules,
+        const_values,
+        ambient,
+        subst,
+    }
+}
 
-    // Stores and views share one table namespace at the storage level
-    // (`docs/toolkit/04-processing-layer.md`): both materialize as a table
-    // named after the declaration, so a collision is an error here, not a
-    // surprise at runtime.
+/// The table namespace beyond the stores: the view names, and the table
+/// each partition part reads.
+struct TableNames<'a> {
+    view_names: HashSet<&'a str>,
+    part_sources: HashMap<String, &'a str>,
+}
+
+/// Stores and views share one table namespace at the storage level
+/// (`docs/toolkit/04-processing-layer.md`): both materialize as a table
+/// named after the declaration, so a collision is an error here, not a
+/// surprise at runtime.
+fn check_table_names<'a>(
+    decls: &Declarations<'a>,
+    errors: &mut Vec<ResolveError>,
+) -> TableNames<'a> {
+    let Declarations {
+        store_names,
+        views,
+        partitions,
+        ..
+    } = decls;
     let mut view_names: HashSet<&str> = HashSet::new();
-    for v in &views {
+    for v in views {
         if !view_names.insert(&v.name.name) {
             errors.push(ResolveError::new(
                 format!("duplicate view `{}`", v.name.name),
@@ -382,7 +477,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     // A partition's name is the prefix of its parts' source names, so it
     // shares the table namespace too (ADR 0050).
     let mut partition_names: HashSet<&str> = HashSet::new();
-    for p in &partitions {
+    for p in partitions {
         let name = p.name.name.as_str();
         if !partition_names.insert(name) {
             errors.push(ResolveError::new(
@@ -413,160 +508,9 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             })
         })
         .collect();
-
-    // Pass 1.5 (ADR 0032): flatten each unit's key depth-first, detecting
-    // key-reference cycles.  The flattened form drives store columns,
-    // `domain` resolution, and unit-fixing shape conformance alike.
-    let flat_units = flatten_units(&units, &mut errors);
-
-    // Pass 2: resolve each shape's structure, for conformance checks below.
-    let mut resolved_shapes: HashMap<&str, ResolvedShape> = HashMap::new();
-    for (name, sh) in &shapes {
-        match resolve_shape(sh, &units, &enums, &dim_aliases) {
-            Ok(rs) => {
-                resolved_shapes.insert(name, rs);
-            }
-            Err(mut errs) => errors.append(&mut errs),
-        }
-    }
-
-    // Pass 3: resolve each store, then check the shapes it claims.  A store
-    // of a compound unit also reports its pending unit references, which
-    // pass 3b resolves against its `domain` block once every store's
-    // schema is known.
-    let mut schemas = Vec::new();
-    let mut pending_refs: Vec<(&StoreDecl, Vec<PendingRef>)> = Vec::new();
-    for s in &stores {
-        match resolve_store(s, &units, &enums, &dim_aliases, &flat_units) {
-            Ok((mut schema, pending)) => {
-                check_conformance(s, &schema, &shapes, &resolved_shapes, &units, &mut errors);
-                resolve_lateness(s, &mut schema, &const_values, &modules, &mut errors);
-                schemas.push(schema);
-                pending_refs.push((s, pending));
-            }
-            Err(mut errs) => errors.append(&mut errs),
-        }
-    }
-
-    // Pass 3b: validate each store's `domain` block against its pending
-    // unit references and fill in the foreign keys (ADR 0032).
-    resolve_domains(&mut schemas, &pending_refs, &flat_units, &mut errors);
-
-    // Pass 3c: the store dependency graph must be acyclic (`02-stores.md`).
-    check_store_graph(&schemas, &mut errors);
-
-    // Pass 4: type-check each view's body against the store schemas presented
-    // as table sources (`docs/language/10-views.md`), and lower each checked
-    // view into a `ViewPlan` for the processing layer
-    // (`docs/toolkit/04-processing-layer.md`).
-    let mut view_plans = Vec::new();
-    if !views.is_empty() || !partitions.is_empty() {
-        // Expression sites inside view bodies see the ambient environment:
-        // the intrinsics, the top-level consts, and the imported modules.
-        // The const *values* travel alongside, for the one argument
-        // position that is a compile-time value rather than a selector:
-        // `window`'s extents (ADR 0037 decision 3).
-        let mut sources = Sources::new()
-            .with_ambient(ambient.clone())
-            .with_consts(const_values.clone(), modules.clone());
-        for schema in &schemas {
-            sources = sources.with(&schema.store, TableType::from_store(schema));
-        }
-        // A partition is checked once its source is typed (ADR 0050): now,
-        // for a store, and after its view otherwise.  The parts of one that
-        // failed, or whose source did, fail their readers silently.
-        let mut failed_parts: HashSet<String> = HashSet::new();
-        let mut pending: Vec<&PartitionDecl> = Vec::new();
-        for p in &partitions {
-            if view_names.contains(p.source.name.as_str()) {
-                pending.push(p);
-            } else {
-                sources = bind_partition(sources, p, &mut errors, &mut failed_parts);
-            }
-        }
-        // A view may read other views (ADR 0042): type them in dependency
-        // order, each output joining the sources its readers see.  A view
-        // on a cycle, or reading one that failed, is skipped without a
-        // further diagnostic.
-        let table_names: HashSet<&str> = store_names.union(&view_names).copied().collect();
-        let (order, mut failed) = view_order(&views, &part_sources, &mut errors);
-        for p in &pending {
-            if failed.contains(p.source.name.as_str()) {
-                fail_parts(p, &mut failed_parts);
-            }
-        }
-        for v in order {
-            if table_references(&v.body)
-                .iter()
-                .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
-            {
-                failed.insert(&v.name.name);
-                for p in pending.iter().filter(|p| p.source.name == v.name.name) {
-                    fail_parts(p, &mut failed_parts);
-                }
-                continue;
-            }
-            let typed = type_view(&sources, &v.body).and_then(|output| {
-                let errs = view_demands(&sources, &output, v.part.as_ref(), v.name.span);
-                if errs.is_empty() {
-                    Ok(output)
-                } else {
-                    Err(errs)
-                }
-            });
-            match typed {
-                Ok(mut output) => {
-                    // A view output has no single written column order, so
-                    // it presents the canonical one, to its readers and to
-                    // storage alike (ADR 0043 decision 4).
-                    output.content = output.content.canonical();
-                    // Check the optional `: Shape` conformance clause against
-                    // the view's computed output content (key + named
-                    // columns by type/totality) and cardinality (10-views.md,
-                    // ADR 0013, ADR 0022).
-                    check_view_conformance(
-                        v,
-                        &output,
-                        &shapes,
-                        &resolved_shapes,
-                        &units,
-                        &enums,
-                        &dim_aliases,
-                        &flat_units,
-                        &mut errors,
-                    );
-                    // Spell each part the body reads as a split of its
-                    // source, then constant-fold the body before it
-                    // reaches the runtime (`crate::lower`).
-                    let body = lower_parts(&v.body, &partitions);
-                    let mut plan = view_plan(v, body, &output, &table_names);
-                    crate::lower::lower_view_body(&mut plan.body, &subst);
-                    view_plans.push(plan);
-                    sources = sources.with(&v.name.name, output);
-                    for p in pending.iter().filter(|p| p.source.name == v.name.name) {
-                        sources = bind_partition(sources, p, &mut errors, &mut failed_parts);
-                    }
-                }
-                Err(errs) => {
-                    failed.insert(&v.name.name);
-                    for p in pending.iter().filter(|p| p.source.name == v.name.name) {
-                        fail_parts(p, &mut failed_parts);
-                    }
-                    for e in errs {
-                        errors.push(ResolveError::new(e.message, e.span));
-                    }
-                }
-            }
-        }
-    }
-
-    if errors.is_empty() {
-        Ok(ResolvedProgram {
-            schemas,
-            views: view_plans,
-        })
-    } else {
-        Err(errors)
+    TableNames {
+        view_names,
+        part_sources,
     }
 }
 

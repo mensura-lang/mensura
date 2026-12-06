@@ -15,8 +15,59 @@ use crate::table::Cardinality;
 use crate::units::Dimension;
 
 use super::naming::{Case, check_case};
+use super::shapes::{ResolvedShape, check_conformance};
 use super::type_level::{DimAliases, resolve_type};
-use super::{ResolveError, type_name};
+use super::{Declarations, ResolveError, ValueEnv, type_name};
+
+/// Passes 3 to 3c: resolve each store into its [`Schema`], resolve the
+/// `domain` blocks against every store's schema, and check the store graph.
+pub(super) fn resolve_schemas(
+    decls: &Declarations,
+    resolved_shapes: &HashMap<&str, ResolvedShape>,
+    flat_units: &FlatUnits,
+    env: &ValueEnv,
+    errors: &mut Vec<ResolveError>,
+) -> Vec<Schema> {
+    let Declarations {
+        units,
+        stores,
+        shapes,
+        enums,
+        dim_aliases,
+        ..
+    } = decls;
+    let ValueEnv {
+        modules,
+        const_values,
+        ..
+    } = env;
+
+    // Pass 3: resolve each store, then check the shapes it claims.  A store
+    // of a compound unit also reports its pending unit references, which
+    // pass 3b resolves against its `domain` block once every store's
+    // schema is known.
+    let mut schemas = Vec::new();
+    let mut pending_refs: Vec<(&StoreDecl, Vec<PendingRef>)> = Vec::new();
+    for s in stores {
+        match resolve_store(s, units, enums, dim_aliases, flat_units) {
+            Ok((mut schema, pending)) => {
+                check_conformance(s, &schema, shapes, resolved_shapes, units, errors);
+                resolve_lateness(s, &mut schema, const_values, modules, errors);
+                schemas.push(schema);
+                pending_refs.push((s, pending));
+            }
+            Err(mut errs) => errors.append(&mut errs),
+        }
+    }
+
+    // Pass 3b: validate each store's `domain` block against its pending
+    // unit references and fill in the foreign keys (ADR 0032).
+    resolve_domains(&mut schemas, &pending_refs, flat_units, errors);
+
+    // Pass 3c: the store dependency graph must be acyclic (`02-stores.md`).
+    check_store_graph(&schemas, errors);
+    schemas
+}
 
 /// One flattened leaf of a unit's key (ADR 0032): its dotted path relative
 /// to the unit and the scalar leaf field it came from.
@@ -124,7 +175,7 @@ fn flatten_unit<'a>(
     ok
 }
 
-pub(super) fn resolve_store(
+fn resolve_store(
     s: &StoreDecl,
     units: &HashMap<&str, &UnitDecl>,
     enums: &HashMap<&str, &EnumDecl>,
@@ -210,7 +261,7 @@ pub(super) fn resolve_store(
 /// is a const expression of that difference type, positive, and (for
 /// `instant`) a whole number of milliseconds, checked here so the intake
 /// only ever sees an exact integer bound.
-pub(super) fn resolve_lateness(
+fn resolve_lateness(
     s: &StoreDecl,
     schema: &mut Schema,
     consts: &BTreeMap<String, ConstValue>,
@@ -385,7 +436,7 @@ pub(super) fn resolve_lateness(
 /// failure is its own collected diagnostic: a duplicate entry, an entry
 /// naming no unit-reference field, an unknown target store, a target of
 /// the wrong unit, a `bag` target, and a missing entry.
-pub(super) fn resolve_domains(
+fn resolve_domains(
     schemas: &mut [Schema],
     pending_refs: &[(&StoreDecl, Vec<PendingRef>)],
     flat_units: &FlatUnits,
@@ -488,7 +539,7 @@ pub(super) fn resolve_domains(
 /// Pass 3c: the store dependency graph, one edge per resolved `domain`
 /// entry, must be acyclic (`02-stores.md`).  A depth-first search reports
 /// each back edge as a cycle, at the `domain` entry that closes it.
-pub(super) fn check_store_graph(schemas: &[Schema], errors: &mut Vec<ResolveError>) {
+fn check_store_graph(schemas: &[Schema], errors: &mut Vec<ResolveError>) {
     #[derive(Clone, Copy, PartialEq)]
     enum Color {
         White,

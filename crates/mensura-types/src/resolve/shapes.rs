@@ -14,7 +14,31 @@ use crate::table::{Cardinality, TableType};
 use super::naming::{Case, check_case};
 use super::stores::{FlatUnits, declared_cardinality};
 use super::type_level::{DimAliases, resolve_type};
-use super::{ResolveError, type_name};
+use super::{Declarations, ResolveError, type_name};
+
+/// Pass 2: resolve each shape's structure, for conformance checks below.
+pub(super) fn resolve_shapes<'a>(
+    decls: &Declarations<'a>,
+    errors: &mut Vec<ResolveError>,
+) -> HashMap<&'a str, ResolvedShape> {
+    let Declarations {
+        units,
+        shapes,
+        enums,
+        dim_aliases,
+        ..
+    } = decls;
+    let mut resolved_shapes: HashMap<&str, ResolvedShape> = HashMap::new();
+    for (name, sh) in shapes {
+        match resolve_shape(sh, units, enums, dim_aliases) {
+            Ok(rs) => {
+                resolved_shapes.insert(name, rs);
+            }
+            Err(mut errs) => errors.append(&mut errs),
+        }
+    }
+    resolved_shapes
+}
 
 /// The kind of a shape parameter.  Only these two are supported; numeric and
 /// predicate parameters are deferred.
@@ -58,7 +82,7 @@ pub(super) struct ResolvedShape {
     cardinality: Cardinality,
 }
 
-pub(super) fn resolve_shape(
+fn resolve_shape(
     sh: &ShapeDecl,
     units: &HashMap<&str, &UnitDecl>,
     enums: &HashMap<&str, &EnumDecl>,
