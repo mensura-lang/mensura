@@ -1236,6 +1236,24 @@ theorem Reach.merge_splits {a b : Reach N S I} {rows : Bool} {al : I → Bool} {
   · exact .inl ⟨sa, rfl, rfl, rfl⟩
   · exact .inl ⟨sa, rfl, rfl, rfl⟩
 
+/-- `Reach::merge` keeps a support record only from the tables that give rows: the left
+alone when the right gives none (`rows = false`, a lookup), both otherwise. -/
+theorem Reach.merge_supported {a b : Reach N S I} {rows : Bool} {al : I → Bool} {i : I}
+    {s : SplitR N S} {c : Bool} (h : (a.merge b rows al).splits i = some s)
+    (hs : s.supported = some c) :
+    (∃ sa, a.splits i = some sa ∧ sa.supported = some c) ∧
+      (rows = true → ∃ sb, b.splits i = some sb ∧ sb.supported = some c) := by
+  simp only [merge] at h
+  rcases ha : a.splits i with _ | sa <;> rcases hb : b.splits i with _ | sb <;>
+    simp only [ha, hb, Option.some.injEq, reduceCtorEq] at h <;> subst h
+  · simp at hs
+  · cases rows <;> simp_all
+  · cases rows
+    · simp_all
+    · simp only [ite_true] at hs
+      split_ifs at hs with heq
+      exact ⟨⟨sa, rfl, hs⟩, fun _ => ⟨sb, rfl, heq ▸ hs⟩⟩
+
 theorem Reads.beq {F : Finset N} {p : Rec N V → Bool} (hp : Reads F p) (b : Bool) :
     Reads F fun r => p r == b :=
   fun r r' h => by show (p r == b) = (p r' == b); rw [hp r r' h]
@@ -1665,6 +1683,55 @@ theorem partition_separated {P Q : Pipe N V S I} {b : Bool}
   have h2 := hQ e' r' hr'
   have := hp₀ r r' hagr
   cases b <;> simp_all
+
+/-- **The rows of a table supported on a side come from that side** (ADR 0050, the
+part a view is in).  If the checker records the split `i₀` of `X₀` as supported on
+`b₀`, whether or not the fields the predicate reads are still intact, then `P` has no
+row in a world where the side `b₀` of `X₀` has none: every row of `P` is made from
+rows of that side.  A union with the other side, or with the split's input, has rows
+there and is not supported.  This is the reading of the support record that places a
+view in a part; with the fields intact, `reach_sound` says more, that every row lies
+on the side. -/
+theorem rows_of_side : ∀ P : Pipe N V S I, SplitsAt i₀ p₀ F₀ X₀ P →
+    ∀ s, (P.reach cat).splits i₀ = some s → s.supported = some b₀ →
+    ∀ e, (X₀.den cat e).filter (fun r => p₀ r = b₀) = 0 → P.den cat e = 0
+  | store _, _, t, ht, _, _, _ => by simp [reach, Reach.root] at ht
+  | side i b p F x, hc, t, ht, hs, e, he => by
+    by_cases hi : i = i₀
+    · subst hi
+      obtain ⟨rfl, rfl, rfl⟩ := hc.1 rfl
+      simp only [reach, Reach.split, Function.update_self, Option.some.injEq] at ht
+      subst ht
+      simp only at hs
+      split_ifs at hs
+      obtain rfl := Option.some.inj hs
+      simpa [den] using he
+    · have ht' : (x.reach cat).splits i₀ = some t := by
+        simpa [reach, Reach.split, Function.update_of_ne (Ne.symm hi)] using ht
+      simp [den, rows_of_side x hc.2 t ht' hs e he]
+  | demote _ x, hc, t, ht, hs, e, he | assume x, hc, t, ht, hs, e, he
+  | check x, hc, t, ht, hs, e, he => by
+    simpa [den] using rows_of_side x hc t (by simpa [reach] using ht) hs e he
+  | promote _ x, hc, t, ht, hs, e, he | closed _ x, hc, t, ht, hs, e, he => by
+    simp [den, rows_of_side x hc t (by simpa [reach] using ht) hs e he]
+  | mapBags _ _ x, hc, t, ht, hs, e, he | last _ x, hc, t, ht, hs, e, he
+  | pivot _ _ _ x, hc, t, ht, hs, e, he => by
+    simp [den, bags, rows_of_side x hc t (by simpa [reach] using ht) hs e he]
+  | flatMap _ _ x, hc, t, ht, hs, e, he | window _ _ x, hc, t, ht, hs, e, he
+  | unpivot _ _ _ x, hc, t, ht, hs, e, he => by
+    simp [den, rowwise, rows_of_side x hc t (by simpa [reach] using ht) hs e he]
+  | lookup _ _ _ _ r x, hc, t, ht, hs, e, he => by
+    obtain ⟨⟨sa, hsa, hsup⟩, -⟩ := Reach.merge_supported (by simpa [reach] using ht) hs
+    simp [den, join, rows_of_side x hc.2 sa hsa hsup e he]
+  | union x y, hc, t, ht, hs, e, he => by
+    obtain ⟨⟨sa, hsa, hsup⟩, hb⟩ := Reach.merge_supported (by simpa [reach] using ht) hs
+    obtain ⟨sb, hsb, hsup'⟩ := hb rfl
+    simp [den, rows_of_side x hc.1 sa hsa hsup e he, rows_of_side y hc.2 sb hsb hsup' e he]
+  | dense _ _ pop x, hc, t, ht, hs, e, he => by
+    obtain ⟨⟨sa, hsa, hsup⟩, hb⟩ := Reach.merge_supported (by simpa [reach] using ht) hs
+    obtain ⟨sb, hsb, hsup'⟩ := hb rfl
+    simp [den, densify, rows_of_side x hc.2 sa hsa hsup e he,
+      rows_of_side pop hc.1 sb hsb hsup' e he]
 
 end Pipe
 

@@ -424,12 +424,22 @@ table is unchanged by any change to the rows of the `q` table, and that
 the two share no key at the fields the predicates read.
 
 The row demand uses the record without its field condition: every row
-comes from `p`.  That reading follows the same propagation, changed
-only by the row providers, but is not mechanized; a row's provenance is
-not a predicate of the current development.  The inferred part is
-selected by the same record, and a wrong selection would demand the
-wrong part or none, a missed or misplaced demand, never a confinement
-reported where it does not hold.
+comes from `p`.  That reading is `Pipe.rows_of_side` in
+`ReachFields.lean`: a table the checker records as supported on a side,
+whether or not the predicate's fields are still intact, has no row in
+any world where that side of the partition's source has none.  Every
+row is made from rows of the part, which a union with the other part or
+with the source is not.  The inferred part is selected by the same
+record.  The other way a view in a part passes the row demand, rows
+from a table that shares no root with the partition's source, needs no
+theorem: such rows are not the source's, and confinement, the leak
+guarantee, does not depend on where rows come from.
+
+`assume { confined }` is outside the mechanized model: it is a claim,
+so the proofs hold for a program only up to what it claims.  The claim
+is accepted only over a `split`'s own pair in the split's order, and
+never over the parts of a partition (ADR 0048 decision 5), so no claim
+can change what a partition's entry records.
 
 More than two parts need the touch of a split entry generalized from
 left, right, or both to a set of parts, and `Pipe.reach_sound` restated
