@@ -15,6 +15,7 @@ use mensura_syntax::{BinOp, Expr, ExprKind, Span, flatten_app};
 
 use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
 use crate::model::ColumnType;
+use crate::refs::table_name;
 use crate::suggest::suffix;
 use crate::table::{Column, Side, SplitId, TableType};
 
@@ -39,10 +40,12 @@ pub use partition::{CheckedPartition, type_partition, view_demands};
 use propagate::propagate_reach;
 use rows::op_flat_map;
 use split::{op_split, op_union};
-pub use view::{rename_part_refs, table_references, type_view, type_view_body};
+pub use view::{type_view, type_view_body};
 use windows::{op_closed, op_last, op_window};
 
 // The names the tests reach through `use super::*`.
+#[cfg(test)]
+use crate::refs::table_references;
 #[cfg(test)]
 use crate::table::{Completeness, Lineage};
 #[cfg(test)]
@@ -110,20 +113,6 @@ impl PartitionInfo {
 
     fn flows(&self, from: &str, to: &str) -> bool {
         from == to || self.flow.contains(&(from.to_string(), to.to_string()))
-    }
-}
-
-/// The table a pipeline position names: a source `name`, or a part
-/// `partition.part` (ADR 0050), spelled with the dot.  `None` for any
-/// other expression.
-pub fn table_name(expr: &Expr) -> Option<String> {
-    match &expr.kind {
-        ExprKind::Name(name) => Some(name.clone()),
-        ExprKind::Member(inner, part) => match &inner.kind {
-            ExprKind::Name(partition) => Some(format!("{partition}.{}", part.name)),
-            _ => None,
-        },
-        _ => None,
     }
 }
 

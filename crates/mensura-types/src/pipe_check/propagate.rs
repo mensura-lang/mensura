@@ -7,7 +7,9 @@ use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
 
 use crate::reach::{Reach, Shape, key_reads, single_projection};
 
-use super::{PipeTy, Sources, key_columns, split_id, table_name};
+use crate::refs::table_name;
+
+use super::{PipeTy, Sources, key_columns, split_id};
 
 /// Replace the output's reach by the rule of ADR 0048 for `op`, from the
 /// reach of its input (`before`, two for a pair) and of the table it names,

@@ -7,7 +7,9 @@ use crate::model::ColumnType;
 use crate::suggest::suffix;
 use crate::table::{Cardinality, Column, Completeness};
 
-use super::{PipeTy, Sources, error, expect_table, table_name};
+use crate::refs::table_name;
+
+use super::{PipeTy, Sources, error, expect_table};
 
 /// `dense w population bound` (section 6.10, ADR 0038): complete the window
 /// grid after the reduction, one row per entity per closed slot.

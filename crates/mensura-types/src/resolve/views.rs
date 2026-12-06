@@ -6,7 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use mensura_syntax::{Block, Expr, ExprKind, Ident, PartitionDecl, Stmt, ViewDecl};
 
 use crate::model::{Column, ColumnRole, Schema, ViewPlan};
-use crate::pipe_check::{Sources, table_references, type_view, view_demands};
+use crate::pipe_check::{Sources, type_view, view_demands};
+use crate::refs::{rename_part_refs, table_references};
 use crate::table::TableType;
 
 use super::shapes::{ResolvedShape, check_view_conformance};
@@ -226,7 +227,7 @@ fn lower_parts(body: &Block, partitions: &[&PartitionDecl]) -> Block {
     if lets.is_empty() {
         return out;
     }
-    crate::pipe_check::rename_part_refs(&mut out, &renamed);
+    rename_part_refs(&mut out, &renamed);
     lets.append(&mut out.stmts);
     out.stmts = lets;
     out

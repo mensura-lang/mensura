@@ -13,7 +13,9 @@ use crate::table::{
 };
 
 use super::rows::elaborate_record;
-use super::{PipeTy, Sources, error, expect_table, lambda_params, table_name, te};
+use crate::refs::table_name;
+
+use super::{PipeTy, Sources, error, expect_table, lambda_params, te};
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinKind {
