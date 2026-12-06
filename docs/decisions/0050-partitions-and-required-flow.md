@@ -204,6 +204,59 @@ span of the stage that first widened the parts touched.  No diagnostic
 suggests `assume`: an assumption's justification is the author's, and a
 repair loop should be pointed at the pipeline.
 
+### 7.  A view of a part is confined to it by default
+
+Added in review, before merge.  Every view makes one demand without a
+`require`: **a view whose rows all come from one part `p` of a
+partition `P` is confined to `p`**.  The check runs on the view's output
+table, with the diagnostic of `confined` (decision 6) at the view's
+name: "this view's rows come from part `train`, and it depends on rows
+of part `test` of `by_patient`, which does not flow into `train`".
+
+With `require` alone the leak this ADR exists for compiled unless the
+author asked for the check, and the demand most programs need is the
+one written most often.  Confinement is the fact to make automatic
+because it holds of every table that is meant to stand in for its part,
+statistics included.  Support is not: a statistic fitted on `train` is
+confined to `train` but its rows are cohorts, so demanding support by
+default would reject the commonest view a partition is read for.
+`supported` stays explicit, demanded where rows are consumed (an
+export, and M6's `evaluate`).
+
+**Which part.**  The part the rows come from is the side reach's
+support record names (decision 4), read without its field condition.
+The record is changed only by the row providers: a part source sets it,
+unary stages and the left of a lookup keep it, and a `union` or `dense`
+keeps it only when every row provider carries the same part.  The
+condition that the predicate's fields stay intact and in the key is
+what `require { supported }` adds when it reads the record; the default
+does not add it, so a statistic demoted past `id` still demands
+confinement to the part it was fitted on.  A view whose record names no
+part demands nothing: one over the partition's source, one that unions
+rows of two parts, one reading a part only through a lookup's right
+side.
+
+**Opting out.**  A table that is not meant to stand in for a part reads
+the source, not the part: a descriptive view over `patients` has no
+part to be confined to.  This needs no syntax, and it is honest: a
+guarantee about a part is had only by reading the part.  A waiver for a
+part-derived table that deliberately depends on another part
+(transductive methods, a diagnostic comparing parts) is deferred until
+a program needs one; it would be spelled apart from `assume`, since it
+states that a fact does not hold, not that it does.
+
+**Where.**  At each view's output, not at each stage.  A view is the
+unit a reader consumes and an exporter addresses; an intermediate
+`let` binding's dependence reaches the output through any stage that
+uses it.  An explicit `require` still serves for a demand mid-pipeline
+and for `supported`.
+
+**Formal status.**  No proved statement changes.  The default demands
+the same `Confined` fact `require { confined }` does, decided by the
+same rule; the record only selects which part is demanded.  A wrong
+selection would demand the wrong part or none, a missed or misplaced
+demand, but never a confinement reported where it does not hold.
+
 ## Worked examples
 
 All over `patients`, keyed by `(cohort, id)` with an `age`, and the
@@ -328,7 +381,8 @@ lifting the two-part restriction of decision 5.
 ## Consequences
 
 - Leakage across a declared partition is a compile error where a table
-  demands it, before M6 exists.  M6's `fit` and `evaluate` consume the
+  demands it, before M6 exists, and every view of a part demands
+  confinement to it without being asked (decision 7).  M6's `fit` and `evaluate` consume the
   same facts: a model is confined to the part it was fitted on, and
   evaluating it on a table supported on a part demands that the model's
   part flow into it.
@@ -379,7 +433,8 @@ lifting the two-part restriction of decision 5.
 - Families of partitions, as k-fold validation needs: one partition per
   fold over the same source, generated rather than written.
 - `assume { confined P.p }` and `assume { supported P.p }`: an escape
-  against a partition, should one prove necessary.
+  against a partition, should one prove necessary, and the waiver of
+  decision 7's default demand.
 - Facts beyond `confined` and `supported` in `require`.
 - Entity-level separation where the key is finer than the entity (see
   "Open questions").

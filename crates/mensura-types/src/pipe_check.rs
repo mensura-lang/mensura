@@ -18,7 +18,7 @@ use crate::expr_check::{
     type_expr,
 };
 use crate::model::ColumnType;
-use crate::reach::{Reach, Shape, key_reads, single_projection};
+use crate::reach::{Reach, Shape, SplitReach, key_reads, single_projection};
 use crate::record::{Clash, Elaborated, elaborate, spread_path};
 use crate::suggest::suffix;
 use crate::table::{
@@ -3166,35 +3166,14 @@ fn op_require(
             continue;
         }
         if word == "confined" {
-            // The parts the table's values depend on: one side, both, or,
-            // for a table that reads the source outside its parts, every
-            // part.
-            let touched: Vec<&str> = match entry.map(|s| s.touched) {
-                Some(t) => match t.side() {
-                    Some(s) => vec![info.part_at(s)],
-                    None => info.parts.iter().map(String::as_str).collect(),
-                },
-                None => info.parts.iter().map(String::as_str).collect(),
-            };
-            for q in touched {
-                if info.flows(q, part) {
-                    continue;
-                }
-                errs.push(te(
-                    format!(
-                        "this table depends on rows of part `{q}` of `{partition}`, which \
-                         does not flow into `{part}`; compute the statistic from part \
-                         `{part}` and look it up where it is needed"
-                    ),
-                    fact.span,
-                ));
-                if let Some(at) = entry.and_then(|s| s.widened) {
-                    errs.push(te(
-                        format!("this stage made the table depend on part `{q}`"),
-                        at,
-                    ));
-                }
-            }
+            errs.extend(confinement_errors(
+                info,
+                partition,
+                part,
+                entry,
+                "this table",
+                fact.span,
+            ));
         } else {
             let outside = |cause: String| {
                 te(
@@ -3238,6 +3217,74 @@ fn op_require(
     } else {
         Err(errs)
     }
+}
+
+/// The errors of `confined P.part` for a table whose entry at `P` is
+/// `entry`, reported at `at`; `subject` names the table in the message.
+fn confinement_errors(
+    info: &PartitionInfo,
+    partition: &str,
+    part: &str,
+    entry: Option<&SplitReach>,
+    subject: &str,
+    at: Span,
+) -> Vec<TypeError> {
+    // The parts the table's values depend on: one side, both, or, for a
+    // table that reads the source outside its parts, every part.
+    let touched: Vec<&str> = match entry.and_then(|s| s.touched.side()) {
+        Some(s) => vec![info.part_at(s)],
+        None => info.parts.iter().map(String::as_str).collect(),
+    };
+    let mut errs = Vec::new();
+    for q in touched {
+        if info.flows(q, part) {
+            continue;
+        }
+        errs.push(te(
+            format!(
+                "{subject} depends on rows of part `{q}` of `{partition}`, which does not \
+                 flow into `{part}`; compute the statistic from part `{part}` and look it \
+                 up where it is needed"
+            ),
+            at,
+        ));
+        if let Some(widened) = entry.and_then(|s| s.widened) {
+            errs.push(te(
+                format!("this stage made the table depend on part `{q}`"),
+                widened,
+            ));
+        }
+    }
+    errs
+}
+
+/// The demand every view makes without a `require` (ADR 0050 decision 7):
+/// a view whose rows all come from one part of a partition is confined to
+/// that part.  The part is the one `supported` records, which only the row
+/// providers change, so a statistic demoted past the predicate's fields
+/// still demands it.  A view over the source itself, or mixing rows of
+/// several parts, demands nothing.  `at` is the view's name.
+pub fn default_demands(sources: &Sources, table: &TableType, at: Span) -> Vec<TypeError> {
+    let reach = &table.qualifiers.reach;
+    let mut errs = Vec::new();
+    for (partition, info) in &sources.partitions {
+        let Some(entry) = reach.splits.get(&info.id) else {
+            continue;
+        };
+        let Some(side) = entry.supported else {
+            continue;
+        };
+        let part = info.part_at(side);
+        errs.extend(confinement_errors(
+            info,
+            partition,
+            part,
+            Some(entry),
+            &format!("this view's rows come from part `{part}`, and it"),
+            at,
+        ));
+    }
+    errs
 }
 
 /// A checked partition: what `require` needs, and each part's table by

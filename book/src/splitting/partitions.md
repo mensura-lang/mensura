@@ -75,6 +75,29 @@ The two facts come apart, and a feature table usually needs both.  Being
 confined says where the values came from; being supported says which rows
 are there.
 
+## Confinement by default
+
+A view that reads a part is confined to that part even without a
+`require`.  The checker looks at where the view's rows come from: if they
+all come from `by_patient.train`, the view's values must not depend on a
+part that does not flow into `train`.  This holds for statistics too:
+`train_mean` would be checked against `train` with its `require` removed,
+since its cohort rows were computed from training rows only.
+
+Two kinds of view demand nothing:
+
+- A view over the source itself, `patients`, has no part to be confined
+  to.  A descriptive table of the whole population is written this way,
+  and reading the source instead of a part is how a view says it is not
+  meant to stand in for one.
+- A view whose rows come from both parts, such as a `union` of
+  `by_patient.train` and `by_patient.test`.
+
+Support has no default: a fitted statistic like `train_mean` is not
+supported on its part, and should not be rejected for it.  Write
+`require { supported ... }` on the tables whose rows must lie in one part,
+such as the feature tables handed to a learner.
+
 ## The leak, as a compile error
 
 Compute the cohort mean from every patient instead, the shape of the
@@ -106,6 +129,15 @@ The first points at the `require`, the second at the `lookup_total`, the
 stage that brought test rows in.  The fix is the one the message names:
 compute the mean from `by_patient.train`, as `train_mean` does above.
 
+Without the `require` the program is still rejected, by the default
+demand, with the first message pointing at the view's name:
+
+```text
+error: this view's rows come from part `train`, and it depends on rows of
+part `test` of `by_patient`, which does not flow into `train`; compute the
+statistic from part `train` and look it up where it is needed
+```
+
 The flow, not the pipeline, decides what is allowed.  With `flow { }` in
 place of `flow { train -> test }`, the program above is rejected at
 `test_features`: applying a training statistic to the test part is then
@@ -132,6 +164,10 @@ that part and the field the predicate reads is still in the key, unchanged:
   that part.  The second message names the stage.  Compute the statistic
   from the part itself, or, if the dependence is intended, add the edge to
   the flow.
+- ``this view's rows come from part `train`, and it depends on rows of
+  part `test` ``: the same failure, found by the default demand on a view
+  of a part.  Fix it the same way, or, if the view is not meant to stand
+  in for the part, read the source instead.
 - ``this table has rows outside part `test` of `by_patient` ``, followed by
   the cause: the table reads the source directly; a field the predicate
   reads is no longer carried unchanged in the key; its rows lie in the

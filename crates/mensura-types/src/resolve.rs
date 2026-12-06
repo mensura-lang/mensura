@@ -27,7 +27,7 @@ use crate::model::{
     Column, ColumnRole, ColumnType, ForeignKey, Lateness, ResolvedProgram, Schema, ViewPlan,
 };
 use crate::modules::ModuleEnv;
-use crate::pipe_check::{Sources, table_references, type_view};
+use crate::pipe_check::{Sources, default_demands, table_references, type_view};
 use crate::table::{Cardinality, TableType};
 use crate::units::Dimension;
 
@@ -546,7 +546,15 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                 }
                 continue;
             }
-            match type_view(&sources, &v.body) {
+            let typed = type_view(&sources, &v.body).and_then(|output| {
+                let errs = default_demands(&sources, &output, v.name.span);
+                if errs.is_empty() {
+                    Ok(output)
+                } else {
+                    Err(errs)
+                }
+            });
+            match typed {
                 Ok(mut output) => {
                     // A view output has no single written column order, so
                     // it presents the canonical one, to its readers and to
@@ -5200,6 +5208,82 @@ mod tests {
         assert!(messages(&src).iter().any(|m| m.contains(
             "partition `by_patient` has no part `validation`; its parts are `train`, `test`"
         )));
+    }
+
+    const COHORT_MEAN: &str = "
+        view cohort_mean {
+          patients |> demote id
+                   |> assume { complete }
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+        }";
+
+    fn two_parts(flow: &str) -> String {
+        partition("train { |k| k.id < 500 } test { otherwise }", flow) + COHORT_MEAN
+    }
+
+    #[test]
+    fn a_view_of_a_part_is_confined_to_it_without_a_require() {
+        let src = two_parts("train -> test")
+            + "view train_features {
+                 by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
+               }";
+        let ms = messages(&src);
+        assert!(ms.iter().any(|m| m.contains(
+            "this view's rows come from part `train`, and it depends on rows of part \
+             `test` of `by_patient`, which does not flow into `train`"
+        )));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("this stage made the table depend on part `test`"))
+        );
+    }
+
+    #[test]
+    fn a_statistic_demoted_past_the_predicate_still_demands_its_part() {
+        // `demote id` loses support at the predicate's field, not the part
+        // the rows came from.
+        let src = two_parts("train -> test")
+            + "view train_mean {
+                 by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
+                                  |> demote id
+                                  |> assume { complete }
+                                  |> map_bags |k, b| (.m = bag.sum b.mean_age)
+               }";
+        assert!(
+            messages(&src)
+                .iter()
+                .any(|m| m.contains("this view's rows come from part `train`"))
+        );
+    }
+
+    #[test]
+    fn the_flow_decides_the_default_demand() {
+        let body = "view train_mean {
+                      by_patient.train |> demote id
+                                       |> assume { complete }
+                                       |> map_bags |k, b| (.m = bag.sum b.age)
+                    }
+                    view test_features {
+                      by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
+                    }";
+        resolve_program(&(two_parts("train -> test") + body)).expect("train flows into test");
+        assert!(
+            messages(&(two_parts("") + body))
+                .iter()
+                .any(|m| m.contains("this view's rows come from part `test`"))
+        );
+    }
+
+    #[test]
+    fn reading_the_source_or_mixing_parts_demands_nothing() {
+        let src = two_parts("")
+            + "view whole {
+                 patients |> lookup cohort_mean |k, r| (.cohort = k.cohort)
+               }
+               view both {
+                 (by_patient.train, by_patient.test) |> union
+               }";
+        resolve_program(&src).expect("no part to be confined to");
     }
 
     #[test]

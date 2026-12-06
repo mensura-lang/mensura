@@ -91,7 +91,8 @@ materialized in dependency order (ADR 0042), naming the sides of
 a `split` with `let (a, b)` (ADR 0047), tracking each table's reach,
 which splits its values depend on (ADR 0048), declaring two-part
 `partition`s with a flow between their parts and demanding
-`require { confined P.p; supported P.p }` against them (ADR 0050), and
+`require { confined P.p; supported P.p }` against them, with every view
+of a part confined to it by default (ADR 0050), and
 completing a window
 grid with `dense` over a population keyed directly or reached through a
 unit reference (ADR 0038, ADR 0049); and

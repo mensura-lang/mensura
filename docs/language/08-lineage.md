@@ -275,8 +275,9 @@ a side of a split when its values depend on that side's rows only.
 
 Building and splitting a contaminated table is not an error, and
 recombining its sides is the identity.  A confinement failure is an
-error where a table demands confinement: at `require` (next section),
-and later at the learning operations.  The ADR has the full rules, and
+error where a table demands confinement: at `require` and at the output
+of a view of a partition's part (next section), and later at the
+learning operations.  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
 a confined table is the same whatever the other side's rows are.  The
 field-level part, which fields are intact and which groups align, is
@@ -334,6 +335,16 @@ a test table centred by it is supported on `test` and depends on
 `train`, which `train -> test` allows.  A fact that does not hold is a
 compile error, labelled at the `require` and at the stage that first
 made the table depend on the other part.
+
+Confinement is also demanded without a `require`: a view whose rows all
+come from one part is confined to that part.  The part is the one the
+support record names, read without its field condition, so a statistic
+demoted past the predicate's fields still demands the part it was fitted
+on.  A view over the partition's source, or one mixing rows of two
+parts, demands nothing; reading the source rather than a part is how a
+descriptive table opts out.  Support has no default, since a fitted
+statistic is not supported on its part
+(`docs/decisions/0050-partitions-and-required-flow.md` decision 7).
 
 ## Decidability and the key-change cliff
 

@@ -1269,7 +1269,12 @@ of a `partition` `P` (`08-lineage.md`, "Partitions and `require`"):
 | `supported P.p` | every row lies in part `p` | reach's support record names `p`'s side, and every field the part predicates read is intact and in the key |
 
 A table that neither carries `P` in its reach nor shares a store with `P`'s
-source does not derive from `P`, and both facts are rejected for it.  Both
+source does not derive from `P`, and both facts are rejected for it.
+
+Every view's output is also checked for `confined P.p` without a
+`require`, for each partition `P` whose support record in the output's
+reach names a part `p`, with no field condition; a record naming no part
+demands nothing (ADR 0050 decision 7).  Both
 facts are backed by `Pipe.reach_sound` in `formal/Mensura/ReachFields.lean`.
 
 `arranged` is the second claim ADR 0017 anticipated when it wrote that "the
