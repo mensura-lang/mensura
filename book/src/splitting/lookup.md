@@ -288,15 +288,13 @@ Notice what `mean_age` is: a number computed from *every* patient in the
 cohort, now sitting on each patient's row.  Patient 1's row carries
 information about patient 2.  That is harmless here, but it matters as soon
 as `age_gap` is split into a training and a test set, because a test
-patient's age may then be inside a training row.  A later page in this part
-covers how splitting such a table is checked.
+patient's age may then be inside a training row.  The next page,
+[Partitions](partitions.md), shows how splitting such a table
+is checked.
 
 ## Reading the errors
 
 Each of these is reported by `mensura check` at the expression it is about.
-A failed lookup is usually followed by `a view body must end in a table
-expression` on the same view; that second message is a consequence of the
-first and goes away with it.
 
 - ``a lookup key is a record naming the key fields of `sites`: write
   `(.code = ...)` ``: the key lambda returns a bare value.  Wrap it in a

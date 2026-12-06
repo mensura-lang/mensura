@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{Block, Expr, ExprKind, RecordItem, Stmt};
+use mensura_syntax::{Block, Expr, ExprKind, RecordItem, Span, Stmt};
 
 use crate::table::{Side, SplitId};
 
@@ -65,13 +65,35 @@ pub struct SplitReach {
     /// The key fields the split's predicate reads (over-approximated).
     pub reads: BTreeSet<String>,
     pub touched: Touched,
-    /// Every row of this table lies on the split's side it came from,
-    /// read through `reads` (`OnSide` in `formal/Mensura/ReachSound.lean`).
-    /// A split reading only intact fields establishes it; only the row
-    /// providers keep it, so a union with, or a lookup into, a table that
-    /// does not carry it loses it.  The aligned case of the upstream rule
-    /// needs it.
-    pub supported: bool,
+    /// The side every row of this table lies on, read through `reads`
+    /// while those fields stay intact (`OnSide` in
+    /// `formal/Mensura/ReachFields.lean`), or `None`.  A split reading only
+    /// intact fields establishes it on each side; only the row providers
+    /// keep it, so a union of the two sides, or with a table that does not
+    /// carry the same side, loses it.  It is independent of `touched`: a
+    /// test table that looks up a training statistic touches both sides
+    /// and still has every row on the test side.  The aligned case of the
+    /// upstream rule needs it on the side touched.  Unary stages never
+    /// clear it, so it also names the part a view's rows come from, read
+    /// without the field condition: the part a view is confined to when it
+    /// names none, and the one a view `in` a part must have (ADR 0050).
+    pub supported: Option<Side>,
+    /// The stage that first made this table touch both sides, for the
+    /// diagnostic of a view's confinement (ADR 0050).  Set by the checker
+    /// where `touched` becomes `Both`; carries no meaning for the rules.
+    pub widened: Option<Span>,
+}
+
+impl Reach {
+    /// Record `span` as the stage that widened every split this table now
+    /// touches on both sides without a recorded cause.
+    pub fn mark_widened(&mut self, span: Span) {
+        for s in self.splits.values_mut() {
+            if s.touched == Touched::Both && s.widened.is_none() {
+                s.widened = Some(span);
+            }
+        }
+    }
 }
 
 /// One cross-row group: the key fields of the left table along which a
@@ -137,9 +159,10 @@ pub struct Reach {
     /// rewrite of `f`, and a `promote f` would otherwise reuse the name
     /// for different values.
     pub intact: BTreeSet<String>,
-    /// The split that produced this table, when no stage has run since;
-    /// what `assume { confined }` claims about (decision 5).
-    pub fresh_split: Option<SplitId>,
+    /// The split that produced this table and the side it is, when no
+    /// stage has run since; what `assume { confined }` claims about
+    /// (decision 5).
+    pub fresh_split: Option<(SplitId, Side)>,
 }
 
 impl Reach {
@@ -189,8 +212,8 @@ impl Reach {
     /// exception, the aligned statistic of a lookup, is `binary`'s to make,
     /// and it names the splits it keeps in `aligned`.  `rows_from_other`
     /// says whether `other` contributes rows (`union`, `dense`) or only
-    /// values (`lookup`): a split's `supported` survives only if every row
-    /// provider carries it.
+    /// values (`lookup`): a split's `supported` side survives only if every
+    /// row provider carries the same side.
     ///
     /// `View.merge` in `formal/Mensura/ReachSound.lean` is this function at
     /// one split, proved sound there, and `formal/Mensura/ReachFields.lean`
@@ -202,8 +225,8 @@ impl Reach {
             match other.splits.get(id) {
                 Some(theirs) => {
                     s.touched = s.touched.union(theirs.touched);
-                    if rows_from_other {
-                        s.supported &= theirs.supported;
+                    if rows_from_other && s.supported != theirs.supported {
+                        s.supported = None;
                     }
                 }
                 None => {
@@ -211,7 +234,7 @@ impl Reach {
                         s.touched = Touched::Both;
                     }
                     if rows_from_other {
-                        s.supported = false;
+                        s.supported = None;
                     }
                 }
             }
@@ -226,7 +249,7 @@ impl Reach {
                 s.touched = Touched::Both;
             }
             // The rows of `self` lie anywhere along this split.
-            s.supported = false;
+            s.supported = None;
             splits.insert(*id, s);
         }
         let mut row_roots = self.row_roots.clone();
@@ -315,7 +338,7 @@ impl Reach {
         let side = |s: Side| {
             let mut out = self.clone();
             out.gather = None;
-            out.fresh_split = Some(id);
+            out.fresh_split = Some((id, s));
             out.splits.insert(
                 id,
                 SplitReach {
@@ -326,7 +349,8 @@ impl Reach {
                     } else {
                         Touched::Both
                     },
-                    supported: rooted,
+                    supported: rooted.then_some(s),
+                    widened: None,
                 },
             );
             out
@@ -335,10 +359,12 @@ impl Reach {
     }
 
     /// `assume { confined }` immediately after a split (decision 5): each
-    /// side touches only itself at that split.
+    /// side touches only itself at that split.  The pair must be the
+    /// split's own, in its order: the claim is recorded by position, so a
+    /// swapped or repeated side would be recorded as the other one.
     pub fn assume_confined(left: &Reach, right: &Reach) -> Result<(Reach, Reach), String> {
         match (left.fresh_split, right.fresh_split) {
-            (Some(a), Some(b)) if a == b => {
+            (Some((a, Side::Left)), Some((b, Side::Right))) if a == b => {
                 let claim = |r: &Reach, side: Side| {
                     let mut out = r.clone();
                     if let Some(s) = out.splits.get_mut(&a) {
@@ -427,17 +453,18 @@ impl Reach {
     /// The part of a two-input stage shared by `lookup` and `dense`: merge
     /// the inputs (`merge`), where a split recorded on one input only and
     /// sharing a root with the other touches both sides.  The exception is
-    /// a split at which the left is confined, whose rows all lie on that
-    /// side (`supported`), and which the right was computed upstream of
-    /// while gathered along the lookup's field, the split reading only that
-    /// field (`lookup_upstream_indep` in `formal/Mensura/ReachSound.lean`).
+    /// a split at which the left is confined, whose rows all lie on the
+    /// side it touches (`supported` names that side), and which the right
+    /// was computed upstream of while gathered along the lookup's field,
+    /// the split reading only that field (`lookup_upstream_confined` in
+    /// `formal/Mensura/ReachSound.lean`).
     fn binary(left: &Reach, right: &Reach, gathered: Option<&str>) -> Reach {
         let aligned: BTreeSet<SplitId> = left
             .splits
             .iter()
             .filter(|(id, s)| {
                 s.touched != Touched::Both
-                    && s.supported
+                    && s.supported == s.touched.side()
                     && !right.splits.contains_key(id)
                     && gathered.is_some_and(|f| s.reads.iter().all(|r| r == f))
             })
@@ -607,11 +634,11 @@ mod tests {
         let (a, b) = r.split(SplitId(3), set(&["w"]));
         assert_eq!(a.touched(SplitId(3)), Some(Touched::Both));
         assert_eq!(b.touched(SplitId(3)), Some(Touched::Both));
-        assert!(!a.splits[&SplitId(3)].supported);
+        assert_eq!(a.splits[&SplitId(3)].supported, None);
         r.intact.insert("w".to_string());
         let (a, _) = r.split(SplitId(3), set(&["w"]));
         assert_eq!(a.confined_to(SplitId(3)), Some(Side::Left));
-        assert!(a.splits[&SplitId(3)].supported);
+        assert_eq!(a.splits[&SplitId(3)].supported, Some(Side::Left));
     }
 
     #[test]

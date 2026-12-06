@@ -1,0 +1,37 @@
+// Rejected at resolve: `assume { confined }` records its claim by position,
+// so it takes only a `split`'s own pair, in the split's order (ADR 0048
+// decision 5).  Here the sides are swapped, and the parts of a partition
+// are not a pair to claim about (ADR 0050); accepted, the test part would
+// be recorded as touching only `train`, and its mean would enter a view in
+// the training part.
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view test_mean {
+  let (x, _) = (by_patient.test, by_patient.train) |> assume { confined };
+  x |> demote id
+    |> assume { complete }
+    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view train_features in by_patient.train {
+  by_patient.train |> lookup test_mean |k, _| (.cohort = k.cohort)
+}

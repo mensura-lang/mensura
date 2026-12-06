@@ -200,6 +200,12 @@ fn highlight_program(builder: &mut Builder, program: &Program) {
             }
             Item::View(view) => {
                 builder.push(view.name.span, HighlightKind::Type);
+                // `in P.p`: a partition is a table name, its part a property,
+                // as at the partition's declaration.
+                if let Some(part) = &view.part {
+                    builder.push(part.partition.span, HighlightKind::Type);
+                    builder.push(part.part.span, HighlightKind::Property);
+                }
                 for shape_ref in &view.conforms {
                     builder.push(shape_ref.name.span, HighlightKind::Type);
                     for arg in &shape_ref.args {
@@ -210,6 +216,20 @@ fn highlight_program(builder: &mut Builder, program: &Program) {
                 }
                 // The body is a pipeline expression; its tokens are colored by
                 // the token stream, so no declaration-level spans are added here.
+            }
+            Item::Partition(partition) => {
+                // A partition and its source are tables; its parts are
+                // named like properties of it.  The part predicates are
+                // colored by the token stream.
+                builder.push(partition.name.span, HighlightKind::Type);
+                builder.push(partition.source.span, HighlightKind::Type);
+                for part in &partition.parts {
+                    builder.push(part.name.span, HighlightKind::Property);
+                }
+                for edge in &partition.flow {
+                    builder.push(edge.from.span, HighlightKind::Property);
+                    builder.push(edge.to.span, HighlightKind::Property);
+                }
             }
             Item::Import(import) => {
                 // The `import` keyword is in the parser's keyword spans; the

@@ -1,0 +1,25 @@
+// Rejected at resolve: a flow that runs both ways does not separate the
+// parts (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow {
+    train -> test
+    test -> train
+  }
+}

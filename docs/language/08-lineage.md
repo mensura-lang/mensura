@@ -202,10 +202,10 @@ disjoint inputs, the way a reducing `map_bags` consumes a completeness fact
   decision 4).  These operations are not yet specified in the algebra
   documents; when they are, this demand is their defining precondition,
   the direct analogue of the reducer's completeness demand.  The
-  proposed `partition` item and `require` operation make the demand
-  explicit before then: a named partition declares which part may read
-  which, and a view requires its table confined to a part and its rows
-  in it (`docs/decisions/0050-partitions-and-required-flow.md`).
+  `partition` item makes the demand before then: a named partition
+  declares which part may read which, and a view in a part is confined
+  to it and has no rows outside it (the next section, "Partitions and a
+  view's part").
 - `union` consumes a disjointness fact to *preserve* a cardinality guarantee:
   binding disjoint inputs keeps `singletons`, binding overlapping inputs
   raises the bound to `bag` (`07-pipelines.md`, the `split` / `union` entry).
@@ -273,11 +273,10 @@ a side of a split when its values depend on that side's rows only.
 - **Claimed.**  `assume { confined }`, directly after the `split`, asserts
   what the checker cannot derive.
 
-Nothing rejects a confinement failure until the learning operations exist:
-building and splitting a contaminated table is not an error, and
-recombining its sides is the identity (the proposed `require` of
-`docs/decisions/0050-partitions-and-required-flow.md` is the first
-consumer).  The ADR has the full rules, and
+Building and splitting a contaminated table is not an error, and
+recombining its sides is the identity.  A confinement failure is an
+error where a table demands confinement: at the output of a view in a
+partition's part (next section), and later at the learning operations.  The ADR has the full rules, and
 `formal/Mensura/ReachSound.lean` proves them sound for every pipeline:
 a confined table is the same whatever the other side's rows are.  The
 field-level part, which fields are intact and which groups align, is
@@ -285,6 +284,72 @@ mechanized too, over pipelines with named fields
 (`formal/Mensura/ReachFields.lean`), for every operator, with `dense`'s
 population keyed by the residual fields themselves rather than through
 a unit reference.
+
+## Partitions and a view's part
+
+A `split` is anonymous and local to one view, so a training view and an
+evaluation view written separately cannot be related.  A `partition`
+item names a division of a source into parts, with the **flow** saying
+which part may read which
+(`docs/decisions/0050-partitions-and-required-flow.md`):
+
+```mensura
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test  { otherwise }
+  }
+  flow { train -> test }
+}
+```
+
+- A row belongs to the first part whose predicate holds; the last part
+  is `otherwise`, so every row belongs to exactly one part.
+- `p -> q` lets a table of part `q` depend on rows of part `p`.  The flow
+  must be acyclic and transitively closed, and is always written;
+  `flow { }` isolates every part.
+- A part is read as a source, `by_patient.train`.  It is a side of a
+  split under the partition's one identity, so lineage, reach, and every
+  view that reads the part, directly or through another view, agree on
+  it.
+- The first implementation admits exactly two parts.  More come from
+  nesting: a partition whose source is a view of another's part, as
+  train and validation inside the `dev` part of a `dev`/`test`
+  partition.
+
+A view is **in** a part when it stands in for that part.  Being in `P.p`
+demands two things of the view's output, both decided by reach:
+
+- **Confined to `p`**: its values depend on no row of a part that does
+  not flow into `p`.  Every part the table touches at `P` is `p` or
+  flows into it; a table that reads `P`'s source outside its parts
+  touches every part.
+- **No row outside `p`**: every row comes from `p`, or from a table
+  whose rows are not `P`'s source's.  Decided by the part reach's
+  support record names: established by the partition, kept by unary
+  stages and the left of a lookup, lost by a `union` or `dense` that
+  brings rows of another part.  The record is read without its field
+  condition, so a statistic demoted past the predicate's fields is still
+  in the part it was fitted on.
+
+The part is written `view f in P.p`, or inferred: a view whose rows all
+come from one part, by the support record, is in that part.  A view over
+the partition's source, or one mixing rows of two parts, is in no part
+and demands nothing; reading the source rather than a part is how a
+descriptive table says it stands in for none.  The written form is
+needed where the rows cannot name the part (a per-cohort registry
+looking up a training statistic) and to keep a view in its part against
+an edit that mixes in other rows.  A failed demand is a compile error,
+labelled at the `in` clause or the view's name, and at the stage that
+first made the table depend on the other part.
+
+Whether a table's rows still identify entities of the part (the support
+record with its field condition, `OnSide` in
+`formal/Mensura/ReachFields.lean`) is not demanded of a view: a fitted
+statistic's rows do not, by design.  It is the precondition of the
+operations that evaluate on rows
+(`docs/decisions/0050-partitions-and-required-flow.md`).
 
 ## Decidability and the key-change cliff
 

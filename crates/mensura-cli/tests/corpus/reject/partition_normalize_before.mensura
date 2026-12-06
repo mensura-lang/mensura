@@ -1,0 +1,36 @@
+// Rejected at resolve: the training features are centred by a cohort mean
+// computed from every patient, so they depend on rows of the test part,
+// which does not flow into `train` (ADR 0050).  The view declares its
+// part; `partition_default_confined` is the same leak caught by the part
+// inferred from its rows.
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view cohort_mean {
+  patients |> demote id
+           |> assume { complete }
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view train_features in by_patient.train {
+  by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
+                   |> flat_map |_, r| (.age = r.age - r.mean_age)
+}

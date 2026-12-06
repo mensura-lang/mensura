@@ -1,0 +1,35 @@
+// Rejected at resolve: with no `in`, a view whose rows come from the
+// training part is in that part and must be confined to it, and these
+// features are centred by a cohort mean computed from every patient
+// (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view cohort_mean {
+  patients |> demote id
+           |> assume { complete }
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view train_features {
+  by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
+                   |> flat_map |_, r| (.gap = r.age - r.mean_age)
+}

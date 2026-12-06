@@ -17,9 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use mensura_syntax::{
-    Attr, Block, EnumDecl, Field, Ident, Item, LetKind, NameSeg, NameTemplate, Program, ShapeArg,
-    ShapeDecl, ShapeRef, Span, StoreDecl, StoreKind, TypeExpr, TypeKind, UnitDecl, ViewDecl,
-    is_identifier,
+    Attr, Block, EnumDecl, Expr, ExprKind, Field, Ident, Item, LetKind, NameSeg, NameTemplate,
+    PartitionDecl, Program, ShapeArg, ShapeDecl, ShapeRef, Span, Stmt, StoreDecl, StoreKind,
+    TypeExpr, TypeKind, UnitDecl, ViewDecl, is_identifier,
 };
 
 use crate::consts::{ConstDecl, ConstValue, eval_const_bindings, eval_const_expr};
@@ -27,7 +27,7 @@ use crate::model::{
     Column, ColumnRole, ColumnType, ForeignKey, Lateness, ResolvedProgram, Schema, ViewPlan,
 };
 use crate::modules::ModuleEnv;
-use crate::pipe_check::{Sources, table_references, type_view};
+use crate::pipe_check::{Sources, table_references, type_view, view_demands};
 use crate::table::{Cardinality, TableType};
 use crate::units::Dimension;
 
@@ -120,6 +120,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     let mut shapes: HashMap<&str, &ShapeDecl> = HashMap::new();
     let mut enums: HashMap<&str, &EnumDecl> = HashMap::new();
     let mut views: Vec<&ViewDecl> = Vec::new();
+    let mut partitions: Vec<&PartitionDecl> = Vec::new();
     let mut dim_aliases: DimAliases = HashMap::new();
     let mut imports: Vec<&mensura_syntax::ImportDecl> = Vec::new();
     let mut const_decls: Vec<ConstDecl> = Vec::new();
@@ -192,6 +193,25 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             Item::View(v) => {
                 check_case(&v.name.name, v.name.span, Case::Snake, "view", &mut errors);
                 views.push(v);
+            }
+            Item::Partition(p) => {
+                check_case(
+                    &p.name.name,
+                    p.name.span,
+                    Case::Snake,
+                    "partition",
+                    &mut errors,
+                );
+                for part in &p.parts {
+                    check_case(
+                        &part.name.name,
+                        part.name.span,
+                        Case::Snake,
+                        "part",
+                        &mut errors,
+                    );
+                }
+                partitions.push(p);
             }
             Item::Import(i) => {
                 check_case(
@@ -399,6 +419,40 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
             ));
         }
     }
+    // A partition's name is the prefix of its parts' source names, so it
+    // shares the table namespace too (ADR 0050).
+    let mut partition_names: HashSet<&str> = HashSet::new();
+    for p in &partitions {
+        let name = p.name.name.as_str();
+        if !partition_names.insert(name) {
+            errors.push(ResolveError::new(
+                format!("duplicate partition `{name}`"),
+                p.name.span,
+            ));
+        }
+        if store_names.contains(name) || view_names.contains(name) {
+            errors.push(ResolveError::new(
+                format!(
+                    "partition `{name}` collides with a store or view of the same name: \
+                     they share one table namespace"
+                ),
+                p.name.span,
+            ));
+        }
+    }
+    // The table each part reads, for view ordering: `partition.part` to the
+    // partition's source.
+    let part_sources: HashMap<String, &str> = partitions
+        .iter()
+        .flat_map(|p| {
+            p.parts.iter().map(|part| {
+                (
+                    format!("{}.{}", p.name.name, part.name.name),
+                    p.source.name.as_str(),
+                )
+            })
+        })
+        .collect();
 
     // Pass 1.5 (ADR 0032): flatten each unit's key depth-first, detecting
     // key-reference cycles.  The flattened form drives store columns,
@@ -446,7 +500,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     // view into a `ViewPlan` for the processing layer
     // (`docs/toolkit/04-processing-layer.md`).
     let mut view_plans = Vec::new();
-    if !views.is_empty() {
+    if !views.is_empty() || !partitions.is_empty() {
         // Expression sites inside view bodies see the ambient environment:
         // the intrinsics, the top-level consts, and the imported modules.
         // The const *values* travel alongside, for the one argument
@@ -458,21 +512,49 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         for schema in &schemas {
             sources = sources.with(&schema.store, TableType::from_store(schema));
         }
+        // A partition is checked once its source is typed (ADR 0050): now,
+        // for a store, and after its view otherwise.  The parts of one that
+        // failed, or whose source did, fail their readers silently.
+        let mut failed_parts: HashSet<String> = HashSet::new();
+        let mut pending: Vec<&PartitionDecl> = Vec::new();
+        for p in &partitions {
+            if view_names.contains(p.source.name.as_str()) {
+                pending.push(p);
+            } else {
+                sources = bind_partition(sources, p, &mut errors, &mut failed_parts);
+            }
+        }
         // A view may read other views (ADR 0042): type them in dependency
         // order, each output joining the sources its readers see.  A view
         // on a cycle, or reading one that failed, is skipped without a
         // further diagnostic.
         let table_names: HashSet<&str> = store_names.union(&view_names).copied().collect();
-        let (order, mut failed) = view_order(&views, &mut errors);
+        let (order, mut failed) = view_order(&views, &part_sources, &mut errors);
+        for p in &pending {
+            if failed.contains(p.source.name.as_str()) {
+                fail_parts(p, &mut failed_parts);
+            }
+        }
         for v in order {
             if table_references(&v.body)
                 .iter()
-                .any(|(n, _)| failed.contains(n.as_str()))
+                .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
             {
                 failed.insert(&v.name.name);
+                for p in pending.iter().filter(|p| p.source.name == v.name.name) {
+                    fail_parts(p, &mut failed_parts);
+                }
                 continue;
             }
-            match type_view(&sources, &v.body) {
+            let typed = type_view(&sources, &v.body).and_then(|output| {
+                let errs = view_demands(&sources, &output, v.part.as_ref(), v.name.span);
+                if errs.is_empty() {
+                    Ok(output)
+                } else {
+                    Err(errs)
+                }
+            });
+            match typed {
                 Ok(mut output) => {
                     // A view output has no single written column order, so
                     // it presents the canonical one, to its readers and to
@@ -493,15 +575,23 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                         &flat_units,
                         &mut errors,
                     );
-                    // Constant-fold the body before it reaches the
-                    // runtime (`crate::lower`).
-                    let mut plan = view_plan(v, &output, &table_names);
+                    // Spell each part the body reads as a split of its
+                    // source, then constant-fold the body before it
+                    // reaches the runtime (`crate::lower`).
+                    let body = lower_parts(&v.body, &partitions);
+                    let mut plan = view_plan(v, body, &output, &table_names);
                     crate::lower::lower_view_body(&mut plan.body, &subst);
                     view_plans.push(plan);
                     sources = sources.with(&v.name.name, output);
+                    for p in pending.iter().filter(|p| p.source.name == v.name.name) {
+                        sources = bind_partition(sources, p, &mut errors, &mut failed_parts);
+                    }
                 }
                 Err(errs) => {
                     failed.insert(&v.name.name);
+                    for p in pending.iter().filter(|p| p.source.name == v.name.name) {
+                        fail_parts(p, &mut failed_parts);
+                    }
                     for e in errs {
                         errors.push(ResolveError::new(e.message, e.span));
                     }
@@ -520,10 +610,99 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     }
 }
 
+/// Check a partition against the sources typed so far and bind its parts,
+/// or report it and mark its parts failed (ADR 0050).
+fn bind_partition(
+    sources: Sources,
+    p: &PartitionDecl,
+    errors: &mut Vec<ResolveError>,
+    failed_parts: &mut HashSet<String>,
+) -> Sources {
+    match crate::pipe_check::type_partition(&sources, p) {
+        Ok((info, parts)) => sources.with_partition(&p.name.name, info, parts),
+        Err(errs) => {
+            for e in errs {
+                errors.push(ResolveError::new(e.message, e.span));
+            }
+            fail_parts(p, failed_parts);
+            sources
+        }
+    }
+}
+
+fn fail_parts(p: &PartitionDecl, failed_parts: &mut HashSet<String>) {
+    for part in &p.parts {
+        failed_parts.insert(format!("{}.{}", p.name.name, part.name.name));
+    }
+}
+
+/// The body the runtime evaluates for a view that reads parts (ADR 0050):
+/// each partition it reads becomes a leading `let (P.a, P.b) = source |>
+/// split pred`, binding the part names, and each part reference becomes
+/// that name.  The checker typed the original body; this one computes the
+/// same table, since a two-part partition is exactly a `split` by its
+/// first predicate.  The dotted names cannot collide with a binding.
+fn lower_parts(body: &Block, partitions: &[&PartitionDecl]) -> Block {
+    let read: BTreeSet<String> = table_references(body)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let mut lets = Vec::new();
+    let mut renamed = BTreeSet::new();
+    for p in partitions {
+        let names: Vec<String> = p
+            .parts
+            .iter()
+            .map(|part| format!("{}.{}", p.name.name, part.name.name))
+            .collect();
+        if !names.iter().any(|n| read.contains(n)) {
+            continue;
+        }
+        let (Some(pred), [a, b]) = (&p.parts[0].predicate, names.as_slice()) else {
+            continue;
+        };
+        let at = |kind| Expr { kind, span: p.span };
+        let ident = |name: &String| Ident {
+            name: name.clone(),
+            span: p.span,
+        };
+        let split = at(ExprKind::App(
+            Box::new(at(ExprKind::Name("split".to_string()))),
+            Box::new(pred.clone()),
+        ));
+        let value = at(ExprKind::Binary(
+            mensura_syntax::BinOp::Pipe,
+            Box::new(at(ExprKind::Name(p.source.name.clone()))),
+            Box::new(split),
+        ));
+        lets.push(Stmt::LetPair {
+            left: ident(a),
+            right: ident(b),
+            value,
+            span: p.span,
+        });
+        renamed.extend(names);
+    }
+    let mut out = body.clone();
+    if lets.is_empty() {
+        return out;
+    }
+    crate::pipe_check::rename_part_refs(&mut out, &renamed);
+    lets.append(&mut out.stmts);
+    out.stmts = lets;
+    out
+}
+
 /// Lower a checked view into its [`ViewPlan`]: the output columns in storage
 /// order (read off the checked table type), the computed cardinality, the
-/// body, and the stores and views it reads.
-fn view_plan(v: &ViewDecl, output: &TableType, table_names: &HashSet<&str>) -> ViewPlan {
+/// body (the runtime's, from [`lower_parts`]), and the stores and views it
+/// reads.
+fn view_plan(
+    v: &ViewDecl,
+    body: Block,
+    output: &TableType,
+    table_names: &HashSet<&str>,
+) -> ViewPlan {
     let mut columns = Vec::new();
     for c in &output.content.key {
         columns.push(Column {
@@ -547,8 +726,8 @@ fn view_plan(v: &ViewDecl, output: &TableType, table_names: &HashSet<&str>) -> V
         name: v.name.name.clone(),
         columns,
         cardinality: output.qualifiers.cardinality,
-        body: v.body.clone(),
-        sources: collect_sources(&v.body, table_names),
+        sources: collect_sources(&body, table_names),
+        body,
         span: v.span,
     }
 }
@@ -570,13 +749,17 @@ fn collect_sources(body: &Block, tables: &HashSet<&str>) -> Vec<String> {
 /// are skipped too.
 fn view_order<'a>(
     views: &[&'a ViewDecl],
+    part_sources: &HashMap<String, &'_ str>,
     errors: &mut Vec<ResolveError>,
 ) -> (Vec<&'a ViewDecl>, HashSet<&'a str>) {
-    let by_name: HashMap<&'a str, &'a ViewDecl> = views
-        .iter()
-        .rev()
-        .map(|v| (v.name.name.as_str(), *v))
-        .collect();
+    let graph = ViewGraph {
+        by_name: views
+            .iter()
+            .rev()
+            .map(|v| (v.name.name.as_str(), *v))
+            .collect(),
+        part_sources,
+    };
     let mut order = Vec::new();
     let mut done: HashSet<&str> = HashSet::new();
     let mut cyclic: HashSet<&str> = HashSet::new();
@@ -584,7 +767,7 @@ fn view_order<'a>(
         let mut stack = Vec::new();
         visit_view(
             v,
-            &by_name,
+            &graph,
             &mut stack,
             &mut done,
             &mut cyclic,
@@ -595,11 +778,18 @@ fn view_order<'a>(
     (order, cyclic)
 }
 
+/// The views by name, and the table each part reads (ADR 0050), for
+/// [`visit_view`].
+struct ViewGraph<'a, 's> {
+    by_name: HashMap<&'a str, &'a ViewDecl>,
+    part_sources: &'s HashMap<String, &'s str>,
+}
+
 /// Depth-first visit for [`view_order`]; `stack` is the path, for cycle
 /// reporting.
 fn visit_view<'a>(
     v: &'a ViewDecl,
-    by_name: &HashMap<&'a str, &'a ViewDecl>,
+    graph: &ViewGraph<'a, '_>,
     stack: &mut Vec<&'a str>,
     done: &mut HashSet<&'a str>,
     cyclic: &mut HashSet<&'a str>,
@@ -612,7 +802,9 @@ fn visit_view<'a>(
     }
     stack.push(name);
     for (dep, span) in table_references(&v.body) {
-        let Some((&dep_name, &dep_view)) = by_name.get_key_value(dep.as_str()) else {
+        // A part depends on its partition's source (ADR 0050).
+        let dep = graph.part_sources.get(&dep).map_or(dep, |s| s.to_string());
+        let Some((&dep_name, &dep_view)) = graph.by_name.get_key_value(dep.as_str()) else {
             continue;
         };
         if let Some(start) = stack.iter().position(|n| *n == dep_name) {
@@ -633,7 +825,7 @@ fn visit_view<'a>(
             cyclic.extend(stack[start..].iter().copied());
             continue;
         }
-        visit_view(dep_view, by_name, stack, done, cyclic, order, errors);
+        visit_view(dep_view, graph, stack, done, cyclic, order, errors);
     }
     stack.pop();
     done.insert(name);
@@ -4885,6 +5077,278 @@ mod tests {
             errs.iter()
                 .any(|e| e.message.contains("`km` is a constant, not a table"))
         );
+    }
+
+    // --- partitions and a view's part (ADR 0050) ---------------------------
+
+    const PATIENTS: &str = r#"
+        import bag
+        unit Patient { cohort: string  id: int }
+        store patients { unit { Patient } attr { age: real } }
+    "#;
+
+    fn partition(parts: &str, flow: &str) -> String {
+        format!(
+            "{PATIENTS}\npartition by_patient {{ source {{ patients }} parts {{ {parts} }} \
+             flow {{ {flow} }} }}\n"
+        )
+    }
+
+    fn messages(src: &str) -> Vec<String> {
+        resolve_program(src)
+            .expect_err("should fail to resolve")
+            .into_iter()
+            .map(|e| e.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_flow_must_be_closed_and_one_way() {
+        let two = "train { |k| k.id < 500 } test { otherwise }";
+        assert!(
+            messages(&partition(two, "train -> test test -> train"))
+                .iter()
+                .any(|m| m.contains("runs both ways"))
+        );
+        assert!(
+            messages(&partition(two, "train -> train"))
+                .iter()
+                .any(|m| m.contains("every part reads itself"))
+        );
+        assert!(
+            messages(&partition(two, "train -> nope"))
+                .iter()
+                .any(|m| m.contains("unknown part `nope`"))
+        );
+        // Closure is checked even where the part count is not yet admitted.
+        let three = "a { |k| k.id < 5 } b { |k| k.id < 7 } c { otherwise }";
+        let ms = messages(&partition(three, "a -> b b -> c"));
+        assert!(ms.iter().any(|m| m.contains("must also state `a -> c`")));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("3 parts is not yet supported"))
+        );
+    }
+
+    #[test]
+    fn part_names_are_distinct() {
+        let ms = messages(&partition(
+            "train { |k| k.id < 500 } train { otherwise }",
+            "",
+        ));
+        assert!(ms.iter().any(|m| m.contains("duplicate part `train`")));
+    }
+
+    #[test]
+    fn a_partition_may_divide_a_view() {
+        // The parts of a partition over a view depend on that view, so the
+        // view is checked and materialized first, wherever it is written.
+        let src = format!(
+            "{PATIENTS}
+            view adults_feat in by_adult.train {{
+              by_adult.train
+            }}
+            partition by_adult {{
+              source {{ adults }}
+              parts {{ train {{ |k| k.id < 500 }} test {{ otherwise }} }}
+              flow {{ }}
+            }}
+            view adults {{
+              patients |> flat_map |_, r| (.age = r.age)
+            }}"
+        );
+        let program = resolve_program(&src).expect("should resolve");
+        let names: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["adults", "adults_feat"]);
+        // The runtime body reads the source through a split.
+        assert_eq!(program.views[1].sources, ["adults"]);
+    }
+
+    #[test]
+    fn a_failed_partition_fails_its_readers_silently() {
+        let src = format!(
+            "{PATIENTS}
+            partition by_patient {{
+              source {{ patients }}
+              parts {{ train {{ otherwise }} test {{ otherwise }} }}
+              flow {{ }}
+            }}
+            view f {{ by_patient.train }}"
+        );
+        let ms = messages(&src);
+        assert!(ms.iter().all(|m| !m.contains("unknown source")));
+    }
+
+    #[test]
+    fn a_partition_shares_the_table_namespace() {
+        let src = format!(
+            "{PATIENTS}
+            partition patients {{
+              source {{ patients }}
+              parts {{ a {{ |k| k.id < 5 }} b {{ otherwise }} }}
+              flow {{ }}
+            }}"
+        );
+        assert!(
+            messages(&src)
+                .iter()
+                .any(|m| m.contains("collides with a store or view"))
+        );
+    }
+
+    #[test]
+    fn an_unknown_part_lists_the_parts() {
+        let src = format!(
+            "{}view f {{ by_patient.validation }}",
+            partition(
+                "train { |k| k.id < 500 } test { otherwise }",
+                "train -> test"
+            )
+        );
+        assert!(messages(&src).iter().any(|m| m.contains(
+            "partition `by_patient` has no part `validation`; its parts are `train`, `test`"
+        )));
+    }
+
+    const COHORT_MEAN: &str = "
+        view cohort_mean {
+          patients |> demote id
+                   |> assume { complete }
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+        }";
+
+    fn two_parts(flow: &str) -> String {
+        partition("train { |k| k.id < 500 } test { otherwise }", flow) + COHORT_MEAN
+    }
+
+    #[test]
+    fn a_view_of_a_part_is_confined_to_it_without_a_require() {
+        let src = two_parts("train -> test")
+            + "view train_features {
+                 by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
+               }";
+        let ms = messages(&src);
+        assert!(ms.iter().any(|m| m.contains(
+            "this view's rows come from part `train`, and it depends on rows of part \
+             `test` of `by_patient`, which does not flow into `train`"
+        )));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("this stage made the table depend on part `test`"))
+        );
+    }
+
+    #[test]
+    fn a_statistic_demoted_past_the_predicate_still_demands_its_part() {
+        // `demote id` loses support at the predicate's field, not the part
+        // the rows came from.
+        let src = two_parts("train -> test")
+            + "view train_mean {
+                 by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
+                                  |> demote id
+                                  |> assume { complete }
+                                  |> map_bags |k, b| (.m = bag.sum b.mean_age)
+               }";
+        assert!(
+            messages(&src)
+                .iter()
+                .any(|m| m.contains("this view's rows come from part `train`"))
+        );
+    }
+
+    #[test]
+    fn the_flow_decides_the_default_demand() {
+        let body = "view train_mean {
+                      by_patient.train |> demote id
+                                       |> assume { complete }
+                                       |> map_bags |k, b| (.m = bag.sum b.age)
+                    }
+                    view test_features {
+                      by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
+                    }";
+        resolve_program(&(two_parts("train -> test") + body)).expect("train flows into test");
+        assert!(
+            messages(&(two_parts("") + body))
+                .iter()
+                .any(|m| m.contains("this view's rows come from part `test`"))
+        );
+    }
+
+    #[test]
+    fn reading_the_source_or_mixing_parts_demands_nothing() {
+        let src = two_parts("")
+            + "view whole {
+                 patients |> lookup cohort_mean |k, r| (.cohort = k.cohort)
+               }
+               view both {
+                 (by_patient.train, by_patient.test) |> union
+               }";
+        resolve_program(&src).expect("no part to be confined to");
+    }
+
+    #[test]
+    fn an_in_clause_names_a_part_of_a_partition() {
+        let base = two_parts("train -> test");
+        let ms = messages(&(base.clone() + "view v in nope.train { by_patient.train }"));
+        assert!(ms.iter().any(|m| m.contains("unknown partition `nope`")));
+        let ms = messages(&(base.clone() + "view v in patients.train { by_patient.train }"));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("`patients` is a table, not a partition"))
+        );
+        let ms = messages(&(base + "view v in by_patient.validation { by_patient.train }"));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("partition `by_patient` has no part `validation`"))
+        );
+    }
+
+    #[test]
+    fn a_view_in_a_part_has_no_rows_of_another() {
+        // Without the `in`, mixed rows name no part and demand nothing.
+        let body = "{ (by_patient.train, by_patient.test) |> union }";
+        resolve_program(&(two_parts("") + "view v " + body)).expect("no part inferred");
+        let ms = messages(&(two_parts("") + "view v in by_patient.train " + body));
+        assert!(ms.iter().any(|m| {
+            m.contains("this view is in part `train` of `by_patient`, but it has rows outside it")
+        }));
+        let ms = messages(
+            &(two_parts("train -> test") + "view v in by_patient.train { by_patient.test }"),
+        );
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("its rows come from part `test`"))
+        );
+    }
+
+    #[test]
+    fn assume_confined_takes_only_a_splits_own_pair() {
+        // The claim is recorded by position, so a swapped or repeated side
+        // would be recorded as the other one, and a test statistic could
+        // then enter a view in the training part.
+        let split = "let (a, b) = patients |> split |k| k.id < 500; ";
+        let view = |pair: &str| {
+            two_parts("train -> test")
+                + "view v { "
+                + split
+                + "let (x, y) = "
+                + pair
+                + " |> assume { confined }; x }"
+        };
+        resolve_program(&view("(a, b)")).expect("the split's pair, in order");
+        for pair in [
+            "(b, a)",
+            "(a, a)",
+            "(by_patient.train, by_patient.test)",
+            "(by_patient.test, by_patient.train)",
+        ] {
+            let ms = messages(&view(pair));
+            assert!(
+                ms.iter()
+                    .any(|m| m.contains("must follow the `split` directly")),
+                "{pair}: {ms:?}"
+            );
+        }
     }
 
     #[test]

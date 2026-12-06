@@ -1,0 +1,27 @@
+// Rejected at resolve: a view in the training part that unions in the test
+// part has rows outside it.  Without the `in`, its rows come from no single
+// part and nothing would be demanded (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view train_rows in by_patient.train {
+  (by_patient.train, by_patient.test) |> union
+}

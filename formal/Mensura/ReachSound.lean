@@ -64,7 +64,8 @@ Results:
 - `lookup_upstream_confined`, `lookupTotal_upstream_confined`: the aligned
   upstream statistic
 - `Derives`, `Derives.sound`
-- `View`, `View.merge`, `Checked`, `Checked.sound`: the checker's record
+- `View`, `View.merge`, `Checked`, `Checked.sound`, `Checked.onSide`: the
+  checker's record, its support claim independent of the sides touched
 - `fitted_on_side_confined`, `aligned_statistic_confined`: the surface cases
 - `union_root_not_confined`, `lookup_upstream_needs_onSide`,
   `View.mergeOld_unsound`
@@ -610,14 +611,20 @@ theorem Derives.confined {K H : Type} {σ : H → Type} {F : E → Table K H σ}
 /-! ### The checker's bookkeeping at one split
 
 `Reach` in `crates/mensura-types/src/reach.rs` records, per split, the sides a
-table touches, whether the table shares a root with the split's input, and
-whether its rows lie on its side (`supported`).  `View` is that record at one
-split, with the sides named relative to the side whose world `Agree` is, and
-`View.merge` is `Reach::merge` at that split, clause for clause.
+table touches, whether the table shares a root with the split's input, and the
+side every row lies on, if any (`supported`, an `Option<Side>`).  `View` is
+that record at one split, with the sides named relative to the side whose
+world `Agree` is: `View.supported` is whether `supported` names that side.
+`View.merge` is `Reach::merge` at that split, clause for clause: with
+`supported` read relative to one side, keeping it when both inputs name the
+same side is a conjunction.
 
 `View.Sound` is what the record claims: touching only this side means
-confined (and, when supported, every row on the side); touching no side while
-sharing no root means confined too.  Each transfer is proved to keep the claim
+confined; supported means every row on the side, whatever sides the table
+touches (a table supported on one side may read the other for values, as the
+test part of ADR 0050 reads a statistic fitted on the training part); and
+touching no side while sharing no root means confined too.  Each transfer is
+proved to keep the claim
 (`View.side_mine_sound`, `View.unary_sound`, `View.merge_sound`, and its
 instances `View.union_sound`, `View.lookup_sound`), and `Checked.sound`
 closes them over every pipeline.
@@ -647,16 +654,20 @@ theorem Touch.join_eq_mine {a b : Touch} (h : a.join b = .mine) : a = .mine ∧ 
 
 /-- What `Reach` records about one split.  `touched = none` is the split absent
 from the table's map; `shares` is whether the table's roots meet the split's
-input's roots. -/
+input's roots; `supported` is whether `SplitReach::supported` names this
+side. -/
 structure View where
   touched : Option Touch
   shares : Bool
   supported : Bool
 
-/-- What the record claims, for the side predicate `q` at the table's key. -/
+/-- What the record claims, for the side predicate `q` at the table's key.  The
+support claim stands apart from `touched`: a table may read the other side for
+values and still have every row on this one. -/
 def View.Sound (Agree : E → E → Prop) (v : View) (q : K → Bool) (F : E → Table K H σ) :
     Prop :=
-  (v.touched = some .mine → Confined Agree F ∧ (v.supported = true → OnSide q F)) ∧
+  (v.touched = some .mine → Confined Agree F) ∧
+  (v.supported = true → OnSide q F) ∧
   (v.touched = none → v.shares = false → Confined Agree F)
 
 /-- `Reach::root`: a store touches no split. -/
@@ -666,27 +677,29 @@ def View.store (shares : Bool) : View := ⟨none, shares, false⟩
 theorem View.store_sound {shares : Bool} {F : E → Table K H σ}
     (h : shares = false → Confined Agree F) (q : K → Bool) :
     (View.store shares).Sound Agree q F :=
-  ⟨fun ht => by simp [View.store] at ht, fun _ hs => h hs⟩
+  ⟨fun ht => by simp [View.store] at ht, fun hs => by simp [View.store] at hs, fun _ hs => h hs⟩
 
 /-- `Reach::split`, one side: confined when the predicate reads only intact
-fields and every group is aligned with it (`confines`), supported when it
-reads only intact fields (`rooted`). -/
+fields and every group is aligned with it (`confines`), supported on its own
+side when it reads only intact fields (`rooted`), which names this side only
+for the side `.mine`. -/
 def View.side (confines rooted : Bool) (t : Touch) : View :=
-  ⟨some (if confines then t else .both), true, rooted⟩
+  ⟨some (if confines then t else .both), true, rooted && decide (t = .mine)⟩
 
-/-- **This side of the split.** -/
+/-- **This side of the split.**  Its rows lie on the side whether or not it is
+confined. -/
 theorem View.side_mine_sound {confines : Bool} {q : K → Bool} {X : E → Table K H σ}
     (h : confines = true → Along Agree q X) (rooted : Bool) :
     (View.side confines rooted .mine).Sound Agree q (fun e => keep q (X e)) := by
-  refine ⟨fun ht => ?_, fun ht => by simp [View.side] at ht⟩
+  refine ⟨fun ht => ?_, fun _ => onSide_keep q X, fun ht => by simp [View.side] at ht⟩
   cases confines
   · simp [View.side] at ht
-  · exact ⟨(h rfl).confined_keep, fun _ => onSide_keep q X⟩
+  · exact (h rfl).confined_keep
 
 /-- The other side claims nothing in this side's world. -/
 theorem View.side_theirs_sound (confines rooted : Bool) (q : K → Bool) (F : E → Table K H σ) :
     (View.side confines rooted .theirs).Sound Agree q F := by
-  refine ⟨fun ht => ?_, fun ht => by simp [View.side] at ht⟩
+  refine ⟨fun ht => ?_, fun hs => by simp [View.side] at hs, fun ht => by simp [View.side] at ht⟩
   cases confines <;> simp [View.side] at ht
 
 /-- `Reach::unary`: the record is carried.  `q'` is the side predicate at the
@@ -695,12 +708,13 @@ every table lies on the whole key space. -/
 theorem View.unary_sound {v : View} {q : K → Bool} {q' : K' → Bool} {F : E → Table K H σ}
     (f : Table K H σ → Table K' H' σ') (hf : PreservesSide q q' f) (h : v.Sound Agree q F) :
     v.Sound Agree q' (fun e => f (F e)) :=
-  ⟨fun ht => ⟨(h.1 ht).1.map f, fun hs => ((h.1 ht).2 hs).map hf⟩,
-    fun ht hs => (h.2 ht hs).map f⟩
+  ⟨fun ht => (h.1 ht).map f, fun hs => (h.2.1 hs).map hf, fun ht hs => (h.2.2 ht hs).map f⟩
 
 /-- `Reach::merge` at one split.  `rowsFromOther` says whether the second input
 contributes rows (`union`, `dense`) or only values (`lookup`); `aligned` is
-whether `binary` keeps this split by alignment. -/
+whether `binary` keeps this split by alignment.  Read relative to this side,
+`supported` kept when both inputs name the same side is `a.supported &&
+b.supported`, and kept from the first input alone is `a.supported`. -/
 def View.merge (a b : View) (rowsFromOther aligned : Bool) : View :=
   match a.touched, b.touched with
   | some ta, some tb =>
@@ -722,57 +736,54 @@ theorem View.merge_sound {a b : View} {q : K → Bool} {r : U → Bool}
     (hrows : rowsFromOther = true → OnSide q F → OnSide r R →
       OnSide q (fun e => g (F e) (R e)))
     (hleft : rowsFromOther = false → OnSide q F → OnSide q (fun e => g (F e) (R e)))
-    (hal : aligned = true → a.supported = true ∧
+    (hal : aligned = true → a.touched = some .mine → a.supported = true ∧
       (Confined Agree F → OnSide q F → Confined Agree (fun e => g (F e) (R e))))
     (ha : a.Sound Agree q F) (hb : b.Sound Agree r R) :
     (View.merge a b rowsFromOther aligned).Sound Agree q (fun e => g (F e) (R e)) := by
-  obtain ⟨ha₁, ha₂⟩ := ha
-  obtain ⟨hb₁, hb₂⟩ := hb
+  obtain ⟨ha₁, has, ha₂⟩ := ha
+  obtain ⟨hb₁, hbs, hb₂⟩ := hb
   unfold View.merge
   rcases hta : a.touched with _ | ta <;> rcases htb : b.touched with _ | tb
   · -- neither input mentions the split
-    refine ⟨fun ht => by simp at ht, fun _ hs => ?_⟩
+    refine ⟨fun ht => by simp at ht, fun hs => by simp at hs, fun _ hs => ?_⟩
     simp only [Bool.or_eq_false_iff] at hs
     exact Confined.map₂ g (ha₂ hta hs.1) (hb₂ htb hs.2)
   · -- only the second does
-    refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
+    refine ⟨fun ht => ?_, fun hs => by simp at hs, fun ht => by simp at ht⟩
     cases hsa : a.shares
     · simp only [hsa, Option.some.injEq, Bool.false_eq_true, ite_false] at ht
       subst ht
-      exact ⟨Confined.map₂ g (ha₂ hta hsa) (hb₁ htb).1, fun hs => by simp at hs⟩
+      exact Confined.map₂ g (ha₂ hta hsa) (hb₁ htb)
     · simp [hsa] at ht
   · -- only the first does
-    refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
-    simp only [Option.some.injEq] at ht
-    by_cases hkeep : (b.shares && !aligned) = true
-    · simp [hkeep] at ht
-    · simp only [Bool.not_eq_true] at hkeep
-      simp only [hkeep] at ht
-      subst ht
-      have hF := ha₁ hta
-      refine ⟨?_, fun hs => ?_⟩
-      · cases hsb : b.shares
-        · exact Confined.map₂ g hF.1 (hb₂ htb hsb)
+    refine ⟨fun ht => ?_, fun hs => ?_, fun ht => by simp at ht⟩
+    · simp only [Option.some.injEq] at ht
+      by_cases hkeep : (b.shares && !aligned) = true
+      · simp [hkeep] at ht
+      · simp only [Bool.not_eq_true] at hkeep
+        simp only [hkeep] at ht
+        subst ht
+        have hF := ha₁ hta
+        cases hsb : b.shares
+        · exact Confined.map₂ g hF (hb₂ htb hsb)
         · have hal' : aligned = true := by
             cases aligned
             · simp [hsb] at hkeep
             · rfl
-          obtain ⟨hsup, hconf⟩ := hal hal'
-          exact hconf hF.1 (hF.2 hsup)
-      · cases rowsFromOther
-        · exact hleft rfl (hF.2 hs)
-        · simp at hs
+          obtain ⟨hsup, hconf⟩ := hal hal' hta
+          exact hconf hF (has hsup)
+    · cases rowsFromOther
+      · exact hleft rfl (has hs)
+      · simp at hs
   · -- both do
-    refine ⟨fun ht => ?_, fun ht => by simp at ht⟩
-    simp only [Option.some.injEq] at ht
-    obtain ⟨rfl, rfl⟩ := Touch.join_eq_mine ht
-    have hF := ha₁ hta
-    have hR := hb₁ htb
-    refine ⟨Confined.map₂ g hF.1 hR.1, fun hs => ?_⟩
-    cases rowsFromOther
-    · exact hleft rfl (hF.2 (by simpa using hs))
-    · simp only [ite_true, Bool.and_eq_true] at hs
-      exact hrows rfl (hF.2 hs.1) (hR.2 hs.2)
+    refine ⟨fun ht => ?_, fun hs => ?_, fun ht => by simp at ht⟩
+    · simp only [Option.some.injEq] at ht
+      obtain ⟨rfl, rfl⟩ := Touch.join_eq_mine ht
+      exact Confined.map₂ g (ha₁ hta) (hb₁ htb)
+    · cases rowsFromOther
+      · exact hleft rfl (has (by simpa using hs))
+      · simp only [ite_true, Bool.and_eq_true] at hs
+        exact hrows rfl (has hs.1) (hbs hs.2)
 
 /-- `Reach::union`. -/
 def View.union (a b : View) : View := View.merge a b true false
@@ -784,24 +795,31 @@ theorem View.union_sound {a b : View} {q : K → Bool} {F F' : E → Table K H �
     (fun h => by simp at h) (fun h => by simp at h) ha hb
 
 /-- `Reach::lookup` at one split: `binary` keeps the split by alignment when the
-left touches one side, is supported, the statistic does not mention the split,
-and the lookup is aligned along a single intact field (`fieldAligned`). -/
-def View.lookup (a b : View) (fieldAligned : Bool) : View :=
+left touches one side and is supported on that very side (`sideSupported`,
+`s.supported == s.touched.side()`, which from the side `.theirs` this view
+cannot read), the statistic does not mention the split, and the lookup is
+aligned along a single intact field (`fieldAligned`). -/
+def View.lookup (a b : View) (sideSupported fieldAligned : Bool) : View :=
   View.merge a b false
-    (decide (a.touched ≠ some .both) && a.supported && decide (b.touched = none) && fieldAligned)
+    (decide (a.touched ≠ some .both) && sideSupported && decide (b.touched = none) &&
+      fieldAligned)
 
+/-- `hside`: touching this side, being supported on the side touched is being
+supported on this side. -/
 theorem View.lookup_sound {a b : View} {q : K → Bool} {r : U → Bool}
     {L : E → Table K H σ} {R : E → Table U G τ} (key : K → U) (p : U → Bool)
-    (fieldAligned : Bool)
+    (sideSupported fieldAligned : Bool)
+    (hside : a.touched = some .mine → sideSupported = a.supported)
     (hfa : fieldAligned = true → q = (fun k => p (key k)) ∧ Along Agree p R)
     (ha : a.Sound Agree q L) (hb : b.Sound Agree r R) :
-    (View.lookup a b fieldAligned).Sound Agree q (fun e => Mensura.lookup key (R e) (L e)) := by
+    (View.lookup a b sideSupported fieldAligned).Sound Agree q
+      (fun e => Mensura.lookup key (R e) (L e)) := by
   refine View.merge_sound (fun T X => Mensura.lookup key X T) false _ (fun h => by simp at h)
-    (fun _ h => h.lookup key R) (fun hal => ?_) ha hb
+    (fun _ h => h.lookup key R) (fun hal hta => ?_) ha hb
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hal
   obtain ⟨⟨⟨_, hsup⟩, _⟩, hf⟩ := hal
   obtain ⟨rfl, hR⟩ := hfa hf
-  exact ⟨hsup, fun hL hS => lookup_upstream_confined key p hL hS hR⟩
+  exact ⟨hside hta ▸ hsup, fun hL hS => lookup_upstream_confined key p hL hS hR⟩
 
 /-- `Reach::dense`: its population's keys become rows, and it keeps nothing by
 alignment.  `hrows` is that the stage fills only keys its inputs lie on. -/
@@ -836,10 +854,12 @@ inductive Checked (Agree : E → E → Prop) :
         Checked Agree (View.union a b) q (fun e => Mensura.union (F e) (F' e))
   | lookup {K H U G : Type} {σ : H → Type} {τ : G → Type} {a b : View} {q : K → Bool}
       {r : U → Bool} {L : E → Table K H σ} {R : E → Table U G τ} (key : K → U) (p : U → Bool)
-      (fieldAligned : Bool) :
+      (sideSupported fieldAligned : Bool) :
+      (a.touched = some .mine → sideSupported = a.supported) →
       (fieldAligned = true → q = (fun k => p (key k)) ∧ Along Agree p R) →
         Checked Agree a q L → Checked Agree b r R →
-          Checked Agree (View.lookup a b fieldAligned) q (fun e => Mensura.lookup key (R e) (L e))
+          Checked Agree (View.lookup a b sideSupported fieldAligned) q
+            (fun e => Mensura.lookup key (R e) (L e))
   | dense {K H H' : Type} {σ : H → Type} {σ' : H' → Type} {a b : View} {q : K → Bool}
       {F F' : E → Table K H σ} (g : Table K H σ → Table K H σ → Table K H' σ') :
       (OnSide q F → OnSide q F' → OnSide q (fun e => g (F e) (F' e))) →
@@ -856,14 +876,21 @@ theorem Checked.sound {K H : Type} {σ : H → Type} {v : View} {q : K → Bool}
   | side_theirs confines rooted q s _ _ => exact View.side_theirs_sound confines rooted q _
   | unary f hf _ ih => exact View.unary_sound f hf ih
   | union _ _ iha ihb => exact View.union_sound iha ihb
-  | lookup key p fa hfa _ _ iha ihb => exact View.lookup_sound key p fa hfa iha ihb
+  | lookup key p ss fa hss hfa _ _ iha ihb => exact View.lookup_sound key p ss fa hss hfa iha ihb
   | dense g hrows _ _ iha ihb => exact View.dense_sound g hrows iha ihb
 
 /-- A table the checker records as touching only this side is confined. -/
 theorem Checked.confined {K H : Type} {σ : H → Type} {v : View} {q : K → Bool}
     {F : E → Table K H σ} (h : Checked Agree v q F) (ht : v.touched = some .mine) :
     Confined Agree F :=
-  (h.sound.1 ht).1
+  h.sound.1 ht
+
+/-- A table the checker records as supported on this side has every row on it,
+whatever sides it touches. -/
+theorem Checked.onSide {K H : Type} {σ : H → Type} {v : View} {q : K → Bool}
+    {F : E → Table K H σ} (h : Checked Agree v q F) (hs : v.supported = true) :
+    OnSide q F :=
+  h.sound.2.1 hs
 
 /-! ### The surface cases -/
 

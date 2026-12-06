@@ -1,0 +1,22 @@
+// Rejected at resolve: `otherwise` may only be the last part, and the last
+// part must be `otherwise` (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { otherwise }
+    test { |k| k.id >= 500 }
+  }
+  flow { train -> test }
+}

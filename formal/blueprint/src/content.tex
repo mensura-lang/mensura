@@ -853,10 +853,10 @@ agreeing environments give it the same value: noninterference.
   \uses{def:reach-facts, thm:upstream-confined}
   \texttt{View} is the checker's record at one split (the sides touched,
   whether the table shares a root with the split's input, and
-  \texttt{supported}), and \texttt{View.merge} is \texttt{Reach::merge}
-  clause for clause.  Over any pipeline, the record holds: touching only
-  this side means confined, and supported means every row lies on the
-  side.  The field-level facts (intact fields and groups) are hypotheses.
+  whether it is supported on this side), and \texttt{View.merge} is
+  \texttt{Reach::merge} clause for clause.  Over any pipeline, the record
+  holds: touching only this side means confined, and supported means
+  every row lies on the side, whatever sides the table touches.  The field-level facts (intact fields and groups) are hypotheses.
   The first merge, which read a split absent from one input as
   independence, is refuted (\texttt{View.mergeOld\_unsound}).
 \end{theorem}
@@ -940,9 +940,13 @@ holds the same rows on the side, and every other store the same data.
   \uses{thm:reach-along, thm:reach-view-merge, thm:upstream-confined}
   For a well-typed pipeline, if the checker records a split as touching
   only one side, the table is the same in every two environments that
-  agree on that side; if it also records the split as supported while the
-  predicate's fields are intact, every row lies on the side.  No
-  field-level hypothesis remains.
+  agree on that side; if it records the split as supported on a side
+  while the predicate's fields are intact, every row lies on that side,
+  whatever sides the table touches.  No field-level hypothesis remains.
+  As a corollary (\texttt{Pipe.partition\_separated}), a table confined
+  and supported on one part is unchanged by the rows of a table supported
+  on the other part, and no row of one agrees with a row of the other on
+  the fields the predicate reads.
 \end{theorem}
 \begin{proof}\leanok
   Induction on the pipeline over the per-split record, with rootedness at

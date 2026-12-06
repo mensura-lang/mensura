@@ -1,0 +1,43 @@
+// Rejected at resolve: a per-cohort table whose rows come from the
+// `cohorts` registry has no inferred part, so the leak of a mean over
+// every patient is caught only by the `in` clause, which names the part
+// the table stands in for (ADR 0050).
+import bag
+
+unit Cohort {
+  name: string
+}
+
+registry cohorts {
+  unit { Cohort }
+  attr { region: string }
+}
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view cohort_mean {
+  patients |> demote id
+           |> assume { complete }
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view cohort_features in by_patient.train {
+  cohorts |> lookup cohort_mean |k, r| (.cohort = k.name)
+}

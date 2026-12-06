@@ -25,8 +25,46 @@ pub enum Item {
     Shape(ShapeDecl),
     Enum(EnumDecl),
     View(ViewDecl),
+    Partition(PartitionDecl),
     Import(ImportDecl),
     Let(LetDecl),
+}
+
+/// `partition name { source { s } parts { ... } flow { ... } }`: a named
+/// division of a source's rows into parts, with the flow between them
+/// (ADR 0050).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartitionDecl {
+    pub name: Ident,
+    pub source: Ident,
+    pub parts: Vec<PartDecl>,
+    pub flow: Vec<FlowEdge>,
+    pub span: Span,
+}
+
+/// One part: a predicate over the source's key, or `otherwise` (`None`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartDecl {
+    pub name: Ident,
+    pub predicate: Option<Expr>,
+    /// The `otherwise` keyword's span, or the predicate's.
+    pub body_span: Span,
+}
+
+/// `P.p`: part `p` of partition `P`, as a view's `in` clause names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartRef {
+    pub partition: Ident,
+    pub part: Ident,
+    pub span: Span,
+}
+
+/// `p -> q`: rows of part `p` may flow into tables of part `q`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowEdge {
+    pub from: Ident,
+    pub to: Ident,
+    pub span: Span,
 }
 
 /// `import name`: a qualified, bundled-only module import
@@ -66,12 +104,15 @@ pub enum LetKind {
     DimAlias { params: Vec<Ident>, body: TypeExpr },
 }
 
-/// `view name [: Shape, ...] { ...block... }` (`docs/language/10-views.md`).
-/// The body is the ordinary statement block of `06-expressions.md`; it hosts a
-/// pipeline whose trailing expression is the materialized table.
+/// `view name [in P.p] [: Shape, ...] { ...block... }`
+/// (`docs/language/10-views.md`).  The body is the ordinary statement block
+/// of `06-expressions.md`; it hosts a pipeline whose trailing expression is
+/// the materialized table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewDecl {
     pub name: Ident,
+    /// The part the `in` clause places the view in (ADR 0050).
+    pub part: Option<PartRef>,
     /// The shapes claimed by the `:` conformance clause, in source order.
     pub conforms: Vec<ShapeRef>,
     pub body: Block,

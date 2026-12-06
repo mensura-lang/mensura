@@ -20,9 +20,9 @@ On the way, roughly in order:
   makes it safe to *maintain* a view rather than recompute it: `on_change`
   refresh through the processing layer, and with it an honest way to report the
   window that is still filling instead of withholding it or misreporting it.
-- **Lineage and leak-free validation.**  The property that motivates the whole
-  language: the type system proving that a training set and a test set share no
-  entities, so a split cannot leak.
+- **More parts.**  A partition into train, validation, and test without
+  nesting, and families of partitions for k-fold validation, extending
+  [Partitions](splitting/partitions.md) beyond two parts.
 - **Model signatures and validation strategies.**  `fit`, `predict`, and
   `evaluate` as typed operations, with k-fold, stratified, temporal, and grouped
   strategies each carrying its own disjointness proof.
