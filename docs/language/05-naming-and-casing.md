@@ -121,11 +121,11 @@ are out of scope for the case check; it judges case and separators only.
 ## Enforcement
 
 The convention is a **hard compile-time error**, not a warning.  The resolver
-(`crates/mensura-types/src/resolve.rs`) rejects a name in the wrong class and
-collects the diagnostic alongside the others rather than failing fast, so a
-single run reports every violation.  A `unit` or `shape` whose name is not
-PascalCase, or a `store`, `registry`, `view`, attribute, parameter, `let`
-value binding, or `import` name that is not snake_case, is a resolution
+(`crates/mensura-types/src/resolve/naming.rs`) rejects a name in the wrong
+class and collects the diagnostic alongside the others rather than failing
+fast, so a single run reports every violation.  A `unit` or `shape` whose name
+is not PascalCase, or a `store`, `registry`, `view`, attribute, parameter,
+`let` value binding, or `import` name that is not snake_case, is a resolution
 error.  A dimension alias declared with a generic `let` must be lowercase
 (it joins the built-in type vocabulary), which the snake_case check
 already enforces.
