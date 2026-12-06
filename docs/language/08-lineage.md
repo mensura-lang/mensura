@@ -342,7 +342,10 @@ support record names, read without its field condition, so a statistic
 demoted past the predicate's fields still demands the part it was fitted
 on.  A view over the partition's source, or one mixing rows of two
 parts, demands nothing; reading the source rather than a part is how a
-descriptive table opts out.  Support has no default, since a fitted
+descriptive table opts out.  A view whose rows come from another table
+(a per-cohort registry looking up a training statistic) names no part
+either, and writes `require { confined P.p }` to say which part it
+stands in for.  Support has no default, since a fitted
 statistic is not supported on its part
 (`docs/decisions/0050-partitions-and-required-flow.md` decision 7).
 

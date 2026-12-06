@@ -92,6 +92,29 @@ Two kinds of view demand no confinement:
 - A view whose rows come from both parts, such as a `union` of
   `by_patient.train` and `by_patient.test`.
 
+A third kind needs care: a view whose rows come from a different table
+but whose values come from a part.  Say the program also has a registry
+of cohorts, and a per-cohort table carries the training mean:
+
+```mensura,ignore
+registry cohorts {
+  unit { Cohort }
+  attr { region: string }
+}
+
+view cohort_features {
+  cohorts |> lookup train_mean |k, r| (.cohort = k.name)
+          |> require { confined by_patient.train }
+}
+```
+
+The rows are cohorts from the registry, so they do not say which part the
+table stands in for, and nothing is demanded by default.  If this table is
+training data, say so with `require { confined by_patient.train }`.  With
+the `require`, looking up a mean over every patient in place of
+`train_mean` is rejected; without it, the leak compiles.  This is the case
+`confined` is written for: the rows cannot name the part, so you do.
+
 Support has no default: a fitted statistic like `train_mean` is not
 supported on its part, and should not be rejected for it.  Write
 `require { supported ... }` on the tables whose rows must lie in one part,

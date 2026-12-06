@@ -248,8 +248,30 @@ states that a fact does not hold, not that it does.
 **Where.**  At each view's output, not at each stage.  A view is the
 unit a reader consumes and an exporter addresses; an intermediate
 `let` binding's dependence reaches the output through any stage that
-uses it.  An explicit `require` still serves for a demand mid-pipeline
-and for `supported`.
+uses it.
+
+**What `require { confined }` is still for.**  A table whose rows do not
+come from a part but whose values do.  A per-cohort table over a
+`cohorts` registry that looks up a statistic of the patients has its
+rows from the registry, so its record names no part of `by_patient` and
+nothing is demanded; whether it stands in for `train` or `test` is known
+only to its author:
+
+```mensura
+view cohort_features {
+  cohorts |> lookup train_mean |k, r| (.cohort = k.name)
+          |> require { confined by_patient.train }
+}
+```
+
+With the `require`, a lookup of a mean over every patient in place of
+`train_mean` is rejected; without it, that leak compiles.  `complete`
+needs no such form because every consumer of it, a reducer, is in the
+language; confinement's consumers are M6's `fit` and `evaluate`, and
+the default stands in for them only where the rows name the part.  Once
+`fit` names the part it fits on, the written form is redundant and may
+be withdrawn.  A demand mid-pipeline adds nothing, since no stage
+removes a dependence on a part, but is not forbidden.
 
 **Formal status.**  No proved statement changes.  The default demands
 the same `Confined` fact `require { confined }` does, decided by the
