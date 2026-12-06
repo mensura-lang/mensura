@@ -177,7 +177,7 @@ the wire.
   forward reference.
 - A `ParseError` yields one diagnostic at its span; the server still emits
   lex-tier highlighting for the document.
-- `resolve` collects *all* errors (`crates/mensura-types/src/resolve.rs`), so
+- `resolve` collects *all* errors (`crates/mensura-types/src/resolve/`), so
   every `ResolveError`, including the "not yet supported" rejections for
   out-of-scope constructs, becomes its own diagnostic.
 

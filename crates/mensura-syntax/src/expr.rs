@@ -18,6 +18,24 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// Decompose a curried application `f a b c` into the head `f` and the
+/// argument list `[a, b, c]`.  A non-application returns `(expr, [])`.
+///
+/// One spine walk for every layer that reads an application: the checkers'
+/// application routines stay separate per layer
+/// (`docs/toolkit/01-application-checking.md`), and this is only the shared
+/// syntax under them.
+pub fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
+    let mut args = Vec::new();
+    let mut cur = expr;
+    while let ExprKind::App(func, arg) = &cur.kind {
+        args.push(arg.as_ref());
+        cur = func;
+    }
+    args.reverse();
+    (cur, args)
+}
+
 /// The shape of an expression node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {

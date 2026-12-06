@@ -1,0 +1,2687 @@
+//! The batch evaluator of the processing layer
+//! (`docs/toolkit/04-processing-layer.md`).
+//!
+//! Evaluates a checked view body ([`mensura_types::ViewPlan`]) over batches
+//! of typed rows.  The checker has already established that the body is
+//! well-typed, so evaluation cannot fail on shape; every "internal" error
+//! here marks a case the frontend is supposed to have ruled out.  All Tier A
+//! operations execute (`flat_map`, `map_bags`, `promote`, the joins,
+//! `split`/`union`, `unpivot`), plus the Tier B stages `pivot` and `demote`
+//! (Tier B only for their lineage effect, ADR 0020/0024; batch evaluation
+//! is unaffected), and the establish stages (`assume`,
+//! `completeness_check`) are identities: their facts are proven at compile
+//! time and trusted at runtime (`ROADMAP.md` M2).
+
+use std::collections::BTreeMap;
+
+use mensura_syntax::{BinOp, Expr, ExprKind, Stmt, flatten_app};
+use mensura_types::{ColumnRole, ColumnType, Lateness, Schema, ViewPlan};
+
+use crate::backend::Watermarks;
+use crate::value::{OrderedEnum, Row, Value};
+
+mod bags;
+mod cast;
+mod dense;
+mod fold;
+mod join;
+mod keys;
+mod materialize;
+mod rows;
+mod scalar;
+mod split;
+mod windows;
+
+use bags::eval_map_bags;
+use dense::eval_dense;
+use join::{JoinKind, eval_join};
+use keys::{eval_demote, eval_pivot, eval_promote, eval_unpivot};
+pub use materialize::{Materialized, RunError, materialize_views};
+use rows::eval_flat_map;
+use split::{eval_bind, eval_split};
+use windows::{eval_closed, eval_last, eval_window};
+
+// The names the tests reach through `use super::*`.
+#[cfg(test)]
+use crate::temporal;
+#[cfg(test)]
+use cast::{CastMode, real_to_int};
+#[cfg(test)]
+use dense::{first_full_slot, last_closed_slot};
+#[cfg(test)]
+use mensura_types::ResolvedProgram;
+#[cfg(test)]
+use scalar::arithmetic;
+#[cfg(test)]
+use windows::window_starts;
+
+/// A processing-layer failure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvalError {
+    pub message: String,
+}
+
+impl std::fmt::Display for EvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+fn err<T>(message: impl Into<String>) -> Result<T, EvalError> {
+    Err(EvalError {
+        message: message.into(),
+    })
+}
+
+/// An "impossible after type checking" failure, prefixed so a report is
+/// recognizably a frontend/runtime disagreement, not a user error.
+fn internal<T>(message: impl Into<String>) -> Result<T, EvalError> {
+    err(format!("internal: {}", message.into()))
+}
+
+/// One column flowing through the evaluator: its name and, when statically
+/// known, its domain.  Domains ride along because `pivot` needs the name
+/// column's enum variants; a column computed by an expression may lose its
+/// domain (`None`), which only matters if a later `pivot` reads it.
+#[derive(Clone, Debug, PartialEq)]
+struct Col {
+    name: String,
+    ty: Option<ColumnType>,
+}
+
+fn col(name: impl Into<String>, ty: Option<ColumnType>) -> Col {
+    Col {
+        name: name.into(),
+        ty,
+    }
+}
+
+/// A table value flowing through a pipeline: its key/value column split and
+/// its rows (key values first, then attributes, positionally).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceTable {
+    key: Vec<Col>,
+    attrs: Vec<Col>,
+    rows: Vec<Row>,
+    /// The store these rows came from, while they still unambiguously come
+    /// from one.  `closed` needs it to find the intake contract and the
+    /// watermarks (ADR 0037 decision 4); a join or a union makes it `None`,
+    /// the same conservative rule the checker applies to the facts.
+    origin: Option<String>,
+    /// What `window` built, mirroring the checker's window facts so the
+    /// evaluator can filter and fill without re-deriving them from the
+    /// syntax, keyed by window column.
+    windows: BTreeMap<String, WindowInfo>,
+    /// Which attribute columns a single combiner produced, by its surface
+    /// spelling: the runtime twin of the checker's `Reductions` fact
+    /// (ADR 0038 decision 2), recorded by `map_bags` and read by `dense`,
+    /// which fills such a column from the combiner's identity.
+    reductions: BTreeMap<String, String>,
+}
+
+/// One window column's grid, in the point's storage grain (whole
+/// milliseconds for an `instant`, a plain count for an `int`).
+#[derive(Clone, Debug, PartialEq)]
+struct WindowInfo {
+    point: String,
+    size: i64,
+    stride: i64,
+}
+
+impl SourceTable {
+    /// Present a store's scanned rows to the evaluator.  `rows` are in the
+    /// schema's column order, as [`crate::backend::StorageBackend::scan`] returns them.
+    ///
+    /// A cell of an `ordered` enum column is ranked here, on the way in, by
+    /// its column type: from then on it carries its declaration position,
+    /// and every comparison orders by that, never by the text (ADR 0055
+    /// decision 4).
+    pub fn from_store(schema: &Schema, mut rows: Vec<Row>) -> SourceTable {
+        let mut key = Vec::new();
+        let mut attrs = Vec::new();
+        for c in &schema.columns {
+            let entry = col(c.name.clone(), Some(c.ty.clone()));
+            match c.role {
+                ColumnRole::Key => key.push(entry),
+                ColumnRole::Attr => attrs.push(entry),
+            }
+        }
+        for (pos, c) in schema.columns.iter().enumerate() {
+            let ColumnType::Enum {
+                variants,
+                ordered: true,
+                ..
+            } = &c.ty
+            else {
+                continue;
+            };
+            let variants: std::sync::Arc<[String]> = variants.clone().into();
+            for row in &mut rows {
+                if let Some(Value::Enum(text)) = row.get(pos)
+                    && let Some(ranked) = OrderedEnum::new(variants.clone(), text)
+                {
+                    row[pos] = Value::OrderedEnum(ranked);
+                }
+            }
+        }
+        SourceTable {
+            key,
+            attrs,
+            rows,
+            origin: Some(schema.store.clone()),
+            windows: BTreeMap::new(),
+            reductions: BTreeMap::new(),
+        }
+    }
+
+    fn key_len(&self) -> usize {
+        self.key.len()
+    }
+
+    fn attr_position(&self, name: &str) -> Option<usize> {
+        self.attrs.iter().position(|c| c.name == name)
+    }
+
+    /// The same table in canonical column order: key columns, then
+    /// attributes, each by name, with every row permuted to match (ADR 0043
+    /// decision 4).  The order a view output presents, mirroring the
+    /// checker's `Content::canonical`.
+    fn canonical(mut self) -> SourceTable {
+        let nkeys = self.key.len();
+        let mut key: Vec<usize> = (0..nkeys).collect();
+        key.sort_by(|&a, &b| self.key[a].name.cmp(&self.key[b].name));
+        let mut attrs: Vec<usize> = (0..self.attrs.len()).collect();
+        attrs.sort_by(|&a, &b| self.attrs[a].name.cmp(&self.attrs[b].name));
+        let order: Vec<usize> = key
+            .iter()
+            .copied()
+            .chain(attrs.iter().map(|&a| nkeys + a))
+            .collect();
+        self.rows = self
+            .rows
+            .into_iter()
+            .map(|row| order.iter().map(|&p| row[p].clone()).collect())
+            .collect();
+        self.key = key.iter().map(|&a| self.key[a].clone()).collect();
+        self.attrs = attrs.iter().map(|&a| self.attrs[a].clone()).collect();
+        self
+    }
+
+    /// The rows permuted into the order of `key`, then `attrs`, for a table
+    /// that carries the same columns in another order.
+    fn rows_in_order(&self, key: &[Col], attrs: &[Col]) -> Result<Vec<Row>, EvalError> {
+        let own: Vec<&str> = self
+            .key
+            .iter()
+            .chain(&self.attrs)
+            .map(|c| c.name.as_str())
+            .collect();
+        let mut order = Vec::with_capacity(own.len());
+        for c in key.iter().chain(attrs) {
+            match own.iter().position(|n| *n == c.name) {
+                Some(p) => order.push(p),
+                None => return internal(format!("a table has no column `{}`", c.name)),
+            }
+        }
+        Ok(self
+            .rows
+            .iter()
+            .map(|row| order.iter().map(|&p| row[p].clone()).collect())
+            .collect())
+    }
+}
+
+/// A pipeline value: a single table, or the pair a `split` yields and a
+/// `union` consumes.  Mirrors the checker's `PipeTy`.
+#[derive(Clone, Debug)]
+enum TableVal {
+    Table(SourceTable),
+    Pair(SourceTable, SourceTable),
+}
+
+fn expect_table(v: TableVal) -> Result<SourceTable, EvalError> {
+    match v {
+        TableVal::Table(t) => Ok(t),
+        TableVal::Pair(..) => internal("expected a single table, found a pair"),
+    }
+}
+
+/// One output row of a `flat_map` body: named values in output-column order.
+type NamedRow = Vec<(String, Value)>;
+
+/// A scalar-expression value: a single [`Value`], a group's bag at one key,
+/// or a row/key record.
+#[derive(Clone, Debug)]
+enum RtVal {
+    V(Value),
+    Bag(Vec<Value>),
+    Rec(BTreeMap<String, RtVal>),
+}
+
+type Scope = BTreeMap<String, RtVal>;
+
+/// A grouping/join key value.  Index domains are key-eligible (equatable, so
+/// never `real`) and never missing, which is what makes this total order
+/// sound.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum KeyVal {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
+    match v {
+        Value::Int(i) => Ok(KeyVal::Int(*i)),
+        Value::Bool(b) => Ok(KeyVal::Bool(*b)),
+        Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
+            Ok(KeyVal::Text(s.clone()))
+        }
+        // A key is identified by equality, which is the text.
+        Value::OrderedEnum(e) => Ok(KeyVal::Text(e.text().to_string())),
+        Value::Real(_) => internal("a `real` value as a key"),
+        Value::Missing => internal("a missing value as a key"),
+    }
+}
+
+/// Evaluate a view plan over its sources, returning the materialized rows in
+/// the plan's column order (key columns, then attributes).
+pub fn eval_view(
+    plan: &ViewPlan,
+    sources: &BTreeMap<String, SourceTable>,
+    contracts: &Contracts,
+) -> Result<Vec<Row>, EvalError> {
+    align(plan, eval_view_table(plan, sources, contracts)?)
+}
+
+/// Evaluate a view plan to its table value, before alignment.  The value
+/// keeps the runtime's mirror of the checker's facts, which is what a view
+/// reading this one receives (ADR 0042 decision 3).
+fn eval_view_table(
+    plan: &ViewPlan,
+    sources: &BTreeMap<String, SourceTable>,
+    contracts: &Contracts,
+) -> Result<SourceTable, EvalError> {
+    let mut env: BTreeMap<String, TableVal> = sources
+        .iter()
+        .map(|(name, table)| (name.clone(), TableVal::Table(table.clone())))
+        .collect();
+    let mut result: Option<TableVal> = None;
+    let last = plan.body.stmts.len().saturating_sub(1);
+    for (i, stmt) in plan.body.stmts.iter().enumerate() {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let table = eval_pipeline(&env, contracts, value)?;
+                env.insert(name.name.clone(), table);
+            }
+            Stmt::LetPair {
+                left, right, value, ..
+            } => {
+                let TableVal::Pair(a, b) = eval_pipeline(&env, contracts, value)? else {
+                    return internal(
+                        "`let (a, b)` over a single table the checker should have rejected",
+                    );
+                };
+                for (name, side) in [(left, a), (right, b)] {
+                    if name.name != "_" {
+                        env.insert(name.name.clone(), TableVal::Table(side));
+                    }
+                }
+            }
+            Stmt::Expr(e) if i == last => result = Some(eval_pipeline(&env, contracts, e)?),
+            _ => return internal("view body statement the checker should have rejected"),
+        }
+    }
+    let Some(table) = result else {
+        return internal("view body without a trailing table expression");
+    };
+    Ok(expect_table(table)?.canonical())
+}
+
+/// Reorder a table's rows into the plan's output column order.  The checker
+/// derived the plan's columns from the same body, so this is normally the
+/// identity; a name mismatch is an internal error.
+fn align(plan: &ViewPlan, table: SourceTable) -> Result<Vec<Row>, EvalError> {
+    if table.rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let actual: Vec<&String> = table
+        .key
+        .iter()
+        .chain(table.attrs.iter())
+        .map(|c| &c.name)
+        .collect();
+    let expected: Vec<&String> = plan.columns.iter().map(|c| &c.name).collect();
+    // An ordered enum's rank is the evaluator's device; the rows leave as
+    // the variant text, like every enum value outside it.
+    let unrank = |v: Value| match v {
+        Value::OrderedEnum(e) => Value::Enum(e.text().to_string()),
+        other => other,
+    };
+    if actual == expected {
+        return Ok(table
+            .rows
+            .into_iter()
+            .map(|row| row.into_iter().map(unrank).collect())
+            .collect());
+    }
+    let mut positions = Vec::with_capacity(expected.len());
+    for name in &expected {
+        match actual.iter().position(|a| a == name) {
+            Some(pos) => positions.push(pos),
+            None => {
+                return internal(format!("view `{}` computed no column `{name}`", plan.name));
+            }
+        }
+    }
+    Ok(table
+        .rows
+        .into_iter()
+        .map(|row| positions.iter().map(|&p| unrank(row[p].clone())).collect())
+        .collect())
+}
+
+/// Evaluate a pipeline expression to a table value.  Mirrors the checker's
+/// `type_pipeline`.
+fn eval_pipeline(
+    env: &BTreeMap<String, TableVal>,
+    contracts: &Contracts,
+    expr: &Expr,
+) -> Result<TableVal, EvalError> {
+    match &expr.kind {
+        ExprKind::Name(name) => match env.get(name) {
+            Some(table) => Ok(table.clone()),
+            None => internal(format!("unknown source `{name}`")),
+        },
+        ExprKind::Tuple(items) if items.len() == 2 => {
+            let a = expect_table(eval_pipeline(env, contracts, &items[0])?)?;
+            let b = expect_table(eval_pipeline(env, contracts, &items[1])?)?;
+            Ok(TableVal::Pair(a, b))
+        }
+        ExprKind::Binary(BinOp::Pipe, lhs, rhs) => {
+            let input = eval_pipeline(env, contracts, lhs)?;
+            let (head, args) = flatten_app(rhs);
+            apply_op(env, contracts, head, &args, input)
+        }
+        ExprKind::App(..) => {
+            let (head, mut args) = flatten_app(expr);
+            let Some(last) = args.pop() else {
+                return internal("pipeline application without an input");
+            };
+            let input = eval_pipeline(env, contracts, last)?;
+            apply_op(env, contracts, head, &args, input)
+        }
+        _ => internal("expression is not a pipeline"),
+    }
+}
+
+/// Apply a pipeline stage to its input.  The establish stages (`assume`,
+/// `completeness_check`) are runtime identities: their facts are proven at
+/// compile time and trusted here (`ROADMAP.md` M2).
+fn apply_op(
+    env: &BTreeMap<String, TableVal>,
+    contracts: &Contracts,
+    head: &Expr,
+    args: &[&Expr],
+    input: TableVal,
+) -> Result<TableVal, EvalError> {
+    let ExprKind::Name(op) = &head.kind else {
+        return internal("pipeline stage without an operation name");
+    };
+    match op.as_str() {
+        "flat_map" => Ok(TableVal::Table(eval_flat_map(expect_table(input)?, args)?)),
+        "map_bags" => Ok(TableVal::Table(eval_map_bags(expect_table(input)?, args)?)),
+        "promote" => Ok(TableVal::Table(eval_promote(expect_table(input)?, args)?)),
+        "split" => eval_split(expect_table(input)?, args),
+        "union" => Ok(TableVal::Table(eval_bind(input)?)),
+        "lookup" => Ok(TableVal::Table(eval_join(
+            env,
+            expect_table(input)?,
+            args,
+            JoinKind::Left,
+        )?)),
+        "lookup_total" => Ok(TableVal::Table(eval_join(
+            env,
+            expect_table(input)?,
+            args,
+            JoinKind::Inner,
+        )?)),
+        "unpivot" => Ok(TableVal::Table(eval_unpivot(expect_table(input)?, args)?)),
+        "pivot" => Ok(TableVal::Table(eval_pivot(expect_table(input)?, args)?)),
+        // `assume { confined }` follows a `split` and passes its pair
+        // through (ADR 0048 decision 5); every other claim is about one
+        // table.  Claims are compile-time facts, so the data is unchanged.
+        "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
+        "assume" | "completeness_check" => Ok(TableVal::Table(expect_table(input)?)),
+        "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
+        "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
+        "closed" => Ok(TableVal::Table(eval_closed(
+            expect_table(input)?,
+            contracts,
+        )?)),
+        "last" => Ok(TableVal::Table(eval_last(expect_table(input)?, args)?)),
+        "dense" => Ok(TableVal::Table(eval_dense(
+            env,
+            contracts,
+            expect_table(input)?,
+            args,
+        )?)),
+        other => err(format!(
+            "`{other}` is not yet executable (docs/toolkit/04-processing-layer.md)"
+        )),
+    }
+}
+
+/// Extract a key-first lambda's parameter names and body (`arity` 1 or 2).
+fn lambda_parts<'a>(
+    args: &[&'a Expr],
+    arity: usize,
+) -> Result<(Vec<&'a str>, &'a Expr), EvalError> {
+    let [arg] = args else {
+        return internal("operation expects exactly a lambda argument");
+    };
+    let ExprKind::Lambda { params, body, .. } = &arg.kind else {
+        return internal("operation expects a lambda argument");
+    };
+    if params.len() != arity {
+        return internal("lambda with the wrong number of parameters");
+    }
+    Ok((params.iter().map(|p| p.name.as_str()).collect(), body))
+}
+
+/// Bind the key-first parameters over one row, skipping `_` (ADR 0015).
+fn row_scope(table: &SourceTable, kname: &str, rname: &str, row: &Row) -> Scope {
+    let (key, vals) = row.split_at(table.key_len());
+    let mut scope = Scope::new();
+    if kname != "_" {
+        scope.insert(kname.to_string(), record(&table.key, key));
+    }
+    if rname != "_" {
+        scope.insert(rname.to_string(), record(&table.attrs, vals));
+    }
+    scope
+}
+
+fn record(cols: &[Col], values: &[Value]) -> RtVal {
+    let mut fields = BTreeMap::new();
+    for (c, v) in cols.iter().zip(values.iter().cloned()) {
+        nest_insert(&mut fields, &c.name, RtVal::V(v));
+    }
+    RtVal::Rec(fields)
+}
+
+/// Insert a flat dotted column into a nested record (ADR 0032), mirroring
+/// the checker's presentation: `course.department.code` lands as `course`
+/// holding `department` holding `code`, so a member chain resolves one step
+/// at a time.  The resolver reserves a group's prefix, so a scalar column
+/// never collides with a group name.
+fn nest_insert(map: &mut BTreeMap<String, RtVal>, name: &str, v: RtVal) {
+    match name.split_once('.') {
+        None => {
+            map.insert(name.to_string(), v);
+        }
+        Some((head, rest)) => {
+            let entry = map
+                .entry(head.to_string())
+                .or_insert_with(|| RtVal::Rec(BTreeMap::new()));
+            let RtVal::Rec(sub) = entry else {
+                // Unreachable: the resolver reserves group prefixes.
+                return;
+            };
+            nest_insert(sub, rest, v);
+        }
+    }
+}
+
+/// Flatten a (possibly nested) row record back to dotted named values
+/// (ADR 0032).  Recursing in map order yields the flat names already
+/// sorted, because `.` orders below every identifier character; this is
+/// the order the checker's whole-row rule uses.
+fn flatten_rec(
+    prefix: &str,
+    fields: BTreeMap<String, RtVal>,
+    out: &mut Vec<(String, Value)>,
+) -> Result<(), EvalError> {
+    for (name, v) in fields {
+        let full = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}.{name}")
+        };
+        match v {
+            RtVal::V(v) => out.push((full, v)),
+            RtVal::Rec(sub) => flatten_rec(&full, sub, out)?,
+            RtVal::Bag(_) => return internal("a row field that is not a single value"),
+        }
+    }
+    Ok(())
+}
+
+/// The intake contracts and their watermarks, read once before evaluation
+/// and keyed by store (ADR 0037 decision 4, ADR 0041).
+///
+/// Reading them once per run is what makes a batch run deterministic and
+/// pure: two runs over the same database agree, and wall-clock time never
+/// enters the semantics.
+pub type Contracts = BTreeMap<String, Vec<(Lateness, Watermarks)>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instant_arithmetic_follows_the_torsor() {
+        // ADR 0036 decision 4 at runtime: difference is a seconds magnitude
+        // computed from an exact millisecond count, and translation is
+        // exact-or-error (decision 6).
+        let t = Value::Instant("2026-08-12T08:00:00.000Z".into());
+        let u = Value::Instant("2026-08-12T08:15:00.000Z".into());
+        assert_eq!(
+            arithmetic(BinOp::Sub, u.clone(), t.clone()),
+            Ok(Value::Real(900.0))
+        );
+        assert_eq!(
+            arithmetic(BinOp::Add, t.clone(), Value::Real(900.0)),
+            Ok(u.clone())
+        );
+        assert_eq!(
+            arithmetic(BinOp::Sub, u.clone(), Value::Real(900.0)),
+            Ok(t.clone())
+        );
+        // `t + (u - t) == u` across the whole representable range: the
+        // round-trip property decision 9 proves on the grid, exercised here
+        // through the one seconds<->milliseconds float conversion whose
+        // safety decision 6's bound states.
+        let first = Value::Instant("0001-01-01T00:00:00.000Z".into());
+        let last = Value::Instant("9999-12-31T23:59:59.999Z".into());
+        let diff = arithmetic(BinOp::Sub, last.clone(), first.clone()).expect("subtracts");
+        assert_eq!(arithmetic(BinOp::Add, first, diff), Ok(last));
+    }
+
+    #[test]
+    fn translation_is_exact_or_error() {
+        let t = Value::Instant("2026-08-12T08:00:00.000Z".into());
+        // A tenth of a millisecond is rejected, not rounded.
+        let e = arithmetic(BinOp::Add, t.clone(), Value::Real(0.0001)).expect_err("sub-ms");
+        assert!(e.message.contains("whole number of milliseconds"), "{e}");
+        // A translation past the representable range is an error, not a wrap.
+        let last = Value::Instant("9999-12-31T23:59:59.999Z".into());
+        let e = arithmetic(BinOp::Add, last, Value::Real(0.001)).expect_err("range");
+        assert!(e.message.contains("representable range"), "{e}");
+    }
+
+    /// Resolve a source and return its program (the test frontend).
+    fn program(src: &str) -> ResolvedProgram {
+        let tokens = mensura_syntax::tokenize(src).expect("should lex");
+        let parsed = mensura_syntax::parse(&tokens).expect("should parse");
+        mensura_types::resolve(&parsed).expect("should resolve")
+    }
+
+    const MACHINES: &str = r#"
+        import bag
+        unit Machine { id: string }
+        enum MachineStatus { "operational" "degraded" "failure" }
+        store machines {
+          unit { Machine }
+          attr {
+            status: MachineStatus
+            hours: int
+            last_service: date?
+          }
+        }
+    "#;
+
+    fn machine(id: &str, status: &str, hours: i64, last: Option<&str>) -> Row {
+        vec![
+            Value::String(id.into()),
+            Value::Enum(status.into()),
+            Value::Int(hours),
+            last.map_or(Value::Missing, |d| Value::Date(d.into())),
+        ]
+    }
+
+    /// Evaluate the (single) view of `stores + src_view` over the given rows
+    /// for the (single) store.
+    fn eval_over(stores: &str, src_view: &str, rows_by_store: &[(&str, Vec<Row>)]) -> Vec<Row> {
+        try_eval_over(stores, src_view, rows_by_store).expect("should evaluate")
+    }
+
+    fn try_eval_over(
+        stores: &str,
+        src_view: &str,
+        rows_by_store: &[(&str, Vec<Row>)],
+    ) -> Result<Vec<Row>, EvalError> {
+        try_eval_with(stores, src_view, rows_by_store, Contracts::new())
+    }
+
+    /// The same, with the intake contracts and watermarks a run would have
+    /// prefetched: what `closed` and `dense` read.
+    fn try_eval_with(
+        stores: &str,
+        src_view: &str,
+        rows_by_store: &[(&str, Vec<Row>)],
+        contracts: Contracts,
+    ) -> Result<Vec<Row>, EvalError> {
+        let src = format!("{stores}\n{src_view}");
+        let program = program(&src);
+        let plan = &program.views[0];
+        let mut sources = BTreeMap::new();
+        for (name, rows) in rows_by_store {
+            let schema = program
+                .schemas
+                .iter()
+                .find(|s| &s.store == name)
+                .expect("store in program");
+            sources.insert(
+                name.to_string(),
+                SourceTable::from_store(schema, rows.clone()),
+            );
+        }
+        eval_view(plan, &sources, &contracts)
+    }
+
+    fn eval(src_view: &str, rows: Vec<Row>) -> Vec<Row> {
+        eval_over(MACHINES, src_view, &[("machines", rows)])
+    }
+
+    #[test]
+    fn map_filters_by_returning_the_empty_collection() {
+        let rows = eval(
+            r#"view attention_needed {
+                 machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-01")),
+                machine("m2", "degraded", 20, None),
+                machine("m3", "failure", 30, None),
+            ],
+        );
+        // The whole-row body yields the attributes in checker (alphabetical)
+        // order: hours, last_service, status.
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m2".into()),
+                Value::Int(20),
+                Value::Missing,
+                Value::Enum("degraded".into()),
+            ]]
+        );
+    }
+
+    #[test]
+    fn a_spread_keeps_the_rest_and_an_override_replaces_its_column() {
+        // ADR 0043: `...r` expands to the row's fields, and the explicit
+        // `hours` replaces the spread's.  Column order carries no meaning
+        // (decision 4), so the view presents the canonical one: hours,
+        // last_service, status, twice.
+        let rows = eval(
+            r#"view mutated {
+                 machines |> flat_map |_, r| (.twice = r.hours * 2, .hours = r.hours + 1, ...r)
+               }"#,
+            vec![machine("m1", "degraded", 20, None)],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(21),
+                Value::Missing,
+                Value::Enum("degraded".into()),
+                Value::Int(40),
+            ]]
+        );
+        // Over no rows the output columns still derive, from the input's.
+        let none = eval(
+            r#"view mutated { machines |> flat_map |_, r| (.twice = r.hours * 2, ...r) }"#,
+            vec![],
+        );
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_spread_fiber_keeps_every_column_beside_a_window_value() {
+        // `...b` is one bag per column, zipped with the window value into
+        // one row per input row (ADR 0043 decision 2).
+        // The overridden `status` replaces the spread's, and the columns
+        // come out in canonical order: hours, last_service, status.
+        let rows = eval(
+            r#"view flagged {
+                 machines |> map_bags |_, b| (.status = map (|s| s == "degraded") b.status, ...b)
+               }"#,
+            vec![
+                machine("m1", "degraded", 20, None),
+                machine("m2", "operational", 10, Some("2026-01-01")),
+            ],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Int(20),
+                    Value::Missing,
+                    Value::Bool(true),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Int(10),
+                    Value::Date("2026-01-01".into()),
+                    Value::Bool(false),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_union_matches_columns_by_name() {
+        // ADR 0043 decision 4: the store lists (status, hours, last_service)
+        // and the spread row (hours, last_service, status), and each value
+        // still lands in its own column.
+        let rows = eval(
+            r#"view both {
+                 let later = machines |> flat_map |_, r| (.hours = r.hours + 1, ...r);
+                 (machines, later) |> union
+               }"#,
+            vec![machine("m1", "degraded", 20, None)],
+        );
+        let m1 = vec![
+            Value::String("m1".into()),
+            Value::Int(20),
+            Value::Missing,
+            Value::Enum("degraded".into()),
+        ];
+        let mut later = m1.clone();
+        later[1] = Value::Int(21);
+        assert_eq!(rows, vec![m1, later]);
+    }
+
+    #[test]
+    fn branches_written_in_different_orders_agree() {
+        let rows = eval(
+            r#"view flagged {
+                 machines |> flat_map |_, r| if r.hours > 15
+                                             then (.hot = true, ...r)
+                                             else (...r, .hot = false)
+               }"#,
+            vec![
+                machine("m1", "degraded", 20, None),
+                machine("m2", "operational", 10, None),
+            ],
+        );
+        // By name: hot, hours, last_service, status.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Bool(true),
+                    Value::Int(20),
+                    Value::Missing,
+                    Value::Enum("degraded".into()),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Bool(false),
+                    Value::Int(10),
+                    Value::Missing,
+                    Value::Enum("operational".into()),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn absence_absorbs_through_the_lifted_operators() {
+        // ADR 0039 decision 1 at runtime: a missing operand makes every
+        // lifted operator's result missing.  The columns come out by name
+        // (and_false, and_true, negated, same), and `and_false` pins the
+        // absorbing (not Kleene) reading: `false and missing` is missing.
+        let rows = eval(
+            r#"view lifted {
+                 machines |> flat_map |_, r| (
+                   .same = r.last_service == r.last_service,
+                   .and_true  = (r.hours > 0) and (r.last_service == r.last_service),
+                   .and_false = (r.hours < 0) and (r.last_service == r.last_service),
+                   .negated   = not (r.last_service == r.last_service)
+                 )
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-01")),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Missing,
+                    Value::Missing,
+                    Value::Missing,
+                    Value::Missing,
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_lifts_over_a_missing_value() {
+        // Regression: the conversion (then `to_real`) was already lifted in
+        // the checker, but the evaluator crashed on a missing operand before
+        // ADR 0039.
+        let rows = eval_over(
+            r#"
+                unit K { id: string }
+                store counts { unit { K } attr { n: int? } }
+            "#,
+            r#"view reals { counts |> flat_map |_, r| (.x = cast[real] r.n) }"#,
+            &[(
+                "counts",
+                vec![
+                    vec![Value::String("k1".into()), Value::Int(3)],
+                    vec![Value::String("k2".into()), Value::Missing],
+                ],
+            )],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::String("k1".into()), Value::Real(3.0)],
+                vec![Value::String("k2".into()), Value::Missing],
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_rounds_ties_by_its_mode() {
+        // ADR 0053, Decision 3: `round` is ties away from zero,
+        // `round_even` ties to even; the directed modes are the usual ones.
+        use CastMode::*;
+        let cases: [(f64, [i64; 5]); 7] = [
+            // x      floor ceil trunc round round_even
+            (2.5, [2, 3, 2, 3, 2]),
+            (-2.5, [-3, -2, -2, -3, -2]),
+            (0.5, [0, 1, 0, 1, 0]),
+            (-0.5, [-1, 0, 0, -1, 0]),
+            (1.5, [1, 2, 1, 2, 2]),
+            (2.4, [2, 3, 2, 2, 2]),
+            (-7.0, [-7, -7, -7, -7, -7]),
+        ];
+        for (x, want) in cases {
+            for (mode, n) in [Floor, Ceil, Trunc, Round, RoundEven].into_iter().zip(want) {
+                assert_eq!(
+                    real_to_int(x, mode).expect("in range"),
+                    Value::Int(n),
+                    "{mode:?} {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cast_exact_is_missing_unless_whole() {
+        assert_eq!(real_to_int(4.0, CastMode::Exact), Ok(Value::Int(4)));
+        assert_eq!(real_to_int(-0.0, CastMode::Exact), Ok(Value::Int(0)));
+        for x in [4.5, f64::NAN, f64::INFINITY, 1e300] {
+            assert_eq!(real_to_int(x, CastMode::Exact), Ok(Value::Missing), "{x}");
+        }
+    }
+
+    #[test]
+    fn cast_out_of_the_int_range_is_an_evaluation_error() {
+        // -2^63 is representable, 2^63 is not.
+        assert_eq!(
+            real_to_int(-9_223_372_036_854_775_808.0, CastMode::Floor),
+            Ok(Value::Int(i64::MIN))
+        );
+        for x in [
+            9_223_372_036_854_775_808.0,
+            -1e300,
+            f64::NAN,
+            f64::NEG_INFINITY,
+        ] {
+            let e = real_to_int(x, CastMode::Round).expect_err("out of range");
+            assert!(e.message.contains("outside the int range"), "{x}");
+        }
+    }
+
+    #[test]
+    fn cast_evaluates_in_a_view() {
+        // End to end: the parsed brackets reach the evaluator, a fallible
+        // cast yields missing, and a total one an int.
+        let rows = eval_over(
+            r#"
+                unit K { id: string }
+                store levels { unit { K } attr { x: real } }
+            "#,
+            r#"view ints {
+                 levels |> flat_map |_, r| (
+                   .exact = cast[int?, exact] r.x,
+                   .half  = r.x |> cast[int, round],
+                   .even  = cast[int, round_even] r.x,
+                   .back  = cast[real] (cast[int, floor] r.x)
+                 )
+               }"#,
+            &[(
+                "levels",
+                vec![
+                    vec![Value::String("a".into()), Value::Real(2.5)],
+                    vec![Value::String("b".into()), Value::Real(-3.0)],
+                ],
+            )],
+        );
+        // Attributes in alphabetical order: back, even, exact, half.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("a".into()),
+                    Value::Real(2.0),
+                    Value::Int(2),
+                    Value::Missing,
+                    Value::Int(3),
+                ],
+                vec![
+                    Value::String("b".into()),
+                    Value::Real(-3.0),
+                    Value::Int(-3),
+                    Value::Int(-3),
+                    Value::Int(-3),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_out_of_range_fails_the_view() {
+        let err = try_eval_over(
+            r#"
+                unit K { id: string }
+                store levels { unit { K } attr { x: real } }
+            "#,
+            r#"view ints { levels |> flat_map |_, r| (.n = cast[int, trunc] r.x) }"#,
+            &[(
+                "levels",
+                vec![vec![Value::String("a".into()), Value::Real(1e19)]],
+            )],
+        )
+        .expect_err("out of range");
+        assert!(
+            err.message.contains("outside the int range"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn coalesce_takes_the_present_value_or_the_default() {
+        // ADR 0039 decision 2 at runtime: `??` returns the left value when
+        // present and the default otherwise; an optional default keeps the
+        // chain optional, so a missing left and missing default stay missing.
+        let rows = eval(
+            r#"view svc {
+                 machines |> flat_map |_, r| (
+                   .svc  = r.last_service ?? r.last_service,
+                   .busy = (r.hours > 15) ?? false
+                 )
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-01")),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Bool(false),
+                    Value::Date("2026-01-01".into()),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Bool(true),
+                    Value::Missing,
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn map_computes_record_fields_in_canonical_order() {
+        // Written `twice` first, presented by name: flagged, twice.
+        let rows = eval(
+            r#"view doubled {
+                 machines |> flat_map |_, r| (.twice = r.hours * 2, .flagged = r.status != "operational")
+               }"#,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Bool(false),
+                    Value::Int(20)
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Bool(true),
+                    Value::Int(40)
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn let_bindings_chain_stages() {
+        let rows = eval(
+            r#"view chained {
+                 let flagged = machines |> flat_map |_, r| if r.last_service is missing then r else ();
+                 flagged |> flat_map |_, r| (.hours = r.hours)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-01")),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        assert_eq!(rows, vec![vec![Value::String("m2".into()), Value::Int(20)]]);
+    }
+
+    #[test]
+    fn empty_source_materializes_an_empty_view() {
+        let rows = eval(
+            r#"view attention_needed {
+                 machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+               }"#,
+            Vec::new(),
+        );
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn promote_promotes_a_column_into_the_key() {
+        let rows = eval(
+            r#"view keyed {
+                 machines |> promote hours |> flat_map |k, _| (.h = k.hours)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        // The promoted column joins the key, which the view presents by name
+        // (hours, id); the flat_map body reads it off `k` to prove it moved.
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Int(10), Value::String("m1".into()), Value::Int(10)],
+                vec![Value::Int(20), Value::String("m2".into()), Value::Int(20)],
+            ]
+        );
+    }
+
+    #[test]
+    fn map_bags_aggregates_one_row_per_key() {
+        // `flat_map` expands each row to two, then `map_bags` folds each group
+        // back to one aggregate row.  The expansion is complete by
+        // construction, a fact the checker cannot yet derive, so the reducer's
+        // ADR 0023 obligation is discharged with `assume`.
+        let rows = eval(
+            r#"view stats {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (.total = bag.sum b.hours, .n = #b, .worst = bag.max b.hours)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "degraded", 20, None),
+            ],
+        );
+        // By name: n, total, worst.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Int(2),
+                    Value::Int(20),
+                    Value::Int(10)
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Int(2),
+                    Value::Int(40),
+                    Value::Int(20)
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_qualified_module_reduction_runs_end_to_end() {
+        // ADR 0031, Decision 8: `bag.max` is a const binding in a bundled
+        // module, so this exercises the whole path at once -- the module's
+        // `fold `>>` (|v| v)` eta-expands to a closure at const evaluation,
+        // the checker applies it through a `Member` head, lowering
+        // beta-reduces the qualified call, and the runtime folds.
+        let rows = eval_over(
+            MACHINES,
+            r#"view summary {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (.hottest = bag.max b.hours, .total = bag.sum b.hours)
+               }"#,
+            &[("machines", vec![machine("m1", "operational", 10, None)])],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(10),
+                Value::Int(20),
+            ]]
+        );
+    }
+
+    #[test]
+    fn fold_reduces_a_projected_bag() {
+        // ADR 0031, Decision 4, backed by Stage 1 (`Mensura.foldBag`).
+        let rows = eval(
+            r#"view folded {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (
+                   .total = fold `+` (|v| v) b.hours,
+                   .biggest = fold `>>` (|v| v) b.hours,
+                   .sq = fold `+` (|v| v * v) b.hours
+                 )
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        // By name: biggest, sq, total.
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(10),
+                Value::Int(200),
+                Value::Int(20),
+            ]]
+        );
+    }
+
+    #[test]
+    fn fold_over_the_fiber_sees_whole_rows() {
+        // ADR 0029's headline example: the mapper's element is a *row*, which
+        // needs the fiber transposed out of the columnar group.
+        let rows = eval(
+            r#"view folded {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (.total = fold `+` (|r| r.hours * 2) b)
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        assert_eq!(rows, vec![vec![Value::String("m1".into()), Value::Int(40)]]);
+    }
+
+    #[test]
+    fn map_projects_and_computes() {
+        // Decision 3: `map (|r| r.x) b` is `b.x`, and a computed bag is a
+        // window value, so the result is one row per member.
+        let rows = eval(
+            r#"view mapped {
+                 let doubled = machines |> flat_map |_, r| (r, r);
+                 doubled |> map_bags |_, b| (.h = map (|r| r.hours * 3) b)
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::String("m1".into()), Value::Int(30)],
+                vec![Value::String("m1".into()), Value::Int(30)],
+            ]
+        );
+    }
+
+    #[test]
+    fn cardinality_of_the_fiber_counts_the_groups_rows() {
+        // ADR 0031, Decision 1's headline: `#b` is the group's row count, and
+        // it agrees with its defining fold `fold `+` (|_| 1) b`.
+        let rows = eval(
+            r#"view counted {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (.rows = #b, .via_fold = fold `+` (|_| 1) b)
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(2),
+                Value::Int(2)
+            ]]
+        );
+    }
+
+    #[test]
+    fn cardinality_counts_a_missing_value_row() {
+        // The mapper discards the element, so a row whose column is missing
+        // still counts.  This is the one place `#` differs from the value
+        // reductions, which demand a total bag.  Counting the present values
+        // is `bag.count_known` (ADR 0052), which agrees with its definition.
+        let rows = eval(
+            r#"view counted {
+                 machines |> assume { complete } |> map_bags |_, b| (
+                   .n = #b,
+                   .known = bag.count_known b.last_service,
+                   .spelled = fold `+` (|r| if r.last_service is known then 1 else 0) b)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "operational", 10, Some("2026-01-05")),
+            ],
+        );
+        // By name: known, n, spelled.
+        let row = |id: &str, known: i64| {
+            vec![
+                Value::String(id.into()),
+                Value::Int(known),
+                Value::Int(1),
+                Value::Int(known),
+            ]
+        };
+        assert_eq!(rows, vec![row("m1", 0), row("m2", 1)]);
+    }
+
+    #[test]
+    fn count_if_and_count_true_count_satisfying_values() {
+        // `bag.count_if p` counts the values satisfying `p`, over a projection
+        // or the rows themselves, and `bag.count_true` the true values of a
+        // `bool` bag; each agrees with its definition written out.  Doubling
+        // every row makes a count of 2 distinguishable from a truth test.
+        let rows = eval(
+            r#"view counted {
+                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
+                 doubled |> map_bags |_, b| (
+                   .long = bag.count_if (|h| h > 20) b.hours,
+                   .serviced = bag.count_if (|r| r.last_service is known) b,
+                   .long_true = bag.count_true (map (|h| h > 20) b.hours),
+                   .spelled = fold `+` (|h| if h > 20 then 1 else 0) b.hours)
+               }"#,
+            vec![
+                machine("m1", "operational", 10, Some("2026-01-05")),
+                machine("m2", "degraded", 30, None),
+            ],
+        );
+        // By name: long, long_true, serviced, spelled.
+        let row = |id: &str, long: i64, serviced: i64| {
+            vec![
+                Value::String(id.into()),
+                Value::Int(long),
+                Value::Int(long),
+                Value::Int(serviced),
+                Value::Int(long),
+            ]
+        };
+        assert_eq!(rows, vec![row("m1", 0, 2), row("m2", 2, 0)]);
+    }
+
+    #[test]
+    fn min_max_and_the_tacks_evaluate() {
+        // ADR 0031, Decision 6.  `<<`/`>>` return an operand under the same
+        // total order the comparisons use; the tacks return their named side.
+        let rows = eval(
+            r#"view clamped {
+                 machines |> flat_map |_, r| ((
+                   .lo = r.hours << 15,
+                   .hi = r.hours >> 15,
+                   .left = r.hours <: 99,
+                   .right = r.hours :> 99
+                 ))
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        // By name: hi, left, lo, right.
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(15),
+                Value::Int(10),
+                Value::Int(10),
+                Value::Int(99),
+            ]]
+        );
+    }
+
+    /// An ordered enum whose declaration order is not its text order: as
+    /// strings, `"high" < "low" < "medium"`.  Every assertion below would
+    /// come out differently under text comparison (ADR 0055 decision 4).
+    const REPORTS: &str = r#"
+        import bag
+        import series
+        enum Severity ordered { "low" "medium" "high" }
+        unit Report { team: string  id: string }
+        registry reports {
+          unit { Report }
+          attr { severity: Severity  note: string }
+        }
+    "#;
+
+    fn report(team: &str, id: &str, severity: &str, note: &str) -> Row {
+        vec![
+            Value::String(team.into()),
+            Value::String(id.into()),
+            Value::Enum(severity.into()),
+            Value::String(note.into()),
+        ]
+    }
+
+    fn reports() -> Vec<(&'static str, Vec<Row>)> {
+        vec![(
+            "reports",
+            vec![
+                report("a", "1", "medium", "a-medium"),
+                report("a", "2", "high", "a-high"),
+                report("a", "3", "low", "a-low"),
+                report("b", "4", "medium", "b-medium"),
+            ],
+        )]
+    }
+
+    #[test]
+    fn an_ordered_enum_compares_by_declaration_position() {
+        let rows = eval_over(
+            REPORTS,
+            r#"view graded {
+                 reports |> flat_map |_, r| ((
+                   .serious = r.severity >= "medium",
+                   .above = r.severity > "low",
+                   .capped = r.severity << "medium",
+                   .floored = r.severity >> "medium"
+                 ))
+               }"#,
+            &reports(),
+        );
+        let e = |s: &str| Value::Enum(s.into());
+        let t = |s: &str| Value::String(s.into());
+        // Canonical order: the key (id, team), then by name: above, capped,
+        // floored, serious.  The enum results leave the evaluator as their
+        // variant text.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    t("1"),
+                    t("a"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("medium"),
+                    Value::Bool(true),
+                ],
+                vec![
+                    t("2"),
+                    t("a"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("high"),
+                    Value::Bool(true),
+                ],
+                vec![
+                    t("3"),
+                    t("a"),
+                    Value::Bool(false),
+                    e("low"),
+                    e("medium"),
+                    Value::Bool(false),
+                ],
+                vec![
+                    t("4"),
+                    t("b"),
+                    Value::Bool(true),
+                    e("medium"),
+                    e("medium"),
+                    Value::Bool(true),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ordered_enum_reduces_scans_and_picks_by_declaration_position() {
+        let e = |s: &str| Value::Enum(s.into());
+        let t = |s: &str| Value::String(s.into());
+        // `bag.max`/`bag.min`: text order would give "medium" and "high".
+        let extremes = eval_over(
+            REPORTS,
+            r#"view extremes {
+                 reports |> demote id
+                         |> assume { complete }
+                         |> map_bags |_, b| (.worst = bag.max b.severity, .mildest = bag.min b.severity)
+               }"#,
+            &reports(),
+        );
+        assert_eq!(
+            extremes,
+            vec![
+                vec![t("a"), e("low"), e("high")],
+                vec![t("b"), e("medium"), e("medium")],
+            ]
+        );
+        // `last` keeps the most severe report of each team, `last (desc ..)`
+        // the mildest.  Severities are distinct within a team here, which
+        // `assume { arranged }` claims.
+        let pick = |direction: &str| {
+            eval_over(
+                REPORTS,
+                &format!(
+                    "view picked {{
+                       reports |> demote id
+                               |> assume {{ complete }}
+                               |> assume {{ arranged }}
+                               |> last {direction}
+                     }}"
+                ),
+                &reports(),
+            )
+        };
+        // The key, then by name: team, id, note, severity.
+        assert_eq!(
+            pick("severity"),
+            vec![
+                vec![t("a"), t("2"), t("a-high"), e("high")],
+                vec![t("b"), t("4"), t("b-medium"), e("medium")],
+            ]
+        );
+        assert_eq!(
+            pick("(desc severity)"),
+            vec![
+                vec![t("a"), t("3"), t("a-low"), e("low")],
+                vec![t("b"), t("4"), t("b-medium"), e("medium")],
+            ]
+        );
+        // A scan ordered by severity: the first value under the order is the
+        // mildest report's note, the last value the most severe one's.
+        let bracket = eval_over(
+            REPORTS,
+            r#"view bracket {
+                 reports |> demote id
+                         |> assume { arranged }
+                         |> map_bags |_, b| (
+                           .mildest = series.first_value (|r| r.note) (|r| r.severity) b,
+                           .worst = series.last_value (|r| r.note) (|r| r.severity) b
+                         )
+               }"#,
+            &reports(),
+        );
+        let team_a: Vec<&Row> = bracket.iter().filter(|r| r[0] == t("a")).collect();
+        assert_eq!(team_a.len(), 3);
+        for row in team_a {
+            assert_eq!(row[1], t("a-low"), "first under the order: {row:?}");
+            assert_eq!(row[2], t("a-high"), "last under the order: {row:?}");
+        }
+    }
+
+    #[test]
+    fn map_bags_windows_one_row_per_member() {
+        let rows = eval(
+            r#"view windowed {
+                 let doubled = machines |> flat_map |_, r| (r, r);
+                 doubled |> map_bags |_, b| (.h = cast[real] b.hours)
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::String("m1".into()), Value::Real(10.0)],
+                vec![Value::String("m1".into()), Value::Real(10.0)],
+            ]
+        );
+    }
+
+    #[test]
+    fn split_and_bind_reconstruct_the_table() {
+        let rows = eval(
+            r#"view roundtrip {
+                 let parts = machines |> split |k| k.id == "m1";
+                 parts |> union
+               }"#,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "degraded", 20, None),
+                machine("m3", "failure", 30, None),
+            ],
+        );
+        // The matching side comes first, then the rest, in input order.
+        let ids: Vec<&Value> = rows.iter().map(|r| &r[0]).collect();
+        assert_eq!(
+            ids,
+            vec![
+                &Value::String("m1".into()),
+                &Value::String("m2".into()),
+                &Value::String("m3".into()),
+            ]
+        );
+        assert_eq!(rows.len(), 3);
+    }
+
+    fn split_side_ids(body: &str) -> Vec<Value> {
+        let rows = eval(
+            body,
+            vec![
+                machine("m1", "operational", 10, None),
+                machine("m2", "degraded", 20, None),
+                machine("m3", "failure", 30, None),
+            ],
+        );
+        rows.into_iter().map(|r| r[0].clone()).collect()
+    }
+
+    #[test]
+    fn let_pair_binds_each_side_of_a_split() {
+        // ADR 0047: the first name is the predicate's side, the second the rest.
+        let matching = split_side_ids(
+            r#"view matching {
+                 let (hit, miss) = machines |> split |k| k.id == "m1";
+                 hit
+               }"#,
+        );
+        assert_eq!(matching, vec![Value::String("m1".into())]);
+        let rest = split_side_ids(
+            r#"view rest {
+                 let (_, miss) = machines |> split |k| k.id == "m1";
+                 miss
+               }"#,
+        );
+        assert_eq!(
+            rest,
+            vec![Value::String("m2".into()), Value::String("m3".into())]
+        );
+    }
+
+    #[test]
+    fn assume_confined_passes_the_pair_through() {
+        // ADR 0048 decision 5: a claim changes no data.
+        let ids = split_side_ids(
+            r#"view claimed {
+                 let (hit, _) = machines |> split |k| k.id == "m1"
+                                         |> assume { confined };
+                 hit
+               }"#,
+        );
+        assert_eq!(ids, vec![Value::String("m1".into())]);
+    }
+
+    #[test]
+    fn destructured_sides_recombine() {
+        let ids = split_side_ids(
+            r#"view roundtrip {
+                 let (a, b) = machines |> split |k| k.id == "m2";
+                 (b, a) |> union
+               }"#,
+        );
+        assert_eq!(ids.len(), 3);
+    }
+
+    const FLEET: &str = r#"
+        unit Machine { id: string }
+        unit Site { code: string }
+        store sites {
+          unit { Site }
+          attr { region: string }
+        }
+        store machines {
+          unit { Machine }
+          attr {
+            site: string
+            hours: int
+          }
+        }
+    "#;
+
+    fn fleet_rows() -> Vec<(&'static str, Vec<Row>)> {
+        vec![
+            (
+                "sites",
+                vec![vec![
+                    Value::String("s1".into()),
+                    Value::String("north".into()),
+                ]],
+            ),
+            (
+                "machines",
+                vec![
+                    vec![
+                        Value::String("m1".into()),
+                        Value::String("s1".into()),
+                        Value::Int(10),
+                    ],
+                    vec![
+                        Value::String("m2".into()),
+                        Value::String("sX".into()),
+                        Value::Int(20),
+                    ],
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn lookup_keeps_unmatched_rows_with_missing() {
+        let rows = eval_over(
+            FLEET,
+            r#"view located { machines |> lookup sites |_, r| (.code = r.site) }"#,
+            &fleet_rows(),
+        );
+        // By name: hours, region, site.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Int(10),
+                    Value::String("north".into()),
+                    Value::String("s1".into()),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Int(20),
+                    Value::Missing,
+                    Value::String("sX".into()),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn lookup_by_a_composite_key_and_by_a_reference() {
+        let stores = r#"
+            unit Site { code: string }
+            unit Slot { code: string  day: int }
+            unit Visit { site: Site  day: int }
+            store sites { unit { Site }  attr { region: string } }
+            store slots { unit { Slot }  attr { crew: int } }
+            store visits {
+              unit { Visit }
+              domain { site: sites }
+              attr { note: string }
+            }
+        "#;
+        let data = vec![
+            (
+                "sites",
+                vec![
+                    vec![Value::String("s1".into()), Value::String("north".into())],
+                    vec![Value::String("s2".into()), Value::String("south".into())],
+                ],
+            ),
+            (
+                "slots",
+                vec![
+                    vec![Value::String("s1".into()), Value::Int(1), Value::Int(3)],
+                    vec![Value::String("s1".into()), Value::Int(2), Value::Int(5)],
+                ],
+            ),
+            (
+                "visits",
+                vec![
+                    vec![
+                        Value::String("s1".into()),
+                        Value::Int(2),
+                        Value::String("a".into()),
+                    ],
+                    vec![
+                        Value::String("s2".into()),
+                        Value::Int(1),
+                        Value::String("b".into()),
+                    ],
+                ],
+            ),
+        ];
+        // Two key fields, matched by name: only (s1, 2) has a slot.  Rows
+        // come back in canonical column order (`day` before `site.code`).
+        let rows = eval_over(
+            stores,
+            r#"view crewed {
+              visits |> lookup_total slots |k, _| (.day = k.day, .code = k.site.code)
+            }"#,
+            &data,
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::Int(2),
+                Value::String("s1".into()),
+                Value::Int(5),
+                Value::String("a".into()),
+            ]]
+        );
+        // A reference is the record of its unit's key.
+        let rows = eval_over(
+            stores,
+            r#"view regions { visits |> lookup_total sites |k, _| k.site }"#,
+            &data,
+        );
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(&Value::String("south".into())))
+        );
+    }
+
+    #[test]
+    fn lookup_total_drops_unmatched_rows() {
+        let rows = eval_over(
+            FLEET,
+            r#"view located { machines |> lookup_total sites |_, r| (.code = r.site) }"#,
+            &fleet_rows(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], Value::String("m1".into()));
+        // By name: hours, region, site.
+        assert_eq!(rows[0][2], Value::String("north".into()));
+    }
+
+    #[test]
+    fn lookup_into_a_bag_adds_one_row_per_match() {
+        let stores = format!(
+            "{FLEET}
+            store site_log {{
+              unit {{ Site }}
+              attr* {{ note: string }}
+            }}"
+        );
+        let mut data = fleet_rows();
+        data.push((
+            "site_log",
+            vec![
+                vec![Value::String("s1".into()), Value::String("a".into())],
+                vec![Value::String("s1".into()), Value::String("b".into())],
+            ],
+        ));
+        let rows = eval_over(
+            &stores,
+            r#"view logged { machines |> lookup site_log |_, r| (.code = r.site) }"#,
+            &data,
+        );
+        // `m1` matches both notes; `m2` matches none and keeps one row.
+        // By name: hours, note, site.
+        let notes: Vec<_> = rows.iter().map(|r| (r[0].clone(), r[2].clone())).collect();
+        assert_eq!(
+            notes,
+            vec![
+                (Value::String("m1".into()), Value::String("a".into())),
+                (Value::String("m1".into()), Value::String("b".into())),
+                (Value::String("m2".into()), Value::Missing),
+            ]
+        );
+        let total = eval_over(
+            &stores,
+            r#"view logged { machines |> lookup_total site_log |_, r| (.code = r.site) }"#,
+            &data,
+        );
+        assert_eq!(total.len(), 2);
+    }
+
+    const READINGS: &str = r#"
+        unit Slot { ts: int }
+        store readings {
+          unit { Slot }
+          attr {
+            temperature: real
+            humidity: real
+          }
+        }
+    "#;
+
+    #[test]
+    fn unpivot_folds_all_attributes_and_drops_missing_cells() {
+        let rows = eval_over(
+            SPARSE_READINGS,
+            r#"view long { readings |> unpivot metric reading }"#,
+            &[(
+                "readings",
+                vec![
+                    vec![Value::Int(1), Value::Real(20.0), Value::Real(30.0)],
+                    vec![Value::Int(2), Value::Real(21.0), Value::Missing],
+                ],
+            )],
+        );
+        // The missing humidity cell at ts=2 yields no row (drop semantics),
+        // so the value column is total.  The key presents by name: metric,
+        // ts.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::Enum("temperature".into()),
+                    Value::Int(1),
+                    Value::Real(20.0)
+                ],
+                vec![
+                    Value::Enum("humidity".into()),
+                    Value::Int(1),
+                    Value::Real(30.0)
+                ],
+                vec![
+                    Value::Enum("temperature".into()),
+                    Value::Int(2),
+                    Value::Real(21.0)
+                ],
+            ]
+        );
+    }
+
+    const SPARSE_READINGS: &str = r#"
+        unit Slot { ts: int }
+        store readings {
+          unit { Slot }
+          attr {
+            temperature: real
+            humidity: real?
+          }
+        }
+    "#;
+
+    #[test]
+    fn pivot_inverts_unpivot_including_missing_cells() {
+        // The round trip (`pivot_unpivotDrop`): the absent long row at
+        // (ts=2, humidity) comes back as the missing cell it encoded.
+        let rows = eval_over(
+            SPARSE_READINGS,
+            r#"view wide { readings |> unpivot metric reading |> pivot metric reading }"#,
+            &[(
+                "readings",
+                vec![
+                    vec![Value::Int(1), Value::Real(20.0), Value::Real(30.0)],
+                    vec![Value::Int(2), Value::Real(21.0), Value::Missing],
+                ],
+            )],
+        );
+        // By name: humidity, temperature.
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Int(1), Value::Real(30.0), Value::Real(20.0)],
+                vec![Value::Int(2), Value::Missing, Value::Real(21.0)],
+            ]
+        );
+    }
+
+    #[test]
+    fn pivot_gathers_each_residual_fiber_into_one_wide_row() {
+        // Two long rows per slot gather into one wide row; keys come out in
+        // key order, like `map_bags`'s groups.
+        let rows = eval_over(
+            READINGS,
+            r#"view wide { readings |> unpivot metric reading |> pivot metric reading }"#,
+            &[(
+                "readings",
+                vec![
+                    vec![Value::Int(2), Value::Real(21.0), Value::Real(31.0)],
+                    vec![Value::Int(1), Value::Real(20.0), Value::Real(30.0)],
+                ],
+            )],
+        );
+        // By name: humidity, temperature.
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Int(1), Value::Real(30.0), Value::Real(20.0)],
+                vec![Value::Int(2), Value::Real(31.0), Value::Real(21.0)],
+            ]
+        );
+    }
+
+    /// A history keyed by `(machine, taken_at)`: the shape whose grading
+    /// survives `demote` (ADR 0024).
+    const HISTORY: &str = r#"
+        unit Sample {
+          machine: string
+          taken_at: date
+        }
+        store history {
+          unit { Sample }
+          attr { temperature: real }
+        }
+    "#;
+
+    #[test]
+    fn demote_moves_key_columns_into_the_attributes() {
+        // `demote c a` moves both columns out of the key and into the
+        // attributes, as the checker's `op_demote` types them (ADR 0024
+        // section 3).  The view presents canonical order: key b, then a, c,
+        // x (ADR 0043 decision 4).
+        let rows = eval_over(
+            r#"
+                unit Triple {
+                  a: string
+                  b: string
+                  c: string
+                }
+                store t {
+                  unit { Triple }
+                  attr { x: int }
+                }
+            "#,
+            r#"view coarse { t |> demote c a }"#,
+            &[(
+                "t",
+                vec![vec![
+                    Value::String("a1".into()),
+                    Value::String("b1".into()),
+                    Value::String("c1".into()),
+                    Value::Int(7),
+                ]],
+            )],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("b1".into()),
+                Value::String("a1".into()),
+                Value::String("c1".into()),
+                Value::Int(7),
+            ]]
+        );
+    }
+
+    #[test]
+    fn promote_then_demote_restores_the_rows() {
+        // The exact round trip is the identity on the rows (`demote_promote`),
+        // presented in canonical order: hours, last_service, status.
+        let rows = eval(
+            r#"view same {
+                 machines |> promote hours |> demote hours
+               }"#,
+            vec![machine("m1", "operational", 10, None)],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("m1".into()),
+                Value::Int(10),
+                Value::Missing,
+                Value::Enum("operational".into()),
+            ]]
+        );
+    }
+
+    #[test]
+    fn demote_then_promote_is_the_identity() {
+        // The other round-trip order (`promote_demote`): the demoted column
+        // is the last attribute, so promoting it back restores the source
+        // exactly, column order included.
+        let source = vec![
+            vec![
+                Value::String("m1".into()),
+                Value::Date("2026-01-01".into()),
+                Value::Real(300.0),
+            ],
+            vec![
+                Value::String("m1".into()),
+                Value::Date("2026-01-02".into()),
+                Value::Real(302.5),
+            ],
+        ];
+        let rows = eval_over(
+            HISTORY,
+            r#"view same { history |> demote taken_at |> promote taken_at }"#,
+            &[("history", source.clone())],
+        );
+        assert_eq!(rows, source);
+    }
+
+    /// The stride grid of ADR 0037 decision 1: window starts are the
+    /// multiples of `stride` anchored at the domain's zero, and a point
+    /// lands in every window `w` with `w <= p < w + size`.  Mirrors
+    /// `Mensura.Units.Instant.mem_windowStarts`.
+    #[test]
+    fn dense_aligns_the_grid_at_both_ends() {
+        // The lower bound rounds *up* to a slot, so the window that merely
+        // contains it is excluded: part of it precedes the entity's history
+        // (ADR 0038 decision 3).
+        assert_eq!(first_full_slot(0, 15), 0);
+        assert_eq!(first_full_slot(1, 15), 15);
+        assert_eq!(first_full_slot(15, 15), 15);
+        // Pre-epoch bounds align the same way, by euclidean division.
+        assert_eq!(first_full_slot(-1, 15), 0);
+        assert_eq!(first_full_slot(-15, 15), -15);
+        assert_eq!(first_full_slot(-16, 15), -15);
+        // The upper bound is `closed`'s own predicate, floored to the grid:
+        // the largest slot with `slot + size + lateness <= effective`.
+        assert_eq!(last_closed_slot(100, 15, 10, 15), 75);
+        assert_eq!(last_closed_slot(40, 15, 10, 15), 15);
+        assert_eq!(last_closed_slot(25, 15, 10, 15), 0);
+        assert_eq!(last_closed_slot(24, 15, 10, 15), -15);
+    }
+
+    /// `dense` completes the grid the reduction left holes in, including for
+    /// a machine that never reported at all (ADR 0038's motivating case).
+    #[test]
+    fn dense_fills_the_closed_grid() {
+        const FLEET: &str = r#"
+            import bag
+            import si
+            unit Machine { machine_id: string }
+            store machines { unit { Machine } attr { activated: instant } }
+            unit Reading { machine_id: string  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real }
+              lateness { taken_at: 10.0 * si.minute }
+            }
+        "#;
+        let ms = |at: &str| temporal::instant_to_ms(at).expect("an instant");
+        // One watermark per grain, raised by a declared floor (ADR 0041):
+        // the floor is what lets `M-19`, which never reported, have closed
+        // windows at all.
+        let mut observed = BTreeMap::new();
+        observed.insert(vec!["M-07".to_string()], ms("2026-08-10T10:41:00.000Z"));
+        let mut contracts = Contracts::new();
+        contracts.insert(
+            "readings".to_string(),
+            vec![(
+                Lateness {
+                    column: "taken_at".to_string(),
+                    bound: 600_000,
+                    grain: vec!["machine_id".to_string()],
+                    span: mensura_syntax::Span::new(0, 0),
+                },
+                Watermarks::new(observed, Some(ms("2026-08-10T10:41:00.000Z"))),
+            )],
+        );
+        let mut rows = try_eval_with(
+            FLEET,
+            r#"view sensor_health {
+                 readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
+                          |> demote taken_at
+                          |> closed
+                          |> map_bags |k, b| (.n = #b,
+                                              .hot = bag.count_if (|t| t > 300.0) b.temperature,
+                                              .peak = bag.max b.temperature)
+                          |> dense w machines activated
+               }"#,
+            &[
+                (
+                    "machines",
+                    vec![
+                        vec![
+                            Value::String("M-07".into()),
+                            Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                        ],
+                        vec![
+                            Value::String("M-19".into()),
+                            Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                        ],
+                    ],
+                ),
+                (
+                    "readings",
+                    vec![vec![
+                        Value::String("M-07".into()),
+                        Value::Instant("2026-08-10T10:07:31.221Z".into()),
+                        Value::Real(351.2),
+                    ]],
+                ),
+            ],
+            contracts,
+        )
+        .expect("should evaluate");
+        rows.sort_by_key(|r| (r[0].grain_key(), r[1].grain_key()));
+        // Two closed slots per machine (10:00 and 10:15, since 10:30 is not
+        // yet final at a 10:41 watermark), and four rows where the reduction
+        // produced one.  `n` fills with `+`'s identity, which is true: zero
+        // readings were reduced.  `hot` is `bag.count_if`, a fold at `+` once
+        // its predicate is applied, so it fills with `0` too: no reading in an
+        // empty window was hot.  `peak` has no identity to fill from, so it
+        // is absent, and that absence is what distinguishes a silent
+        // interval from a cold one.
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::String("M-07".into()),
+                    Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                    Value::Int(1),
+                    Value::Int(1),
+                    Value::Real(351.2),
+                ],
+                vec![
+                    Value::String("M-07".into()),
+                    Value::Instant("2026-08-10T10:15:00.000Z".into()),
+                    Value::Int(0),
+                    Value::Int(0),
+                    Value::Missing,
+                ],
+                vec![
+                    Value::String("M-19".into()),
+                    Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                    Value::Int(0),
+                    Value::Int(0),
+                    Value::Missing,
+                ],
+                vec![
+                    Value::String("M-19".into()),
+                    Value::Instant("2026-08-10T10:15:00.000Z".into()),
+                    Value::Int(0),
+                    Value::Int(0),
+                    Value::Missing,
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn window_starts_follow_the_stride_grid() {
+        // Tumbling (`stride == size`): exactly one window per point.
+        assert_eq!(window_starts(0, 15, 15), vec![0]);
+        assert_eq!(window_starts(7, 15, 15), vec![0]);
+        assert_eq!(window_starts(15, 15, 15), vec![15]);
+        // Overlapping: `size / stride` windows contain the point.
+        assert_eq!(window_starts(15, 15, 5), vec![5, 10, 15]);
+        assert_eq!(window_starts(0, 15, 5), vec![-10, -5, 0]);
+        // A stride wider than the size leaves gaps, and a point in one
+        // lands in no window at all (legal, and occasionally wanted).
+        assert_eq!(window_starts(10, 5, 15), Vec::<i64>::new());
+        assert_eq!(window_starts(15, 5, 15), vec![15]);
+        // The left edge is inclusive and the right edge is exclusive, which
+        // is what makes a closed window's boundary row safe.
+        assert_eq!(window_starts(14, 15, 15), vec![0]);
+    }
+
+    /// `last p` keeps one row per fiber, the one with the maximal point
+    /// (ADR 0037 decision 7).  A reduction, so the output is one row per
+    /// key rather than one per input row.
+    #[test]
+    fn last_keeps_the_maximal_point_row() {
+        const HISTORY: &str = r#"
+            unit Reading { machine_id: string  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real }
+            }
+        "#;
+        let reading = |m: &str, at: &str, t: f64| -> Row {
+            vec![
+                Value::String(m.into()),
+                Value::Instant(at.into()),
+                Value::Real(t),
+            ]
+        };
+        let rows = eval_over(
+            HISTORY,
+            r#"view newest {
+                 readings |> demote taken_at |> assume { complete } |> last taken_at
+               }"#,
+            &[(
+                "readings",
+                vec![
+                    // Deliberately out of order, and interleaved across two
+                    // machines: the argmax is per fiber, not global.
+                    reading("m1", "2026-08-10T10:00:00.000Z", 300.0),
+                    reading("m2", "2026-08-10T12:00:00.000Z", 310.0),
+                    reading("m1", "2026-08-10T11:00:00.000Z", 305.0),
+                    reading("m2", "2026-08-10T09:00:00.000Z", 295.0),
+                ],
+            )],
+        );
+        assert_eq!(
+            rows,
+            vec![
+                // The view presents canonical order (ADR 0043 decision 4):
+                // (machine_id, taken_at, temperature).
+                vec![
+                    Value::String("m1".into()),
+                    Value::Instant("2026-08-10T11:00:00.000Z".into()),
+                    Value::Real(305.0),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Instant("2026-08-10T12:00:00.000Z".into()),
+                    Value::Real(310.0),
+                ],
+            ]
+        );
+        // The marked point is the argmin over the same data: one comparison
+        // flip, the same operation at the dual order.
+        let oldest = eval_over(
+            HISTORY,
+            r#"view first_reading {
+                 readings |> demote taken_at
+                          |> assume { complete }
+                          |> last (desc taken_at)
+               }"#,
+            &[(
+                "readings",
+                vec![
+                    reading("m1", "2026-08-10T10:00:00.000Z", 300.0),
+                    reading("m2", "2026-08-10T12:00:00.000Z", 310.0),
+                    reading("m1", "2026-08-10T11:00:00.000Z", 305.0),
+                    reading("m2", "2026-08-10T09:00:00.000Z", 295.0),
+                ],
+            )],
+        );
+        assert_eq!(
+            oldest,
+            vec![
+                vec![
+                    Value::String("m1".into()),
+                    Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                    Value::Real(300.0),
+                ],
+                vec![
+                    Value::String("m2".into()),
+                    Value::Instant("2026-08-10T09:00:00.000Z".into()),
+                    Value::Real(295.0),
+                ],
+            ]
+        );
+    }
+
+    /// `series.first_value` and `series.last_value` are one scan at keep-left
+    /// under the two orders: every row of a fiber sees the fiber's first and
+    /// last value, so the two columns are constant across a machine and
+    /// nothing is missing anywhere (a keep-left scan has no empty prefix).
+    /// The dual order is not coded: `last_value` reuses `scan` at a `desc`
+    /// key, exactly as `lead` reuses `prescan`.
+    #[test]
+    fn first_and_last_value_bracket_each_fiber() {
+        const HISTORY: &str = r#"
+            import series
+            unit Reading { machine_id: string  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real }
+            }
+        "#;
+        let reading = |m: &str, at: &str, t: f64| -> Row {
+            vec![
+                Value::String(m.into()),
+                Value::Instant(at.into()),
+                Value::Real(t),
+            ]
+        };
+        let rows = eval_over(
+            HISTORY,
+            r#"view bracket {
+                 readings |> demote taken_at
+                          |> map_bags |k, b| (
+                            .opening = series.first_value (|r| r.temperature) (|r| r.taken_at) b,
+                            .closing = series.last_value (|r| r.temperature) (|r| r.taken_at) b
+                          )
+               }"#,
+            &[(
+                "readings",
+                vec![
+                    // Out of order and interleaved, so "first" and "last"
+                    // are under the key, not under insertion.
+                    reading("m1", "2026-08-10T11:00:00.000Z", 305.0),
+                    reading("m2", "2026-08-10T12:00:00.000Z", 310.0),
+                    reading("m1", "2026-08-10T10:00:00.000Z", 300.0),
+                    reading("m1", "2026-08-10T12:00:00.000Z", 302.0),
+                ],
+            )],
+        );
+        // One output row per input row (the window shape), keyed by machine;
+        // within a machine the two columns do not vary.
+        assert_eq!(rows.len(), 4);
+        let m1: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r[0] == Value::String("m1".into()))
+            .collect();
+        assert_eq!(m1.len(), 3);
+        // By name: closing, then opening.
+        for r in &m1 {
+            assert_eq!(r[1], Value::Real(302.0), "last under the order: {r:?}");
+            assert_eq!(r[2], Value::Real(300.0), "first under the order: {r:?}");
+        }
+        // A single-reading machine: its only row is both the first and the
+        // last, so the two agree and neither is missing.
+        let m2 = rows
+            .iter()
+            .find(|r| r[0] == Value::String("m2".into()))
+            .expect("m2 has a reading");
+        assert_eq!(m2[1], Value::Real(310.0));
+        assert_eq!(m2[2], Value::Real(310.0));
+    }
+
+    /// Pre-epoch points are the reason the grid uses euclidean division: a
+    /// truncating `/` rounds toward zero, which would shift every negative
+    /// point's window by a whole stride.
+    #[test]
+    fn window_starts_do_not_shift_before_the_epoch() {
+        assert_eq!(window_starts(-1, 15, 15), vec![-15]);
+        assert_eq!(window_starts(-15, 15, 15), vec![-15]);
+        assert_eq!(window_starts(-16, 15, 15), vec![-30]);
+    }
+
+    /// End to end over instants: the replication adds one key column and
+    /// one row per containing window, and the window start is written in
+    /// the point's own domain.
+    #[test]
+    fn window_replicates_rows_onto_the_grid() {
+        const READINGS: &str = r#"
+            import si
+            unit Reading { machine_id: string  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real }
+              lateness { taken_at: 10.0 * si.minute }
+            }
+        "#;
+        let reading = |m: &str, at: &str, t: f64| -> Row {
+            vec![
+                Value::String(m.into()),
+                Value::Instant(at.into()),
+                Value::Real(t),
+            ]
+        };
+        // Quarter-hour tumbling windows: 10:07:31 lands in 10:00 only.
+        let rows = eval_over(
+            READINGS,
+            r#"view w {
+                 readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
+               }"#,
+            &[(
+                "readings",
+                vec![reading("M-07", "2026-08-10T10:07:31.221Z", 351.2)],
+            )],
+        );
+        assert_eq!(
+            rows,
+            vec![vec![
+                Value::String("M-07".into()),
+                Value::Instant("2026-08-10T10:07:31.221Z".into()),
+                Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                Value::Real(351.2),
+            ]]
+        );
+        // A five-minute stride under a fifteen-minute size puts the same
+        // reading in three windows.
+        let rows = eval_over(
+            READINGS,
+            r#"view w {
+                 readings |> window w taken_at (15.0 * si.minute) (5.0 * si.minute)
+               }"#,
+            &[(
+                "readings",
+                vec![reading("M-07", "2026-08-10T10:07:31.221Z", 351.2)],
+            )],
+        );
+        let starts: Vec<&Value> = rows.iter().map(|r| &r[2]).collect();
+        assert_eq!(
+            starts,
+            vec![
+                &Value::Instant("2026-08-10T09:55:00.000Z".into()),
+                &Value::Instant("2026-08-10T10:00:00.000Z".into()),
+                &Value::Instant("2026-08-10T10:05:00.000Z".into()),
+            ]
+        );
+    }
+
+    /// Two groups of samples for the `stats` module: `a` has the textbook
+    /// values `2 4 4 4 5 5 7 9` in `x` (mean 5, population variance 4), and
+    /// `b` the pairs `(1, 2) (2, 4) (3, 5) (4, 4) (5, 5)` in `(x, y)`.  `len`
+    /// is `x` in meters, so a dimensioned column can be checked against the
+    /// same numbers.
+    const SAMPLES: &str = r#"
+        import si
+        import stats
+        unit Sample { group: string  id: int }
+        registry samples {
+          unit { Sample }
+          attr { x: real  y: real  len: length[real]  n: int }
+        }
+    "#;
+
+    fn samples() -> Vec<(&'static str, Vec<Row>)> {
+        let a = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+        let b = [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0), (4.0, 4.0), (5.0, 5.0)];
+        let sample = |g: &str, id: i64, x: f64, y: f64| {
+            vec![
+                Value::String(g.into()),
+                Value::Int(id),
+                Value::Real(x),
+                Value::Real(y),
+                Value::Real(x),
+                Value::Int(x as i64),
+            ]
+        };
+        let mut rows = Vec::new();
+        for (i, x) in a.iter().enumerate() {
+            rows.push(sample("a", i as i64, *x, 0.0));
+        }
+        for (i, (x, y)) in b.iter().enumerate() {
+            rows.push(sample("b", 100 + i as i64, *x, *y));
+        }
+        vec![("samples", rows)]
+    }
+
+    /// One statistic per group, as `(group, value)` pairs.
+    fn statistic(expr: &str) -> Vec<(String, f64)> {
+        let rows = eval_over(
+            SAMPLES,
+            &format!(
+                "view s {{ samples |> demote id |> assume {{ complete }} \
+                 |> map_bags |k, b| (.v = {expr}) }}"
+            ),
+            &samples(),
+        );
+        rows.into_iter()
+            .map(|row| match &row[..] {
+                [Value::String(g), Value::Real(v)] => (g.clone(), *v),
+                other => panic!("unexpected row {other:?} for `{expr}`"),
+            })
+            .collect()
+    }
+
+    fn assert_close(expr: &str, expected: &[(&str, f64)]) {
+        let got = statistic(expr);
+        assert_eq!(got.len(), expected.len(), "`{expr}`: {got:?}");
+        for ((g, v), (eg, ev)) in got.iter().zip(expected) {
+            assert_eq!(g, eg, "`{expr}`");
+            assert!(
+                (v - ev).abs() < 1e-12 || (v.is_nan() && ev.is_nan()),
+                "`{expr}` at `{g}`: {v} is not {ev}"
+            );
+        }
+    }
+
+    #[test]
+    fn stats_moments_match_hand_computed_values() {
+        // Group `a`: deviations from 5 are -3 -1 -1 -1 0 0 2 4, so the sums
+        // of their squares, cubes, and fourth powers are 32, 42, and 356, and
+        // over n = 8 the central moments are m2 = 4, m3 = 5.25, m4 = 44.5.
+        // Group `b`, x = 1..5: deviations -2 -1 0 1 2, squares summing to 10.
+        assert_close("stats.mean b.x", &[("a", 5.0), ("b", 3.0)]);
+        assert_close("stats.var_pop b.x", &[("a", 4.0), ("b", 2.0)]);
+        assert_close("stats.var_samp b.x", &[("a", 32.0 / 7.0), ("b", 2.5)]);
+        assert_close("stats.std_pop b.x", &[("a", 2.0), ("b", 2.0f64.sqrt())]);
+        assert_close(
+            "stats.std_samp b.x",
+            &[("a", (32.0f64 / 7.0).sqrt()), ("b", 2.5f64.sqrt())],
+        );
+        // g1 = m3 / m2^1.5 = 5.25 / 8; G1 = g1 sqrt(n (n - 1)) / (n - 2).
+        // Group `b` is symmetric, so both are zero.
+        let g1 = 5.25 / 8.0;
+        assert_close("stats.skew_pop b.x", &[("a", g1), ("b", 0.0)]);
+        assert_close(
+            "stats.skew_samp b.x",
+            &[("a", g1 * 56.0f64.sqrt() / 6.0), ("b", 0.0)],
+        );
+        // g2 = m4 / m2^2 - 3; G2 = ((n + 1) g2 + 6) (n - 1) / ((n - 2) (n - 3)).
+        // Group `b`: m2 = 2, m4 = 34 / 5, so g2 = 1.7 - 3 = -1.3.
+        let g2 = |m2: f64, m4: f64| m4 / (m2 * m2) - 3.0;
+        let big_g2 = |n: f64, g2: f64| ((n + 1.0) * g2 + 6.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0));
+        let (ga, gb) = (g2(4.0, 44.5), g2(2.0, 6.8));
+        assert_close("stats.kurt_pop b.x", &[("a", ga), ("b", gb)]);
+        assert_close(
+            "stats.kurt_samp b.x",
+            &[("a", big_g2(8.0, ga)), ("b", big_g2(5.0, gb))],
+        );
+        // A dimensioned column gives the same magnitudes, in its own unit
+        // (meters, then square meters for the variance).
+        assert_close(
+            "stats.std_samp b.len",
+            &[("a", (32.0f64 / 7.0).sqrt()), ("b", 2.5f64.sqrt())],
+        );
+        assert_close("stats.var_pop b.len", &[("a", 4.0), ("b", 2.0)]);
+        assert_close(
+            "stats.skew_samp b.len",
+            &[("a", g1 * 56.0f64.sqrt() / 6.0), ("b", 0.0)],
+        );
+        // An `int` column is converted first.
+        assert_close(
+            "stats.mean (map (|v| cast[real] v) b.n)",
+            &[("a", 5.0), ("b", 3.0)],
+        );
+    }
+
+    #[test]
+    fn a_lifted_branch_that_fails_is_raised_only_when_taken() {
+        // The `else` branch reads no element, so it is lifted out of the
+        // mapper and evaluated once; casting `NaN` to `int` fails, and since
+        // no element takes the branch, that failure must not surface.
+        let src = |cond: &str| {
+            format!(
+                "view v {{ machines |> assume {{ complete }} |> map_bags |_, b| (
+                   .n = fold `+` (|h| if {cond} then h else
+                          cast[int, floor] (bag.sum (map (|x| cast[real] x) b.hours) * 0.0 / 0.0))
+                        b.hours) }}"
+            )
+        };
+        let rows = || vec![machine("m1", "operational", 10, None)];
+        let out = eval(&src("h > 0"), rows());
+        assert_eq!(out, vec![vec![Value::String("m1".into()), Value::Int(10)]]);
+        // Taken, it fails as it always did.
+        let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
+            .expect_err("the branch is taken");
+        assert!(e.message.contains("NaN"), "{e}");
+    }
+
+    #[test]
+    fn a_captured_helper_applied_to_a_function_parameter_reduces() {
+        // The helper's parameter `x` captures the enclosing closure's `x`,
+        // so lowering renames one of them; the renamed name must reach the
+        // head of `x r` too, or the runtime meets an unbound function.
+        for (def, expected) in [
+            ("|x| |rows| fold `+` (|r| x r) rows", (40.0, 15.0)),
+            (
+                "let m = |x| |rows| fold `+` (|r| x r) rows; |x| |rows| m x rows",
+                (40.0, 15.0),
+            ),
+            (
+                "let m = |x| |rows| fold `+` (|r| x r) rows; \
+                 |x| |rows| fold `+` (|r| x r - m x rows) rows",
+                (-280.0, -60.0),
+            ),
+        ] {
+            let stores = format!("{SAMPLES}\nlet total {{ {def} }}");
+            let rows = eval_over(
+                &stores,
+                "view s { samples |> demote id |> assume { complete } \
+                 |> map_bags |k, b| (.v = total (|r| r.x) b) }",
+                &samples(),
+            );
+            let (a, b) = expected;
+            assert_eq!(
+                rows,
+                vec![
+                    vec![Value::String("a".into()), Value::Real(a)],
+                    vec![Value::String("b".into()), Value::Real(b)],
+                ],
+                "{def}"
+            );
+        }
+    }
+
+    #[test]
+    fn stats_covariance_and_correlation_match_hand_computed_values() {
+        // Group `b`: dx = -2 -1 0 1 2, dy = -2 0 1 0 1, so sxy = 6, sxx = 10,
+        // syy = 6, and r = 6 / sqrt(60).  Group `a` has a constant `y`: its
+        // covariance is zero and its correlation undefined.
+        assert_close(
+            "stats.cov_pop (|r| r.x) (|r| r.y) b",
+            &[("a", 0.0), ("b", 6.0 / 5.0)],
+        );
+        assert_close(
+            "stats.cov_samp (|r| r.x) (|r| r.y) b",
+            &[("a", 0.0), ("b", 6.0 / 4.0)],
+        );
+        assert_close(
+            "stats.corr (|r| r.x) (|r| r.y) b",
+            &[("a", f64::NAN), ("b", 6.0 / 60.0f64.sqrt())],
+        );
+        // The sign is the covariance's, and the dimensions cancel.
+        assert_close(
+            "stats.corr (|r| r.len) (|r| 0.0 - r.y) b",
+            &[("a", f64::NAN), ("b", -6.0 / 60.0f64.sqrt())],
+        );
+        assert_close(
+            "stats.corr (|r| r.x) (|r| r.x) b",
+            &[("a", 1.0), ("b", 1.0)],
+        );
+    }
+
+    #[test]
+    fn stats_order_statistics_interpolate_like_numpy() {
+        // Group `a` sorted: 2 4 4 4 5 5 7 9.  Even n, so the median is the
+        // mean of the 4th and 5th values.  For the quantiles, h = 7 p:
+        // p = 0.25 gives h = 1.75 between 4 and 4; p = 0.9 gives h = 6.3,
+        // 7 + 0.3 (9 - 7) = 7.6.  Group `b`, 1..5: odd n, median 3;
+        // h = 4 p, so 0.25 is exactly the 2nd value and 0.9 is 4.6.
+        assert_close("stats.median b.x", &[("a", 4.5), ("b", 3.0)]);
+        assert_close("stats.quantile 0.25 b.x", &[("a", 4.0), ("b", 2.0)]);
+        assert_close("stats.quantile 0.9 b.x", &[("a", 7.6), ("b", 4.6)]);
+        assert_close("stats.quantile 0.0 b.x", &[("a", 2.0), ("b", 1.0)]);
+        assert_close("stats.quantile 1.0 b.x", &[("a", 9.0), ("b", 5.0)]);
+        assert_close("stats.quantile 0.5 b.len", &[("a", 4.5), ("b", 3.0)]);
+        // Outside [0, 1] the ends are the answer, not an extrapolation.
+        assert_close("stats.quantile 1.5 b.x", &[("a", 9.0), ("b", 5.0)]);
+        assert_close("stats.quantile (0.0 - 0.5) b.x", &[("a", 2.0), ("b", 1.0)]);
+    }
+
+    #[test]
+    fn stats_sample_statistics_of_too_few_values_are_nan() {
+        // One value per group: the sample variance and deviation divide by
+        // zero, and the population ones are zero.
+        let rows = |src: &str| {
+            eval_over(
+                SAMPLES,
+                &format!("view s {{ samples |> map_bags |k, b| (.v = {src}) }}"),
+                &samples(),
+            )
+        };
+        for (src, nan) in [
+            ("stats.var_samp b.x", true),
+            ("stats.std_samp b.x", true),
+            ("stats.skew_samp b.x", true),
+            ("stats.kurt_samp b.x", true),
+            ("stats.var_pop b.x", false),
+            ("stats.std_pop b.x", false),
+            ("stats.median b.x", false),
+        ] {
+            for row in rows(src) {
+                let Some(Value::Real(v)) = row.last() else {
+                    panic!("`{src}`: {row:?}");
+                };
+                assert_eq!(v.is_nan(), nan, "`{src}`: {v}");
+            }
+        }
+    }
+}

@@ -1,0 +1,410 @@
+//! `flat_map`: typing a row lambda's record or collection of records into
+//! the output's row schema.
+
+use std::collections::BTreeMap;
+
+use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
+
+use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
+use crate::model::ColumnType;
+use crate::record::{Clash, Elaborated, elaborate, spread_path};
+use crate::table::{
+    Arranged, Cardinality, Column, Content, Exhaustive, Functional, Qualifiers, Rectangles,
+    Reductions, TableType, Totality, Windows,
+};
+
+use super::{
+    PipeTy, Sources, column_of, error, expect_table, is_group_prefix, lambda_params,
+    require_known_bool, te,
+};
+
+/// `flat_map |k, r| collection` (section 6.1, Tier A, ADR 0015): the formal row
+/// multiset. The body yields a collection of value rows (`( )` empty drops, a
+/// bare row keeps, `(a, b)` expands, an `if` filters or branches). The non-key
+/// columns are the collection's row schema; the key is preserved; cardinality
+/// is the maximum collection size (`<= 1` keeps the input bound, `>= 2` is a
+/// `Bag`). A body that can drop (some branch yields fewer rows than it was
+/// given) may leave holes in a fiber, so it forfeits `exhaustive`; a provably
+/// non-dropping body carries it (`map_exhaustive`, ADR 0020 section 2).
+pub(super) fn op_flat_map(
+    sources: &Sources,
+    input: PipeTy,
+    args: &[&Expr],
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
+    let table = expect_table(input, span)?;
+    let (params, body) = lambda_params(args, "flat_map", 2, span)?;
+    let ctx = Context::row(&sources.ambient, params[0], params[1], &table);
+    let (schema, sizes) = row_collection(&ctx, body, &table)?;
+    let Some(schema) = schema else {
+        return Err(error(
+            "a `flat_map` body that always drops the row cannot infer the output \
+             columns; keep at least one row in some branch",
+            body.span,
+        ));
+    };
+    let (columns, totality) = schema_to_content(schema);
+    let cardinality = if sizes.max <= 1 {
+        table.qualifiers.cardinality
+    } else {
+        Cardinality::Bag
+    };
+    let exhaustive = if sizes.min >= 1 {
+        table.qualifiers.exhaustive
+    } else {
+        Exhaustive::new()
+    };
+    Ok(PipeTy::Table(TableType {
+        content: Content {
+            key: table.content.key,
+            columns,
+        },
+        qualifiers: Qualifiers {
+            cardinality,
+            totality,
+            completeness: table.qualifiers.completeness,
+            exhaustive,
+            functional: Functional::new(),
+            arranged: Arranged::Unclaimed,
+            // The body computes a fresh row, so neither a window grid nor
+            // an intake contract survives (ADR 0037 decision 2).
+            windows: Windows::none(),
+            rectangles: Rectangles::new(),
+            reductions: Reductions::new(),
+            contracts: Vec::new(),
+            lineage: table.qualifiers.lineage,
+            reach: table.qualifiers.reach,
+        },
+    }))
+}
+
+/// The collection-size bounds of a `flat_map` body: how few and how many output
+/// rows one input row can yield.
+#[derive(Clone, Copy)]
+struct SizeBounds {
+    min: usize,
+    max: usize,
+}
+
+/// One column of a `flat_map` output row, before it becomes table content.
+struct RowColumn {
+    name: String,
+    domain: ColumnType,
+    opt: Optionality,
+}
+
+/// The shared schema of the value rows a `flat_map` body yields.
+type RowSchema = Vec<RowColumn>;
+
+/// Type a `flat_map` body as a collection of value rows (ADR 0015), returning the
+/// shared row schema (or `None` if the body always drops) and the collection's
+/// size bounds. `( )` is empty (0), `(a, b, ...)` expands (n), an `if`
+/// branches (the bounds join), and any other body is a single row (1).
+fn row_collection(
+    ctx: &Context,
+    body: &Expr,
+    input: &TableType,
+) -> Result<(Option<RowSchema>, SizeBounds), Vec<TypeError>> {
+    match &body.kind {
+        ExprKind::Tuple(items) => {
+            if items.is_empty() {
+                return Ok((None, SizeBounds { min: 0, max: 0 }));
+            }
+            let mut errs = Vec::new();
+            let mut schema: Option<RowSchema> = None;
+            for item in items {
+                match single_row_schema(ctx, item, input) {
+                    Ok(s) => {
+                        schema = match schema {
+                            None => Some(s),
+                            Some(prev) => match unify_row_schema(&prev, &s, item.span) {
+                                Ok(merged) => Some(merged),
+                                Err(e) => {
+                                    errs.extend(e);
+                                    Some(prev)
+                                }
+                            },
+                        };
+                    }
+                    Err(e) => errs.extend(e),
+                }
+            }
+            if !errs.is_empty() {
+                return Err(errs);
+            }
+            Ok((
+                schema,
+                SizeBounds {
+                    min: items.len(),
+                    max: items.len(),
+                },
+            ))
+        }
+        ExprKind::If { cond, then, els } => {
+            let mut errs = require_known_bool(ctx, cond);
+            let then_rc = row_collection(ctx, then, input);
+            let els_rc = row_collection(ctx, els, input);
+            let then_rc = match then_rc {
+                Ok(rc) => Some(rc),
+                Err(e) => {
+                    errs.extend(e);
+                    None
+                }
+            };
+            let els_rc = match els_rc {
+                Ok(rc) => Some(rc),
+                Err(e) => {
+                    errs.extend(e);
+                    None
+                }
+            };
+            let (Some((then_schema, then_size)), Some((els_schema, els_size))) = (then_rc, els_rc)
+            else {
+                return Err(errs);
+            };
+            if !errs.is_empty() {
+                return Err(errs);
+            }
+            // A `( )` branch adopts the other branch's schema.
+            let schema = match (then_schema, els_schema) {
+                (Some(a), Some(b)) => Some(unify_row_schema(&a, &b, body.span)?),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            Ok((
+                schema,
+                SizeBounds {
+                    min: then_size.min.min(els_size.min),
+                    max: then_size.max.max(els_size.max),
+                },
+            ))
+        }
+        _ => Ok((
+            Some(single_row_schema(ctx, body, input)?),
+            SizeBounds { min: 1, max: 1 },
+        )),
+    }
+}
+
+/// A spread field awaiting its column: the operand's field type and the
+/// spread's span, for diagnostics.
+type SpreadField = (Ty, Span);
+
+/// Type the spread operands of a record body to their ordered top-level
+/// fields (ADR 0043 decision 1), one list per spread in item order.  An
+/// operand must be a path to a record: the row `r` or key `k`, the fiber
+/// `b`, or a unit-reference group inside one (`...r.course`).
+fn spread_operands(
+    ctx: &Context,
+    items: &[RecordItem],
+) -> Result<Vec<Vec<(String, SpreadField)>>, Vec<TypeError>> {
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+    for item in items {
+        let RecordItem::Spread { value, span } = item else {
+            continue;
+        };
+        if spread_path(value).is_none() {
+            errs.push(te(
+                "a spread takes a path to a record: a lambda parameter (`...r`, \
+                 `...b`) or a unit-reference group inside one (`...r.course`)",
+                value.span,
+            ));
+            continue;
+        }
+        match type_expr(ctx, value) {
+            Err(e) => errs.extend(e),
+            Ok(Ty::Record(fields) | Ty::Rows(fields)) => out.push(
+                fields
+                    .into_iter()
+                    .map(|(name, ty)| (name, (ty, *span)))
+                    .collect(),
+            ),
+            Ok(_) => errs.push(te(
+                "a spread expands a record's fields, and this is a single value; \
+                 set it as a field (`.name = ...`) instead",
+                value.span,
+            )),
+        }
+    }
+    if errs.is_empty() { Ok(out) } else { Err(errs) }
+}
+
+/// Elaborate a record body against its typed spreads (ADR 0043), reporting
+/// every collision the override rule leaves.
+pub(super) fn elaborate_record<'a>(
+    ctx: &Context,
+    items: &'a [RecordItem],
+) -> Result<Vec<Elaborated<'a, SpreadField>>, Vec<TypeError>> {
+    let spreads = spread_operands(ctx, items)?;
+    elaborate(items, spreads).map_err(|clashes| {
+        clashes
+            .iter()
+            .map(|c: &Clash| te(c.message(), c.span()))
+            .collect()
+    })
+}
+
+/// Whether a record field named `name` would set a key column: the column
+/// itself, or the group of a compound key's dotted columns (ADR 0032).
+pub(super) fn names_key_column(key: &[Column], name: &str) -> bool {
+    key.iter().any(|c| c.name == name) || is_group_prefix(key, name)
+}
+
+/// Type one value row of a `flat_map` body: a record literal `(.a = ...)` or a value
+/// row (e.g. the parameter `r`). Anything else is not a row.  A record's
+/// spreads are elaborated first (ADR 0043), so what is typed below is an
+/// ordinary record body.
+fn single_row_schema(
+    ctx: &Context,
+    expr: &Expr,
+    input: &TableType,
+) -> Result<RowSchema, Vec<TypeError>> {
+    match &expr.kind {
+        ExprKind::Record(items) => {
+            let fields = elaborate_record(ctx, items)?;
+            let mut schema = Vec::new();
+            let mut errs = Vec::new();
+            for field in fields {
+                let (name, span) = match &field {
+                    Elaborated::Field(f) => (f.name.name.clone(), f.name.span),
+                    Elaborated::Spread {
+                        name,
+                        value: (_, span),
+                    } => (name.clone(), *span),
+                };
+                if names_key_column(&input.content.key, &name) {
+                    errs.push(te(
+                        format!("a `flat_map` row may not set the key column `{name}`"),
+                        span,
+                    ));
+                    continue;
+                }
+                let (ty, value_span) = match field {
+                    Elaborated::Field(f) => match type_expr(ctx, &f.value) {
+                        Err(e) => {
+                            errs.extend(e);
+                            continue;
+                        }
+                        Ok(ty) => (ty, f.value.span),
+                    },
+                    // A unit-reference group forwards whole and re-flattens
+                    // to its dotted columns, as a bare `r` does.
+                    Elaborated::Spread {
+                        value: (Ty::Record(sub), _),
+                        ..
+                    } => {
+                        flatten_row_fields(name, sub, &mut schema);
+                        continue;
+                    }
+                    Elaborated::Spread {
+                        value: (ty, span), ..
+                    } => (ty, span),
+                };
+                match column_of(&ty) {
+                    Some((domain, opt)) => schema.push(RowColumn { name, domain, opt }),
+                    None => errs.push(te(
+                        format!("field `{name}` is not a single value"),
+                        value_span,
+                    )),
+                }
+            }
+            if errs.is_empty() {
+                Ok(schema)
+            } else {
+                Err(errs)
+            }
+        }
+        _ => match type_expr(ctx, expr)? {
+            Ty::Record(fields) => {
+                let mut schema = Vec::new();
+                flatten_row_fields(String::new(), fields, &mut schema);
+                Ok(schema)
+            }
+            _ => Err(error(
+                "a `flat_map` body must yield rows: a record `(.a = ...)`, the value \
+                 row `r`, `( )` to drop, or `(a, b)` to expand",
+                expr.span,
+            )),
+        },
+    }
+}
+
+/// Flatten a (possibly nested) row record back into dotted row columns
+/// (ADR 0032): a unit-reference group forwarded whole becomes its flattened
+/// columns again.  Recursing in map order yields the flat names already
+/// sorted, because `.` orders below every identifier character; this is the
+/// order the evaluator's whole-row rule uses.  Fields that are not single
+/// values (and not groups) are dropped, as the flat arm always did.
+fn flatten_row_fields(prefix: String, fields: BTreeMap<String, Ty>, out: &mut Vec<RowColumn>) {
+    for (name, ty) in fields {
+        let full = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}.{name}")
+        };
+        match ty {
+            Ty::Record(sub) => flatten_row_fields(full, sub, out),
+            other => {
+                if let Some((domain, opt)) = column_of(&other) {
+                    out.push(RowColumn {
+                        name: full,
+                        domain,
+                        opt,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Unify two row schemas (the branches of an `if` or the items of an expanding
+/// collection): the same columns at the same domains, in any order (ADR 0043
+/// decision 4); a column optional in either side is optional in the result,
+/// which lists the columns in `a`'s order. A mismatch is a located error.
+fn unify_row_schema(a: &RowSchema, b: &RowSchema, span: Span) -> Result<RowSchema, Vec<TypeError>> {
+    if a.len() != b.len() {
+        return Err(error(
+            "a `flat_map` collection's rows must share one schema (column count differs)",
+            span,
+        ));
+    }
+    let mut merged = Vec::with_capacity(a.len());
+    for ca in a {
+        let cb = b.iter().find(|cb| cb.name == ca.name);
+        let Some(cb) = cb.filter(|cb| cb.domain == ca.domain) else {
+            return Err(error(
+                "a `flat_map` collection's rows must share one schema (a column differs)",
+                span,
+            ));
+        };
+        let opt = if ca.opt == Optionality::Optional || cb.opt == Optionality::Optional {
+            Optionality::Optional
+        } else {
+            Optionality::Total
+        };
+        merged.push(RowColumn {
+            name: ca.name.clone(),
+            domain: ca.domain.clone(),
+            opt,
+        });
+    }
+    Ok(merged)
+}
+
+/// Lower a row schema into table content columns and their totality.
+fn schema_to_content(schema: RowSchema) -> (Vec<Column>, Totality) {
+    let mut columns = Vec::with_capacity(schema.len());
+    let mut totality = Totality::all_total();
+    for c in schema {
+        if c.opt == Optionality::Optional {
+            totality.mark_optional(c.name.clone());
+        }
+        columns.push(Column {
+            name: c.name,
+            domain: c.domain,
+        });
+    }
+    (columns, totality)
+}

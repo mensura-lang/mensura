@@ -1,0 +1,376 @@
+//! Folds and scans over a bag, and the invariant hoisting that keeps them
+//! linear.
+
+use std::collections::BTreeSet;
+
+use mensura_syntax::{BinOp, Expr, ExprKind};
+
+use crate::value::Value;
+
+use super::scalar::{arithmetic, compare, eval_mapped, eval_scalar, mapper_elements};
+use super::{EvalError, RtVal, Scope, internal};
+
+/// An expression lifted out of a mapper body by [`hoist_invariants`].
+pub(super) struct Lifted {
+    /// The placeholder that replaced it, a name no source identifier can
+    /// spell.
+    pub(super) name: String,
+    pub(super) expr: Expr,
+    /// Whether it sat in an `if` branch, which no element may take.
+    pub(super) conditional: bool,
+}
+
+/// Lift out of a mapper body the applications that do not read the element,
+/// so they are evaluated once per mapper rather than once per element.  An
+/// evaluation strategy, not semantics: the language is pure, so a value
+/// computed once equals the value computed each time.
+///
+/// This is what keeps a two-pass statistic linear: `stats.var_samp`
+/// subtracts the mean, itself a fold over the same bag, inside its mapper,
+/// and without hoisting every element would recompute it.  Lifted are the
+/// maximal subexpressions that contain an application and mention no name
+/// in `bound` (the element).  An inner lambda's body is left alone: it is
+/// lifted from when its own mapper runs.  The caller lifts only over a
+/// non-empty bag, so an unconditional expression is evaluated exactly when
+/// it would have been; one from an `if` branch is evaluated even if no
+/// element takes the branch, so the caller puts it back if it fails.
+pub(super) fn hoist_invariants(
+    body: &Expr,
+    bound: &BTreeSet<String>,
+    conditional: bool,
+    out: &mut Vec<Lifted>,
+) -> Expr {
+    if has_application(body) && !mentions_any(body, bound) {
+        let name = format!("hoisted#{}", out.len());
+        out.push(Lifted {
+            name: name.clone(),
+            expr: body.clone(),
+            conditional,
+        });
+        return Expr {
+            kind: ExprKind::Name(name),
+            span: body.span,
+        };
+    }
+    let mut e = body.clone();
+    let lift = |x: &mut Box<Expr>, conditional: bool, out: &mut Vec<Lifted>| {
+        **x = hoist_invariants(x, bound, conditional, out);
+    };
+    match &mut e.kind {
+        // Only the arguments: a partial spine (`fold `+``) is not a value
+        // the evaluator can produce on its own.
+        ExprKind::App(..) => {
+            let mut cur = &mut e;
+            while let ExprKind::App(f, a) = &mut cur.kind {
+                lift(a, conditional, out);
+                cur = f;
+            }
+        }
+        ExprKind::Binary(_, l, r) => {
+            lift(l, conditional, out);
+            lift(r, conditional, out);
+        }
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            lift(x, conditional, out)
+        }
+        // The condition always runs; the branches only sometimes.
+        ExprKind::If { cond, then, els } => {
+            lift(cond, conditional, out);
+            lift(then, true, out);
+            lift(els, true, out);
+        }
+        _ => {}
+    }
+    e
+}
+
+/// Put a lifted expression back in place of its placeholder.
+pub(super) fn restore(e: &mut Expr, name: &str, expr: &Expr) {
+    match &mut e.kind {
+        ExprKind::Name(n) if n == name => *e = expr.clone(),
+        ExprKind::App(f, a) | ExprKind::Binary(_, f, a) => {
+            restore(f, name, expr);
+            restore(a, name, expr);
+        }
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            restore(x, name, expr)
+        }
+        ExprKind::If { cond, then, els } => {
+            restore(cond, name, expr);
+            restore(then, name, expr);
+            restore(els, name, expr);
+        }
+        _ => {}
+    }
+}
+
+/// Whether an expression applies a function anywhere (`fold`, `map`,
+/// `cast`, a pipe): the only work worth lifting out of a mapper.
+fn has_application(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::App(..) | ExprKind::Binary(BinOp::Pipe, ..) => true,
+        ExprKind::Binary(_, l, r) => has_application(l) || has_application(r),
+        ExprKind::Unary(_, x) | ExprKind::Presence(x, _) | ExprKind::Member(x, _) => {
+            has_application(x)
+        }
+        ExprKind::If { cond, then, els } => {
+            has_application(cond) || has_application(then) || has_application(els)
+        }
+        _ => false,
+    }
+}
+
+/// Whether any name in `names` occurs in `e`, binders included: an inner
+/// lambda that rebinds one counts as a mention, which only forgoes a lift.
+fn mentions_any(e: &Expr, names: &BTreeSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::Name(n) => names.contains(n),
+        ExprKind::Member(x, _) | ExprKind::Unary(_, x) | ExprKind::Presence(x, _) => {
+            mentions_any(x, names)
+        }
+        ExprKind::App(f, a) | ExprKind::Binary(_, f, a) => {
+            mentions_any(f, names) || mentions_any(a, names)
+        }
+        ExprKind::If { cond, then, els } => {
+            mentions_any(cond, names) || mentions_any(then, names) || mentions_any(els, names)
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            params.iter().any(|p| names.contains(&p.name)) || mentions_any(body, names)
+        }
+        ExprKind::Tuple(items) => items.iter().any(|i| mentions_any(i, names)),
+        ExprKind::Record(fields) => fields.iter().any(|f| mentions_any(f.value(), names)),
+        // Literals, combiners, and a `cast[T]` head (whose brackets are
+        // types) mention nothing; any other form is kept in place, which is
+        // always correct.
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Combiner(_)
+        | ExprKind::TypeApp { .. } => false,
+        _ => true,
+    }
+}
+
+/// `fold` (ADR 0031, Decision 4): map each element, then combine with the
+/// closed table's operator.  Backed by `formal/Mensura/Fold.lean`: the
+/// combiner is associative and commutative, so the bag's arbitrary order does
+/// not matter, and the identity lives in the accumulator rather than in a
+/// user-supplied seed.
+pub(super) fn eval_fold(
+    scope: &Scope,
+    combiner: &Expr,
+    mapper: &Expr,
+    bag: &Expr,
+) -> Result<RtVal, EvalError> {
+    let ExprKind::Combiner(raw) = &combiner.kind else {
+        return internal("a `fold` combiner that is not a backticked operator");
+    };
+    let mapped = eval_mapped(scope, mapper, bag)?;
+    let Some((first, rest)) = mapped.split_first() else {
+        // The empty bag.  A group arises from rows and is never empty, so the
+        // checker's total result type holds; reaching here means the invariant
+        // broke rather than that a combiner identity is missing.
+        return internal("`fold` over an empty bag");
+    };
+    let mut acc = first.clone();
+    for v in rest {
+        acc = combine(raw, acc, v.clone())?;
+    }
+    Ok(RtVal::V(acc))
+}
+
+/// One step of a fold, dispatched on the combiner's surface spelling.  The
+/// table is closed (ADR 0031, Decision 6) and the checker has already vetted
+/// both the operator and the domain.
+fn combine(op: &str, a: Value, b: Value) -> Result<Value, EvalError> {
+    match op {
+        "+" => arithmetic(BinOp::Add, a, b),
+        "*" => arithmetic(BinOp::Mul, a, b),
+        "<<" | ">>" => {
+            let ord = compare(&a, &b)?;
+            let take_left = if op == "<<" { ord.is_le() } else { ord.is_ge() };
+            Ok(if take_left { a } else { b })
+        }
+        "or" | "and" => match (a, b) {
+            (Value::Bool(x), Value::Bool(y)) => {
+                Ok(Value::Bool(if op == "or" { x || y } else { x && y }))
+            }
+            _ => internal("a boolean combiner on non-booleans"),
+        },
+        // The tacks: keep-left discards each later operand, keep-right each
+        // earlier one.  Associative but not commutative, so `fold` refuses
+        // them and only a scan (whose key supplies an order) admits them.  The
+        // const evaluator's `arith` has the same two arms.
+        "<:" => Ok(a),
+        ":>" => Ok(b),
+        other => internal(format!("`{other}` is not a combiner")),
+    }
+}
+
+/// `scan` and `prescan` (ADR 0031, Decision 7): arrange the fiber by the key,
+/// scan the mapped values along that order, and return one value per input row
+/// **in input order**.
+///
+/// Backed by `formal/Mensura/Arranged.lean`: `IsArrangement` (existence needs
+/// no hypothesis, uniqueness is Tier 1), `scanBag`/`prescanBag` as the `tail`
+/// and `dropLast` of one `List.scanl`, and `scanFiber_splitSafe`.
+///
+/// The un-permutation at the end is not incidental.  `eval_map_bags` zips a
+/// window field element-wise against the group's members in input order, so a
+/// scan that returned its values in *key* order would silently attach each
+/// value to the wrong row.  Nothing in the type system catches that, which is
+/// why the scatter is written explicitly rather than left to a sort's output.
+///
+/// Ties resolve to input order, because the sort is stable.  That is
+/// deterministic but it is *not* a determinism the type system licenses: Tier 1
+/// (`Mensura.IsArrangement.unique`) is what would license it, the checker
+/// cannot verify key injectivity on data, and ADR 0031 leaves Tier 3's escape
+/// hatch unattached.  So the honest position is a reproducible answer plus this
+/// note, rather than an arbitrary order or a rejection.
+pub(super) fn eval_scan(
+    scope: &Scope,
+    which: &str,
+    combiner: &Expr,
+    mapper: &Expr,
+    key: &Expr,
+    bag: &Expr,
+) -> Result<RtVal, EvalError> {
+    let ExprKind::Combiner(raw) = &combiner.kind else {
+        return internal("a scan combiner that is not a backticked operator");
+    };
+    let exclusive = which == "prescan";
+    // Both lambdas read the same rows, so the fiber is transposed once.
+    let elements = mapper_elements(scope, bag)?;
+    let values = apply_row_fn(scope, mapper, &elements, "a scan mapper")?;
+    let keys = apply_row_fn(scope, key, &elements, "a scan order key")?;
+    let n = values.len();
+    if keys.len() != n {
+        return internal("a scan's mapper and key disagree on the row count");
+    }
+    // Arrange: the permutation that sorts the rows by the key.  Stable, so
+    // ties keep input order (see the note above).
+    let descending = key_is_descending(key);
+    let mut perm: Vec<usize> = (0..n).collect();
+    let mut cmp_err = None;
+    perm.sort_by(|&i, &j| match compare(&keys[i], &keys[j]) {
+        Ok(ord) => {
+            if descending {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+        Err(e) => {
+            cmp_err.get_or_insert(e);
+            std::cmp::Ordering::Equal
+        }
+    });
+    if let Some(e) = cmp_err {
+        return Err(e);
+    }
+    // Scan along the arrangement, scattering each result back to its row.
+    let mut out = vec![Value::Missing; n];
+    let mut acc: Option<Value> = None;
+    for (rank, &row) in perm.iter().enumerate() {
+        if exclusive {
+            // The proper prefix `1..i-1`.  At rank 0 that prefix is empty, so
+            // the answer is the combiner's identity, or missing where the
+            // domain has none: this is where `lag`'s first row comes from.
+            out[row] = match &acc {
+                Some(v) => v.clone(),
+                None => identity_of(raw, &values[row])?,
+            };
+            acc = Some(match acc {
+                Some(a) => combine(raw, a, values[row].clone())?,
+                None => values[row].clone(),
+            });
+        } else {
+            let next = match acc {
+                Some(a) => combine(raw, a, values[row].clone())?,
+                None => values[row].clone(),
+            };
+            out[row] = next.clone();
+            acc = Some(next);
+        }
+        let _ = rank;
+    }
+    Ok(RtVal::Bag(out))
+}
+
+/// Apply a one-parameter lambda to each row of a transposed fiber.
+fn apply_row_fn(
+    scope: &Scope,
+    f: &Expr,
+    elements: &[RtVal],
+    what: &str,
+) -> Result<Vec<Value>, EvalError> {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else {
+        return internal(format!("{what} that is not a lambda"));
+    };
+    let [param] = &params[..] else {
+        return internal(format!("{what} that does not take exactly one row"));
+    };
+    let mut out = Vec::with_capacity(elements.len());
+    // One copy of the scope, as in `eval_mapped`.
+    let mut inner = scope.clone();
+    for element in elements {
+        inner.insert(param.name.clone(), element.clone());
+        match eval_scalar(&inner, body)? {
+            RtVal::V(v) => out.push(v),
+            _ => return internal(format!("{what} that did not produce a value")),
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a key lambda's body is wrapped in `desc`, i.e. orders the dual.
+///
+/// The marker is read off the *syntax* rather than carried in a `Value`, for
+/// the same reason `Ty::Desc` is not a `ColumnType`: direction is a compile-time
+/// annotation on a key, and putting it in the runtime value type would let an
+/// order marker reach storage.  Lowering preserves the head, since
+/// `spine_head_is_function` beta-reduces a literal lambda applied to a row but
+/// leaves an unknown head like `desc` in place with its argument reduced.
+pub(super) fn key_is_descending(key: &Expr) -> bool {
+    let ExprKind::Lambda { body, .. } = &key.kind else {
+        return false;
+    };
+    let mut cur = body.as_ref();
+    while let ExprKind::App(f, _) = &cur.kind {
+        if matches!(&f.kind, ExprKind::Name(n) if n == "desc") {
+            return true;
+        }
+        cur = f;
+    }
+    false
+}
+
+/// The combiner's identity at the sample's domain, for `prescan`'s first
+/// position (whose prefix is empty).
+///
+/// Derived from a sample element rather than from a type, because the runtime
+/// does not carry a `ColumnType` here; a dimensioned real is just a real, and
+/// its identity is `0.0` at any dimension.  An identity-free combiner returns
+/// `Value::Missing`, which the checker has already reflected by typing the
+/// column optional (`type_scan`'s matrix), so this is not a silent widening.
+pub(super) fn identity_of(op: &str, sample: &Value) -> Result<Value, EvalError> {
+    match op {
+        "+" => match sample {
+            Value::Int(_) => Ok(Value::Int(0)),
+            Value::Real(_) => Ok(Value::Real(0.0)),
+            _ => internal("`+` over a non-numeric domain"),
+        },
+        "*" => match sample {
+            Value::Int(_) => Ok(Value::Int(1)),
+            Value::Real(_) => Ok(Value::Real(1.0)),
+            _ => internal("`*` over a non-numeric domain"),
+        },
+        "or" => Ok(Value::Bool(false)),
+        "and" => Ok(Value::Bool(true)),
+        // No smallest element of nothing, and no previous element of the
+        // first: the honest answer is absence (ADR 0029 Decision 4).
+        "<<" | ">>" | "<:" | ":>" => Ok(Value::Missing),
+        other => internal(format!("`{other}` is not a combiner")),
+    }
+}

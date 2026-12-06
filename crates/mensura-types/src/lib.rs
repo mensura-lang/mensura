@@ -13,6 +13,7 @@ mod modules;
 pub mod pipe_check;
 pub mod reach;
 pub mod record;
+pub mod refs;
 pub mod resolve;
 mod suggest;
 pub mod table;
