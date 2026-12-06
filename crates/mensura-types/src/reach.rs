@@ -159,9 +159,10 @@ pub struct Reach {
     /// rewrite of `f`, and a `promote f` would otherwise reuse the name
     /// for different values.
     pub intact: BTreeSet<String>,
-    /// The split that produced this table, when no stage has run since;
-    /// what `assume { confined }` claims about (decision 5).
-    pub fresh_split: Option<SplitId>,
+    /// The split that produced this table and the side it is, when no
+    /// stage has run since; what `assume { confined }` claims about
+    /// (decision 5).
+    pub fresh_split: Option<(SplitId, Side)>,
 }
 
 impl Reach {
@@ -337,7 +338,7 @@ impl Reach {
         let side = |s: Side| {
             let mut out = self.clone();
             out.gather = None;
-            out.fresh_split = Some(id);
+            out.fresh_split = Some((id, s));
             out.splits.insert(
                 id,
                 SplitReach {
@@ -358,10 +359,12 @@ impl Reach {
     }
 
     /// `assume { confined }` immediately after a split (decision 5): each
-    /// side touches only itself at that split.
+    /// side touches only itself at that split.  The pair must be the
+    /// split's own, in its order: the claim is recorded by position, so a
+    /// swapped or repeated side would be recorded as the other one.
     pub fn assume_confined(left: &Reach, right: &Reach) -> Result<(Reach, Reach), String> {
         match (left.fresh_split, right.fresh_split) {
-            (Some(a), Some(b)) if a == b => {
+            (Some((a, Side::Left)), Some((b, Side::Right))) if a == b => {
                 let claim = |r: &Reach, side: Side| {
                     let mut out = r.clone();
                     if let Some(s) = out.splits.get_mut(&a) {

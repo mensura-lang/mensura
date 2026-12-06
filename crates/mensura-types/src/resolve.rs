@@ -5322,6 +5322,36 @@ mod tests {
     }
 
     #[test]
+    fn assume_confined_takes_only_a_splits_own_pair() {
+        // The claim is recorded by position, so a swapped or repeated side
+        // would be recorded as the other one, and a test statistic could
+        // then enter a view in the training part.
+        let split = "let (a, b) = patients |> split |k| k.id < 500; ";
+        let view = |pair: &str| {
+            two_parts("train -> test")
+                + "view v { "
+                + split
+                + "let (x, y) = "
+                + pair
+                + " |> assume { confined }; x }"
+        };
+        resolve_program(&view("(a, b)")).expect("the split's pair, in order");
+        for pair in [
+            "(b, a)",
+            "(a, a)",
+            "(by_patient.train, by_patient.test)",
+            "(by_patient.test, by_patient.train)",
+        ] {
+            let ms = messages(&view(pair));
+            assert!(
+                ms.iter()
+                    .any(|m| m.contains("must follow the `split` directly")),
+                "{pair}: {ms:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_bundled_si_module_resolves() {
         // The embedded stdlib source itself must be clean: importing it
         // surfaces any internal error at the import site.

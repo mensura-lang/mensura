@@ -3357,6 +3357,10 @@ pub fn type_partition(
     let (mut left_reach, mut right_reach) = source.qualifiers.reach.split(id, reads);
     left_reach.mark_widened(decl.span);
     right_reach.mark_widened(decl.span);
+    // No `assume { confined }` against a partition (ADR 0050, open
+    // questions): its parts are not a pair to claim about.
+    left_reach.fresh_split = None;
+    right_reach.fresh_split = None;
     let mut left = split_side(&source, left_lineage);
     let mut right = split_side(&source, right_lineage);
     left.qualifiers.reach = left_reach;

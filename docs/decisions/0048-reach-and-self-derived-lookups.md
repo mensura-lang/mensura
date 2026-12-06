@@ -249,8 +249,16 @@ It is the one claim made over a pair: `split |k| p |> assume
 { confined }` takes the pair and yields it with the claim recorded, and
 the runtime passes the pair through unchanged.  Over a pair no other
 claim is accepted, and `confined` over a single table, a side already
-taken apart, or a pair built by a tuple rather than a `split` is an
-error, because there is then no split for it to be about.
+taken apart, or a pair that is not a `split`'s own is an error, because
+there is then no split for it to be about.  The claim is recorded by
+position, so the pair must be the split's two sides in the split's
+order: a tuple that swaps them, repeats one, or names the parts of a
+partition (ADR 0050) is rejected.  The first implementation compared
+only the split's identity, which let `(b, a) |> assume { confined }`
+record the right side as touching only the left; a statistic of a
+partition's `test` part could then enter a view in `train`.  The side
+is now part of the comparison (corpus case
+`assume_confined_swapped_pair`).
 
 ## Formal status
 
