@@ -1,0 +1,45 @@
+// Accepted: a view with both an `in` clause and a conformance clause.  The
+// part comes first, then the shapes; both feature tables are in their
+// parts and conform to one shape, which is how an external learner is
+// told the two have the same columns (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+// `gap` is optional: a test cohort may be absent from the training mean.
+shape FeatureRow {
+  attr { gap: real? }
+}
+
+view train_mean {
+  by_patient.train |> demote id
+                   |> assume { complete }
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+}
+
+view train_features in by_patient.train : FeatureRow {
+  by_patient.train |> lookup train_mean |k, _| (.cohort = k.cohort)
+                   |> flat_map |_, r| (.gap = r.age - r.mean_age)
+}
+
+view test_features in by_patient.test : FeatureRow {
+  by_patient.test |> lookup train_mean |k, _| (.cohort = k.cohort)
+                  |> flat_map |_, r| (.gap = r.age - r.mean_age)
+}
