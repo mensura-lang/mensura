@@ -113,7 +113,8 @@ shape_attr_block = "attr" [ "*" ] "{" { shape_attr } "}" ;
 shape_attr    = attr_name ":" type ;
 attr_name     = ident | template ;
 
-view_decl     = "view" ident [ conforms ] block ;
+view_decl     = "view" ident [ "in" part_ref ] [ conforms ] block ;
+part_ref      = ident "." ident ;
 
 partition_decl = "partition" ident "{" source_block parts_block flow_block "}" ;
 source_block  = "source" "{" ident "}" ;
@@ -176,9 +177,11 @@ tl_factor     = ident [ "[" ident "]" ]
   evaluator (not the grammar) enforcing what a constant may compute
   (`12-modules-and-imports.md`).
 - **`import_decl`**: `import` selects it and a single module name follows.
-- **`view_decl`**: after the view name the next token is either `:` (a
-  `conforms` clause is present) or `{` (it is absent and the `block` body
-  opens).  One token decides.  The body is the expression-grammar `block`
+- **`view_decl`**: after the view name the next token is the word `in`
+  (a part follows, ADR 0050), `:` (a `conforms` clause is present), or
+  `{` (both are absent and the `block` body opens); after a `part_ref`,
+  `:` or `{`.  One token decides each.  `in` is a contextual keyword at
+  this position only, so a view may still be named `in`.  The body is the expression-grammar `block`
   (below), whose own `}` terminates it, so no new declaration grammar is
   needed; a view hosts an ordinary pipeline expression.
 - **`enum_decl`**: `enum` selects it; the name, `{`, and the string-literal

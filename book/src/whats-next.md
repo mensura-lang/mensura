@@ -20,9 +20,9 @@ On the way, roughly in order:
   makes it safe to *maintain* a view rather than recompute it: `on_change`
   refresh through the processing layer, and with it an honest way to report the
   window that is still filling instead of withholding it or misreporting it.
-- **More parts.**  A partition into train, validation, and test, and families
-  of partitions for k-fold validation, extending
-  [Partitions and `require`](splitting/partitions.md) beyond two parts.
+- **More parts.**  A partition into train, validation, and test without
+  nesting, and families of partitions for k-fold validation, extending
+  [Partitions](splitting/partitions.md) beyond two parts.
 - **Model signatures and validation strategies.**  `fit`, `predict`, and
   `evaluate` as typed operations, with k-fold, stratified, temporal, and grouped
   strategies each carrying its own disjointness proof.

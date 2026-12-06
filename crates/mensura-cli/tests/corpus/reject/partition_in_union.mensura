@@ -1,5 +1,6 @@
-// Rejected at resolve: a union of both parts has rows outside either part
-// (ADR 0050).
+// Rejected at resolve: a view in the training part that unions in the test
+// part has rows outside it.  Without the `in`, its rows come from no single
+// part and nothing would be demanded (ADR 0050).
 import bag
 
 unit Patient {
@@ -21,7 +22,6 @@ partition by_patient {
   flow { train -> test }
 }
 
-view everyone {
+view train_rows in by_patient.train {
   (by_patient.train, by_patient.test) |> union
-                                      |> require { supported by_patient.train }
 }

@@ -14,7 +14,7 @@ pub mod unicode;
 
 pub use ast::{
     Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
-    LetKind, NameSeg, NameTemplate, PartDecl, PartitionDecl, Program, ShapeArg, ShapeDecl,
+    LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
     ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
 pub use expr::{BinOp, Block, Expr, ExprKind, Presence, RecordField, RecordItem, Stmt, UnOp};

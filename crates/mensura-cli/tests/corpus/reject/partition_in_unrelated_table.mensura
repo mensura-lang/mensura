@@ -1,5 +1,5 @@
-// Rejected at resolve: `patients` derives from the partition's source but
-// not from a part, so its rows lie in both parts (ADR 0050).
+// Rejected at resolve: a view that does not derive from the partition
+// cannot be in one of its parts (ADR 0050).
 import bag
 
 unit Patient {
@@ -21,6 +21,11 @@ partition by_patient {
   flow { train -> test }
 }
 
-view test_features {
-  patients |> require { supported by_patient.test }
+store cohorts {
+  unit { Patient }
+  attr { size: int }
+}
+
+view sizes in by_patient.train {
+  cohorts
 }

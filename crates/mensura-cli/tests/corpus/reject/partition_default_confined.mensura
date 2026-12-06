@@ -1,7 +1,7 @@
-// Rejected at resolve: with no `require`, a view whose rows come from the
-// training part must still be confined to it, and these features are
-// centred by a cohort mean computed from every patient (ADR 0050
-// decision 7).
+// Rejected at resolve: with no `in`, a view whose rows come from the
+// training part is in that part and must be confined to it, and these
+// features are centred by a cohort mean computed from every patient
+// (ADR 0050).
 import bag
 
 unit Patient {

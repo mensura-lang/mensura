@@ -51,6 +51,14 @@ pub struct PartDecl {
     pub body_span: Span,
 }
 
+/// `P.p`: part `p` of partition `P`, as a view's `in` clause names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartRef {
+    pub partition: Ident,
+    pub part: Ident,
+    pub span: Span,
+}
+
 /// `p -> q`: rows of part `p` may flow into tables of part `q`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowEdge {
@@ -96,12 +104,15 @@ pub enum LetKind {
     DimAlias { params: Vec<Ident>, body: TypeExpr },
 }
 
-/// `view name [: Shape, ...] { ...block... }` (`docs/language/10-views.md`).
-/// The body is the ordinary statement block of `06-expressions.md`; it hosts a
-/// pipeline whose trailing expression is the materialized table.
+/// `view name [in P.p] [: Shape, ...] { ...block... }`
+/// (`docs/language/10-views.md`).  The body is the ordinary statement block
+/// of `06-expressions.md`; it hosts a pipeline whose trailing expression is
+/// the materialized table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewDecl {
     pub name: Ident,
+    /// The part the `in` clause places the view in (ADR 0050).
+    pub part: Option<PartRef>,
     /// The shapes claimed by the `:` conformance clause, in source order.
     pub conforms: Vec<ShapeRef>,
     pub body: Block,

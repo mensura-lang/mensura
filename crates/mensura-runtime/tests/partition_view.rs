@@ -32,10 +32,9 @@ view train_mean {
                    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
-view test_features {
+view test_features in by_patient.test {
   by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - (r.mean_age ?? 0.0))
-                  |> require { supported by_patient.test }
 }
 "#;
 

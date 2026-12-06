@@ -1,7 +1,7 @@
 // Rejected at resolve: a per-cohort table whose rows come from the
-// `cohorts` registry demands no confinement by default, so the leak of a
-// mean over every patient is caught only by the written `require`, which
-// names the part the table must stand in for (ADR 0050 decision 7).
+// `cohorts` registry has no inferred part, so the leak of a mean over
+// every patient is caught only by the `in` clause, which names the part
+// the table stands in for (ADR 0050).
 import bag
 
 unit Cohort {
@@ -38,7 +38,6 @@ view cohort_mean {
            |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
-view cohort_features {
+view cohort_features in by_patient.train {
   cohorts |> lookup cohort_mean |k, r| (.cohort = k.name)
-          |> require { confined by_patient.train }
 }

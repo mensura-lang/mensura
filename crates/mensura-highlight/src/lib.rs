@@ -200,6 +200,12 @@ fn highlight_program(builder: &mut Builder, program: &Program) {
             }
             Item::View(view) => {
                 builder.push(view.name.span, HighlightKind::Type);
+                // `in P.p`: a partition is a table name, its part a property,
+                // as at the partition's declaration.
+                if let Some(part) = &view.part {
+                    builder.push(part.partition.span, HighlightKind::Type);
+                    builder.push(part.part.span, HighlightKind::Property);
+                }
                 for shape_ref in &view.conforms {
                     builder.push(shape_ref.name.span, HighlightKind::Type);
                     for arg in &shape_ref.args {

@@ -59,7 +59,7 @@ both rows.
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
 | 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted; `supported` refined by 0050 |
 | 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |
-| 0050 | Named `partition`s with an explicit flow between parts; `require { confined P.p; supported P.p }` demands it; a view of a part is confined to it by default; two parts in the first slice | Accepted |
+| 0050 | Named `partition`s with an explicit flow between parts; a view is in a part (`view f in P.p`, or inferred from its rows), confined to it with no rows outside it; two parts in the first slice, more by nesting | Accepted |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
 | 0052 | `#` counts the fiber only; `#b.x` is rejected; `bag.count_known b.x` counts present values; amends 0031 | Accepted |
 | 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted |

@@ -1,6 +1,6 @@
 // Rejected at resolve: with `flow { }`, applying a training statistic to
 // the test part is not permitted, so the test features are not confined
-// to `test`, which their rows demand without a `require` (ADR 0050).
+// to `test`, the part their rows come from (ADR 0050).
 import bag
 
 unit Patient {

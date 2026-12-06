@@ -27,7 +27,7 @@ use crate::model::{
     Column, ColumnRole, ColumnType, ForeignKey, Lateness, ResolvedProgram, Schema, ViewPlan,
 };
 use crate::modules::ModuleEnv;
-use crate::pipe_check::{Sources, default_demands, table_references, type_view};
+use crate::pipe_check::{Sources, table_references, type_view, view_demands};
 use crate::table::{Cardinality, TableType};
 use crate::units::Dimension;
 
@@ -547,7 +547,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
                 continue;
             }
             let typed = type_view(&sources, &v.body).and_then(|output| {
-                let errs = default_demands(&sources, &output, v.name.span);
+                let errs = view_demands(&sources, &output, v.part.as_ref(), v.name.span);
                 if errs.is_empty() {
                     Ok(output)
                 } else {
@@ -5079,7 +5079,7 @@ mod tests {
         );
     }
 
-    // --- partitions and `require` (ADR 0050) ------------------------------
+    // --- partitions and a view's part (ADR 0050) ---------------------------
 
     const PATIENTS: &str = r#"
         import bag
@@ -5145,8 +5145,8 @@ mod tests {
         // view is checked and materialized first, wherever it is written.
         let src = format!(
             "{PATIENTS}
-            view adults_feat {{
-              by_adult.train |> require {{ confined by_adult.train; supported by_adult.train }}
+            view adults_feat in by_adult.train {{
+              by_adult.train
             }}
             partition by_adult {{
               source {{ adults }}
@@ -5284,6 +5284,41 @@ mod tests {
                  (by_patient.train, by_patient.test) |> union
                }";
         resolve_program(&src).expect("no part to be confined to");
+    }
+
+    #[test]
+    fn an_in_clause_names_a_part_of_a_partition() {
+        let base = two_parts("train -> test");
+        let ms = messages(&(base.clone() + "view v in nope.train { by_patient.train }"));
+        assert!(ms.iter().any(|m| m.contains("unknown partition `nope`")));
+        let ms = messages(&(base.clone() + "view v in patients.train { by_patient.train }"));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("`patients` is a table, not a partition"))
+        );
+        let ms = messages(&(base + "view v in by_patient.validation { by_patient.train }"));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("partition `by_patient` has no part `validation`"))
+        );
+    }
+
+    #[test]
+    fn a_view_in_a_part_has_no_rows_of_another() {
+        // Without the `in`, mixed rows name no part and demand nothing.
+        let body = "{ (by_patient.train, by_patient.test) |> union }";
+        resolve_program(&(two_parts("") + "view v " + body)).expect("no part inferred");
+        let ms = messages(&(two_parts("") + "view v in by_patient.train " + body));
+        assert!(ms.iter().any(|m| {
+            m.contains("this view is in part `train` of `by_patient`, but it has rows outside it")
+        }));
+        let ms = messages(
+            &(two_parts("train -> test") + "view v in by_patient.train { by_patient.test }"),
+        );
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("its rows come from part `test`"))
+        );
     }
 
     #[test]

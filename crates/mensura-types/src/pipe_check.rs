@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Block, Expr, ExprKind, PartitionDecl, RecordItem, Span, Stmt};
+use mensura_syntax::{
+    BinOp, Block, Expr, ExprKind, PartRef, PartitionDecl, RecordItem, Span, Stmt,
+};
 
 use crate::expr_check::{
     Context, Optionality, Ty, TypeError, combiner_has_identity, domain_name, field_reduction,
@@ -58,14 +60,14 @@ pub struct Sources {
     /// extent has to be the magnitude, so the values travel separately.
     consts: BTreeMap<String, crate::consts::ConstValue>,
     modules: BTreeMap<String, &'static crate::modules::ModuleEnv>,
-    /// The checked partitions, by name, for `require` (ADR 0050).  Their
-    /// parts are bound in `bound` as `name.part`.
+    /// The checked partitions, by name, for a view's demands (ADR 0050).
+    /// Their parts are bound in `bound` as `name.part`.
     partitions: BTreeMap<String, PartitionInfo>,
 }
 
-/// What `require` needs to know of a checked partition (ADR 0050): its
-/// identity as a split, its parts in order (the first is the split's left
-/// side), and its flow.
+/// What a view's demands need to know of a checked partition (ADR 0050):
+/// its identity as a split, its parts in order (the first is the split's
+/// left side), and its flow.
 #[derive(Clone, Debug)]
 pub struct PartitionInfo {
     pub id: SplitId,
@@ -77,14 +79,6 @@ pub struct PartitionInfo {
 }
 
 impl PartitionInfo {
-    fn side_of(&self, part: &str) -> Option<Side> {
-        match self.parts.iter().position(|p| p == part) {
-            Some(0) => Some(Side::Left),
-            Some(1) => Some(Side::Right),
-            _ => None,
-        }
-    }
-
     fn part_at(&self, side: Side) -> &str {
         match side {
             Side::Left => &self.parts[0],
@@ -324,7 +318,6 @@ fn dispatch_op(
         "unpivot" => op_unpivot(input, args, span),
         "pivot" => op_pivot(input, args, span),
         "assume" => op_assume(input, args, span),
-        "require" => op_require(sources, input, args, span),
         "completeness_check" => op_completeness_check(sources, input, args, span),
         "window" => op_window(sources, input, args, span),
         "closed" => op_closed(input, args, span),
@@ -335,8 +328,7 @@ fn dispatch_op(
             // pointed diagnostic ("no `map` in Mensura: `flat_map` receives a
             // row, `map_bags` receives the bag") instead of the generic
             // edit-distance suggestion below.
-            const OPS: [&str; 17] = [
-                "require",
+            const OPS: [&str; 16] = [
                 "promote",
                 "demote",
                 "flat_map",
@@ -370,8 +362,7 @@ fn dispatch_op(
     // its own output cardinality, the conservative rule until the per-op
     // transport table is mechanized.
     let result = match op {
-        "promote" | "demote" | "assume" | "require" | "completeness_check" | "window"
-        | "closed" => result,
+        "promote" | "demote" | "assume" | "completeness_check" | "window" | "closed" => result,
         // `dense` adds rows at fresh keys of the key it already has, so
         // every grading it was handed still holds (ADR 0038 decision 4's
         // fact is about the window column, and the gradings are what let
@@ -387,7 +378,7 @@ fn dispatch_op(
     // content-identity stages carry both, having changed nothing either
     // fact speaks about.
     Ok(match op {
-        "map_bags" | "assume" | "require" | "completeness_check" | "dense" | "demote" => result,
+        "map_bags" | "assume" | "completeness_check" | "dense" | "demote" => result,
         _ => clear_grid_facts(result),
     })
 }
@@ -497,8 +488,6 @@ fn propagate_reach(
                         .collect();
                     Reach::dense(&input, &population, &residual, &shape)
                 }
-                // `require` checks facts and passes its input through.
-                "require" => input,
                 _ => input.unary(op, &shape),
             };
             t.qualifiers.reach.mark_widened(span);
@@ -3082,144 +3071,7 @@ fn assume_confined(
     }
 }
 
-/// `require { confined P.p; supported P.p }` (ADR 0050 decision 3): demand
-/// facts of the table at this point, a compile error when one does not
-/// hold.  The input passes through unchanged.
-fn op_require(
-    sources: &Sources,
-    input: PipeTy,
-    args: &[&Expr],
-    span: Span,
-) -> Result<PipeTy, Vec<TypeError>> {
-    let [block_arg] = args else {
-        return Err(error("`require` takes a `{ ... }` block of facts", span));
-    };
-    let ExprKind::Block(block) = &block_arg.kind else {
-        return Err(error("`require` expects a `{ ... }` block", block_arg.span));
-    };
-    let table = match input {
-        PipeTy::Table(t) => t,
-        PipeTy::Pair(..) => {
-            return Err(error(
-                "`require` states facts of one table; take the pair apart first",
-                span,
-            ));
-        }
-    };
-    const USAGE: &str = "`require` accepts the facts `confined P.p` and `supported P.p`, \
-                         for a part `p` of a partition `P`";
-    let mut errs = Vec::new();
-    for stmt in &block.stmts {
-        let fact = match stmt {
-            Stmt::Expr(e) => e,
-            Stmt::Let { value, .. } | Stmt::LetPair { value, .. } => {
-                errs.push(te(
-                    "`require` blocks hold facts, not `let` bindings",
-                    value.span,
-                ));
-                continue;
-            }
-            Stmt::Assert(e) => {
-                errs.push(te("`require` blocks hold facts, not `assert`s", e.span));
-                continue;
-            }
-        };
-        let ExprKind::App(head, arg) = &fact.kind else {
-            errs.push(te(USAGE, fact.span));
-            continue;
-        };
-        let (ExprKind::Name(word), ExprKind::Member(inner, part)) = (&head.kind, &arg.kind) else {
-            errs.push(te(USAGE, fact.span));
-            continue;
-        };
-        if word != "confined" && word != "supported" {
-            errs.push(te(USAGE, head.span));
-            continue;
-        }
-        let ExprKind::Name(partition) = &inner.kind else {
-            errs.push(te(USAGE, arg.span));
-            continue;
-        };
-        let Some(info) = sources.partitions.get(partition) else {
-            errs.push(te(format!("unknown partition `{partition}`"), inner.span));
-            continue;
-        };
-        let part = part.name.as_str();
-        let Some(side) = info.side_of(part) else {
-            errs.push(te(
-                sources.unknown(&format!("{partition}.{part}")),
-                arg.span,
-            ));
-            continue;
-        };
-        let reach = &table.qualifiers.reach;
-        let entry = reach.splits.get(&info.id);
-        let derives = entry.is_some() || !reach.roots.is_disjoint(&info.roots);
-        if !derives {
-            errs.push(te(
-                format!(
-                    "this table does not derive from `{partition}`, so it has no part \
-                     to be {word} to"
-                ),
-                fact.span,
-            ));
-            continue;
-        }
-        if word == "confined" {
-            errs.extend(confinement_errors(
-                info,
-                partition,
-                part,
-                entry,
-                "this table",
-                fact.span,
-            ));
-        } else {
-            let outside = |cause: String| {
-                te(
-                    format!("this table has rows outside part `{part}` of `{partition}`: {cause}"),
-                    fact.span,
-                )
-            };
-            match entry {
-                None => errs.push(outside(format!(
-                    "it reads `{partition}`'s source directly, not one of its parts"
-                ))),
-                Some(s) => {
-                    let lost: Vec<&String> = s
-                        .reads
-                        .iter()
-                        .filter(|f| !reach.intact.contains(*f) || !table.key_names().contains(*f))
-                        .collect();
-                    if let Some(f) = lost.first() {
-                        errs.push(outside(format!(
-                            "the field `{f}` the part predicates read is no longer \
-                             carried unchanged in the key"
-                        )));
-                    } else if s.supported == Some(side) {
-                        // Every row lies in the part.
-                    } else if let Some(other) = s.supported {
-                        errs.push(outside(format!(
-                            "its rows lie in part `{}`",
-                            info.part_at(other)
-                        )));
-                    } else {
-                        errs.push(outside(
-                            "a union or population brought in rows of another part".to_string(),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    if errs.is_empty() {
-        Ok(PipeTy::Table(table))
-    } else {
-        Err(errs)
-    }
-}
-
-/// The errors of `confined P.part` for a table whose entry at `P` is
+/// The errors of confinement to `P.part` for a table whose entry at `P` is
 /// `entry`, reported at `at`; `subject` names the table in the message.
 fn confinement_errors(
     info: &PartitionInfo,
@@ -3258,44 +3110,109 @@ fn confinement_errors(
     errs
 }
 
-/// The demand every view makes without a `require` (ADR 0050 decision 7):
-/// a view whose rows all come from one part of a partition is confined to
-/// that part.  The part is the one `supported` records, which only the row
-/// providers change, so a statistic demoted past the predicate's fields
-/// still demands it.  A view over the source itself, or mixing rows of
-/// several parts, demands nothing.  `at` is the view's name.
-pub fn default_demands(sources: &Sources, table: &TableType, at: Span) -> Vec<TypeError> {
+/// What a view's output demands of each partition (ADR 0050 decisions 3
+/// and 4).  A view `in P.p` is confined to `p` and has no row outside it:
+/// every row comes from `p`, or from a table that is not `P`'s source.  A
+/// view without one, whose rows all come from one part, is confined to
+/// that part.  The part rows come from is the side reach's `supported`
+/// records, which only the row providers change, so a statistic demoted
+/// past the predicate's fields keeps it.  `name` is the view's name, where
+/// the inferred demand is reported.
+pub fn view_demands(
+    sources: &Sources,
+    table: &TableType,
+    declared: Option<&PartRef>,
+    name: Span,
+) -> Vec<TypeError> {
     let reach = &table.qualifiers.reach;
     let mut errs = Vec::new();
+    if let Some(d) = declared {
+        let partition = d.partition.name.as_str();
+        let part = d.part.name.as_str();
+        match sources.partitions.get(partition) {
+            None if sources.get(partition).is_some() => errs.push(te(
+                format!("`{partition}` is a table, not a partition; a view is in a part, as `P.p`"),
+                d.partition.span,
+            )),
+            None => errs.push(te(
+                format!("unknown partition `{partition}`"),
+                d.partition.span,
+            )),
+            Some(info) if !info.parts.iter().any(|p| p == part) => {
+                errs.push(te(sources.unknown(&format!("{partition}.{part}")), d.span))
+            }
+            Some(_) => {}
+        }
+    }
     for (partition, info) in &sources.partitions {
-        let Some(entry) = reach.splits.get(&info.id) else {
+        let entry = reach.splits.get(&info.id);
+        let origin = entry.and_then(|s| s.supported);
+        let named = declared
+            .filter(|d| d.partition.name == *partition)
+            .filter(|d| info.parts.contains(&d.part.name));
+        let Some(d) = named else {
+            // Inferred: the part the rows come from, if one.
+            if let Some(side) = origin {
+                let part = info.part_at(side);
+                errs.extend(confinement_errors(
+                    info,
+                    partition,
+                    part,
+                    entry,
+                    &format!("this view's rows come from part `{part}`, and it"),
+                    name,
+                ));
+            }
             continue;
         };
-        let Some(side) = entry.supported else {
+        let part = d.part.name.as_str();
+        if entry.is_none() && reach.roots.is_disjoint(&info.roots) {
+            errs.push(te(
+                format!("this view does not derive from `{partition}`, so it cannot be in one of its parts"),
+                d.span,
+            ));
             continue;
-        };
-        let part = info.part_at(side);
+        }
+        // Rows from a table outside `P`'s source are foreign to it and lie in
+        // no part; any other row must come from `p`.
+        let rows_from_source = !reach.row_roots.is_disjoint(&info.roots);
+        if rows_from_source && origin.map(|s| info.part_at(s)) != Some(part) {
+            let cause = match (entry, origin) {
+                (None, _) => {
+                    format!("it reads `{partition}`'s source directly, not one of its parts")
+                }
+                (_, Some(other)) => format!("its rows come from part `{}`", info.part_at(other)),
+                (_, None) => "a union or population brought in rows of another part".to_string(),
+            };
+            errs.push(te(
+                format!("this view is in part `{part}` of `{partition}`, but it has rows outside it: {cause}"),
+                d.span,
+            ));
+            // Rows of another part are values of it too; one message is
+            // enough.
+            continue;
+        }
         errs.extend(confinement_errors(
             info,
             partition,
             part,
-            Some(entry),
-            &format!("this view's rows come from part `{part}`, and it"),
-            at,
+            entry,
+            &format!("this view is in part `{part}`, and it"),
+            d.span,
         ));
     }
     errs
 }
 
-/// A checked partition: what `require` needs, and each part's table by
-/// part name.
+/// A checked partition: the partition's identity and flow, and each part's
+/// table by part name.
 pub type CheckedPartition = (PartitionInfo, Vec<(String, TableType)>);
 
 /// Check a `partition` declaration against its source (ADR 0050 decisions
-/// 1, 2, and 5), returning what `require` needs and each part's table.  A
-/// part is a side of a split of the source under the partition's own
-/// identity, so lineage and reach treat it as they treat a `split` side,
-/// with one identity for the whole program.
+/// 1, 2, and 5), returning what a view's demands need and each part's
+/// table.  A part is a side of a split of the source under the
+/// partition's own identity, so lineage and reach treat it as they treat a
+/// `split` side, with one identity for the whole program.
 pub fn type_partition(
     sources: &Sources,
     decl: &PartitionDecl,

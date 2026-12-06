@@ -1,9 +1,9 @@
 // Accepted: a statistic fitted on the training part and applied to both
 // parts (ADR 0050).  The training statistic and features touch only `train`;
 // the test features touch both parts, which the flow `train -> test`
-// allows, and each feature table's rows lie in its own part.  Each view
-// is confined to the part its rows come from by default, so only support
-// is written (decision 7).
+// allows, and each feature table's rows lie in its own part.  The
+// statistic is confined to the part its rows come from without an `in`;
+// the feature tables declare theirs.
 import bag
 
 unit Patient {
@@ -31,14 +31,12 @@ view train_mean {
                    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
-view train_features {
+view train_features in by_patient.train {
   by_patient.train |> lookup train_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
-                   |> require { supported by_patient.train }
 }
 
-view test_features {
+view test_features in by_patient.test {
   by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - r.mean_age)
-                  |> require { supported by_patient.test }
 }

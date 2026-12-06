@@ -1,0 +1,28 @@
+// Accepted: a test table demoted past `id`, the field the part predicate
+// reads, is a statistic of the test part.  Its rows no longer identify
+// test patients, but every one comes from the test part, which is what a
+// view `in` a part demands (ADR 0050).
+import bag
+
+unit Patient {
+  cohort: string
+  id: int
+}
+
+store patients {
+  unit { Patient }
+  attr { age: real }
+}
+
+partition by_patient {
+  source { patients }
+  parts {
+    train { |k| k.id < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view test_by_cohort in by_patient.test {
+  by_patient.test |> demote id
+}

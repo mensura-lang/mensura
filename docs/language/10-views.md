@@ -73,7 +73,14 @@ view feature_window : Tabular[Machine] {
   every qualifier intact, exactly as a `let` binding of its body would be
   ("Reading another view", below).  A part of a `partition` is a source
   too, written `by_patient.train`; a view reading it depends on the
-  partition's source (`08-lineage.md`, "Partitions and `require`").
+  partition's source (`08-lineage.md`, "Partitions and a view's part").
+- **The `in` clause is optional.**  `view f in P.p` places the view in
+  part `p` of partition `P`: its values depend only on `p` and the parts
+  that flow into it, and none of its rows come from another part of `P`
+  or from `P`'s source read directly.  Without it, a view whose rows all
+  come from one part is placed in that part.  It precedes the
+  conformance clause: `view f in P.p : Shape { ... }`
+  (`08-lineage.md`, "Partitions and a view's part").
 - **The conformance clause is optional.**  When present, the `:` clause claims
   one or more shapes the view's *output* must satisfy, with the same meaning and
   the same check as a store's `:` clause (`03-shapes.md`, "Conformance").

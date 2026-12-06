@@ -73,13 +73,13 @@ pub struct SplitReach {
     /// carry the same side, loses it.  It is independent of `touched`: a
     /// test table that looks up a training statistic touches both sides
     /// and still has every row on the test side.  The aligned case of the
-    /// upstream rule needs it on the side touched; `require { supported }`
-    /// demands it (ADR 0050).  Unary stages never clear it, so it also
-    /// names the part a view's rows come from, which every view of a
-    /// part is confined to by default (ADR 0050 decision 7).
+    /// upstream rule needs it on the side touched.  Unary stages never
+    /// clear it, so it also names the part a view's rows come from, read
+    /// without the field condition: the part a view is confined to when it
+    /// names none, and the one a view `in` a part must have (ADR 0050).
     pub supported: Option<Side>,
     /// The stage that first made this table touch both sides, for the
-    /// diagnostic of `require { confined }` (ADR 0050).  Set by the checker
+    /// diagnostic of a view's confinement (ADR 0050).  Set by the checker
     /// where `touched` becomes `Both`; carries no meaning for the rules.
     pub widened: Option<Span>,
 }

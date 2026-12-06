@@ -1,8 +1,8 @@
 // Accepted: a per-cohort table whose rows come from the `cohorts`
-// registry, not from a part, so no confinement is demanded by default.
-// Its values come from a statistic fitted on the training part, and the
-// written `require` names the part it must stand in for (ADR 0050
-// decision 7).
+// registry, not from a part, so no part is inferred for it.  Its values
+// come from a statistic fitted on the training part, and the `in` clause
+// names the part it stands in for; registry rows are foreign to the
+// partition, so they are not rows outside the part (ADR 0050).
 import bag
 
 unit Cohort {
@@ -39,7 +39,6 @@ view train_mean {
                    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
-view cohort_features {
+view cohort_features in by_patient.train {
   cohorts |> lookup train_mean |k, r| (.cohort = k.name)
-          |> require { confined by_patient.train }
 }

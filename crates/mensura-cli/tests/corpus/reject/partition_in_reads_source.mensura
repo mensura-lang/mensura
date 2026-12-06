@@ -1,5 +1,5 @@
-// Rejected at resolve: a test table demoted past `id`, the field the part
-// predicate reads, no longer has its rows in the test part by its key
+// Rejected at resolve: a view in the test part reads `patients`, the
+// partition's source, not a part, so it has rows outside the part
 // (ADR 0050).
 import bag
 
@@ -22,7 +22,6 @@ partition by_patient {
   flow { train -> test }
 }
 
-view test_by_cohort {
-  by_patient.test |> demote id
-                  |> require { supported by_patient.test }
+view test_features in by_patient.test {
+  patients
 }

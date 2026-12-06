@@ -1,4 +1,4 @@
-# 0050: Partitions, declared flow, and `require`
+# 0050: Partitions, declared flow, and a view's part
 
 ## Status
 
@@ -8,13 +8,21 @@ leaves to M6: the first place a reach failure is a compile error.  Taken
 ahead of M6's learning operations because a pipeline that ends at
 feature tables for an external learner needs its demand point now, and
 the relation it defines is the one `fit` and `evaluate` will consume.
-Adds a top-level item and a pipeline operation to
+Adds a top-level item and an optional clause of `view_decl` to
 `docs/language/04-grammar.md`, and revises the "Demanding disjointness"
 section of `docs/language/08-lineage.md`.  Refines the `supported` part
 of reach to name a part (decision 4).  Backed by
 `formal/Mensura/ReachSound.lean` and `formal/Mensura/ReachFields.lean`
 for two parts; the generalization to more is to be proved (see "Formal
 status").
+
+Revised in review, before merge: the first text demanded facts with a
+`require { confined P.p; supported P.p }` pipeline stage.  Review found
+that confinement can be inferred for most views, that `supported` as
+stated would reject every fitted statistic and was redundant on the
+tables it accepted, and that what a view needs to state is one thing:
+which part it stands in for.  `require` is withdrawn in favour of the
+`in` clause of decision 3; "Alternatives considered" records why.
 
 ## Context
 
@@ -38,9 +46,9 @@ leave the rest inexpressible.
 Two obstacles stand in the way today.  A `split` is anonymous and local
 to one view: two views that each split the same store carry unrelated
 split identities, so a training view and an evaluation view written
-separately cannot be related.  And there is no way to *demand* a fact:
-`assume` claims one, and only the reducers and `union` consume facts
-implicitly.
+separately cannot be related.  And nothing demands a part's facts: the
+reducers demand completeness and `union` consumes disjointness, but no
+site consumes confinement.
 
 ## Decision
 
@@ -112,62 +120,105 @@ view boundaries), records its dependence against the same partition.
 A part's table is the source's rows of that part: its rows lie in the
 part, and its values depend on that part alone.
 
-### 3.  `require`
+### 3.  A view is in a part
 
-A new pipeline operation demands facts at a point of the pipeline.  It
-is the dual of `assume`: the same block of claims, one per statement,
-but where `assume` records a fact the checker cannot derive, `require`
-checks that a fact holds and is a compile error when it does not.  It
-passes its input through unchanged.
+A view **is in** part `p` of partition `P` when it stands in for that
+part: a training feature table, a statistic fitted on the training
+patients, a per-cohort table of training statistics.  Being in `P.p`
+demands two facts of the view's output:
 
-This ADR defines two facts, both about a part `P.p`:
+- **Confined to `p`**: the table's values depend on no row of any part
+  of `P` that does not flow into `p`.  Formally, two worlds that agree
+  on the rows of `p` and of every part with an edge into `p` (and on
+  every other source) give the same table.  This is ADR 0048's
+  confinement, read against a declared flow.
+- **No row outside `p`**: every row of the table comes from `p`, or
+  from a table whose rows are not `P`'s source's.  A row of another
+  part, or of the source read directly, is outside; a row of a
+  `cohorts` registry is foreign to `P` and is not.
 
-- **`confined P.p`**: the table's values depend on no row of any part of
-  `P` that does not flow into `p`.  Formally, two worlds that agree on
-  the rows of `p` and of every part with an edge into `p` (and on every
-  other source) give the same table.  This is ADR 0048's confinement,
-  read against a declared flow.
-- **`supported P.p`**: every row of the table lies in part `p`.
+The part is declared by an optional clause after the view's name, or
+inferred:
+
+```
+view_decl = "view" ident [ "in" part_ref ] [ conforms ] block ;
+part_ref  = ident "." ident ;
+```
 
 ```mensura
-view train_features {
+view train_features in by_patient.train : FeatureRow {
   by_patient.train |> ...
-                   |> require { confined by_patient.train; supported by_patient.train }
 }
 ```
 
-The two are independent and both are needed.  A statistic computed from
-the training part (a per-cohort mean) is confined to `train`, but its
-rows are cohorts, not training patients, so it is not supported on
-`train`.  An evaluation table centred by that statistic is supported on
-`test` and depends on `train`, which the flow `train -> test` allows.
+- **Declared.**  `in P.p` demands both facts against `P.p`.  `in` is a
+  contextual keyword after the view's name only; after it come a
+  partition, `.`, and a part.  It precedes the conformance clause: the
+  part says where the view stands, the shapes what it holds, and a list
+  of shapes may be long.  One `in` per view; nested partitions
+  (decision 5) need no second one, since the outer part is inferred.
+- **Inferred.**  A view with no `in` is in the part its rows all come
+  from, if there is one, for each partition; the row demand then holds
+  by construction, so only confinement is checked.  A view over the
+  partition's source, or one mixing rows of two parts, is in no part
+  and demands nothing.  Reading the source rather than a part is how a
+  descriptive table says it stands in for no part: a guarantee about a
+  part is had only by reading the part.
 
-`require` is general by design.  Further facts (`complete`,
-`singletons`, a conformance) can be required by later decisions with no
-new syntax.
+The written form is needed in two places.  Where the rows cannot name
+the part: a per-cohort table over a `cohorts` registry that looks up a
+statistic of the patients has registry rows, so no part is inferred,
+and only its author knows whether it stands in for `train` or `test`.
+And to hold a view in its part: a training view edited to union in test
+rows mixes parts, so no part is inferred and nothing is demanded,
+while with `in by_patient.train` the edit is an error.
+
+The two facts are independent.  A training statistic (a per-cohort
+mean) is confined to `train` and has no row outside it, though its rows
+are cohorts, not training patients.  A test table centred by it has
+test rows and depends on `train`, which `train -> test` allows.  A
+table of training and test rows is neither.
+
+Whether a table's rows still *identify* entities of the part, the
+support record with its field condition (decision 4), is not demanded
+of a view: a fitted statistic's rows do not, by design.  It is the
+precondition of an operation that evaluates on rows, which M6's
+`evaluate` will state.
 
 ### 4.  How the checker decides the facts
 
 - **Confinement** is reach.  A partition is recorded as one split entry,
-  and a part source starts confined to its part.  `confined P.p` holds
-  when the parts the table touches at `P` all flow into `p` (or are
-  `p`).  The two-part case is ADR 0048's rule unchanged: `train`
-  touched alone satisfies `confined P.train`, and with `train -> test`,
-  any touch satisfies `confined P.test`.
+  and a part source starts confined to its part.  A view is confined to
+  `p` when the parts its table touches at `P` all flow into `p` (or are
+  `p`); a table that reads `P`'s source outside its parts touches every
+  part.  The two-part case is ADR 0048's rule unchanged: `train`
+  touched alone satisfies `train`, and with `train -> test`, any touch
+  satisfies `test`.
 - **Support** is reach's `supported`, refined to name the part every row
-  lies in, or none.  A part source has its rows in its part while the
-  fields the part predicates read stay intact (ADR 0048 decision 1) and
-  in the key; a unary stage or the left of a lookup keeps it; a `union`
-  or `dense` keeps it only when every row provider carries the same
-  part.  Support survives `demote` while those fields stay in the key,
-  so a pipeline that partitions by machine and aggregates per machine
-  keeps its rows in their part.  Lineage is not used here because it is
-  dropped at `demote` and would reject that pipeline.
+  comes from, or none.  A part source sets it; a unary stage or the left
+  of a lookup keeps it; a `union` or `dense` keeps it only when every
+  row provider carries the same part.  Unary stages never clear it, so
+  it survives `demote`, which is how a statistic stays in the part it
+  was fitted on.  Lineage is not used here because it is dropped at
+  `demote` and would lose that statistic.  The record read with the
+  condition that the fields the predicates read stay intact (ADR 0048
+  decision 1) and in the key says every row *lies* in the part
+  (`OnSide`); read without it, every row *comes from* the part.  A view
+  uses the second reading.
+- **The row demand** holds when the record names `p`, or when the
+  table's row roots (the stores its rows come from, ADR 0048 decision 1)
+  share no store with `P`'s source.
+- **The inferred part** is the one the record names.
 
 For a part `p` after the first, membership reads every earlier
 predicate as well as its own (a row is in `p` when its predicate holds
-and no earlier one does), so the intact fields demanded are those all
-the predicates up to `p` read.
+and no earlier one does), so the intact fields `OnSide` needs are those
+all the predicates up to `p` read.
+
+The demands run on each view's output, not at each stage.  A view is
+the unit a reader consumes and an exporter addresses, and no stage
+removes a dependence on a part, so an intermediate table's dependence
+reaches the output through any stage that uses it.
 
 ### 5.  First slice
 
@@ -178,9 +229,9 @@ the soundness proofs are stated for two sides.  More parts need the
 touch to become a set of parts and the proofs restated over a partition
 (see "Formal status").  The flow relation is checked in full already.
 
-Until then, more parts are had by nesting, added in review: a
-partition's source may be a view of a part, so train, validation, and
-test are two partitions, one dividing a view of the other's first part:
+Until then, more parts are had by nesting: a partition's source may be a
+view of a part, so train, validation, and test are two partitions, one
+dividing a view of the other's first part:
 
 ```mensura
 partition outer {
@@ -196,16 +247,17 @@ partition inner {
 }
 ```
 
-No rule is added.  Each partition is its own split entry, and a table
-derived from `inner.train` is confined at both: a training statistic
-reaches validation through `train -> validation` and test through
-`dev -> test`, and a statistic of either later part is rejected for a
-training view by the partition that separates them.  Nesting expresses
-every flow in which the parts of one nested group relate uniformly to
-the parts outside it, which covers chains (`p1 -> p2 -> p3` as
-`{past, p3}` over `{p1, p2}`) and train, validation, and test; it
-cannot state `a -> c` without `b -> c` for `a` and `b` nested together.
-The cost is a diagnostic: see "Open questions".
+No rule is added.  Each partition is its own split entry, and a view of
+`inner.train` is in `train` at `inner` and in `dev` at `outer`: a
+training statistic reaches validation through `train -> validation` and
+test through `dev -> test`, and a statistic of either later part is
+rejected for a training view by the partition that separates them.
+Nesting expresses every flow in which the parts of one nested group
+relate uniformly to the parts outside it, which covers chains
+(`p1 -> p2 -> p3` as `{past, p3}` over `{p1, p2}`) and train,
+validation, and test; it cannot state `a -> c` without `b -> c` for `a`
+and `b` nested together.  The cost is a diagnostic: see "Open
+questions".
 
 ### 6.  Diagnostics
 
@@ -216,97 +268,31 @@ Messages carry no decision numbers.
   `p -> q` let `p` reach `r`, so the flow must also state `p -> r`";
   "the flow between `p` and `q` runs both ways, so the parts are not
   separated"; an unknown part name in an edge.
-- At `require`, for `confined P.p`: "this table depends on rows of part
-  `q` of `by_patient`, which does not flow into `p`", labelled at the
-  `require` and at the stage that first made the table touch `q`, with
-  the note "compute the statistic from part `p` and look it up where it
-  is needed".
-- For `supported P.p`: "this table has rows outside part `p` of
-  `by_patient`", naming the cause: a field the part predicates read that
-  is not intact in the key, or the union or population that brought
-  other rows in.
-- For a source that is not a part of `P` at all: "this table does not
-  derive from `by_patient`, so it has no part to be confined to".
+- Confinement: "this view is in part `p`, and it depends on rows of
+  part `q` of `by_patient`, which does not flow into `p`" for a declared
+  part, labelled at the `in` clause; "this view's rows come from part
+  `p`, and it depends on ..." for an inferred one, labelled at the
+  view's name.  Both are also labelled at the stage that first made the
+  table touch `q`, and end "compute the statistic from part `p` and
+  look it up where it is needed".
+- The row demand: "this view is in part `p` of `by_patient`, but it has
+  rows outside it", naming the cause: it reads the source directly, its
+  rows come from part `q`, or a union or population brought in rows of
+  another part.  Confinement is not reported beside it.
+- The clause itself: "this view does not derive from `by_patient`, so it
+  cannot be in one of its parts"; an unknown partition; a table named
+  where a partition is expected; an unknown part, listing the parts.
 
 Labelling the responsible stage needs reach to keep, per partition, the
 span of the stage that first widened the parts touched.  No diagnostic
 suggests `assume`: an assumption's justification is the author's, and a
 repair loop should be pointed at the pipeline.
 
-### 7.  A view of a part is confined to it by default
-
-Added in review, before merge.  Every view makes one demand without a
-`require`: **a view whose rows all come from one part `p` of a
-partition `P` is confined to `p`**.  The check runs on the view's output
-table, with the diagnostic of `confined` (decision 6) at the view's
-name: "this view's rows come from part `train`, and it depends on rows
-of part `test` of `by_patient`, which does not flow into `train`".
-
-With `require` alone the leak this ADR exists for compiled unless the
-author asked for the check, and the demand most programs need is the
-one written most often.  Confinement is the fact to make automatic
-because it holds of every table that is meant to stand in for its part,
-statistics included.  Support is not: a statistic fitted on `train` is
-confined to `train` but its rows are cohorts, so demanding support by
-default would reject the commonest view a partition is read for.
-`supported` stays explicit, demanded where rows are consumed (an
-export, and M6's `evaluate`).
-
-**Which part.**  The part the rows come from is the side reach's
-support record names (decision 4), read without its field condition.
-The record is changed only by the row providers: a part source sets it,
-unary stages and the left of a lookup keep it, and a `union` or `dense`
-keeps it only when every row provider carries the same part.  The
-condition that the predicate's fields stay intact and in the key is
-what `require { supported }` adds when it reads the record; the default
-does not add it, so a statistic demoted past `id` still demands
-confinement to the part it was fitted on.  A view whose record names no
-part demands nothing: one over the partition's source, one that unions
-rows of two parts, one reading a part only through a lookup's right
-side.
-
-**Opting out.**  A table that is not meant to stand in for a part reads
-the source, not the part: a descriptive view over `patients` has no
-part to be confined to.  This needs no syntax, and it is honest: a
-guarantee about a part is had only by reading the part.  A waiver for a
-part-derived table that deliberately depends on another part
-(transductive methods, a diagnostic comparing parts) is deferred until
-a program needs one; it would be spelled apart from `assume`, since it
+A waiver for a view that is in a part and deliberately depends on
+another (transductive methods, a diagnostic comparing parts) is
+deferred until a program needs one; reading the source covers the
+descriptive case.  It would be spelled apart from `assume`, since it
 states that a fact does not hold, not that it does.
-
-**Where.**  At each view's output, not at each stage.  A view is the
-unit a reader consumes and an exporter addresses; an intermediate
-`let` binding's dependence reaches the output through any stage that
-uses it.
-
-**What `require { confined }` is still for.**  A table whose rows do not
-come from a part but whose values do.  A per-cohort table over a
-`cohorts` registry that looks up a statistic of the patients has its
-rows from the registry, so its record names no part of `by_patient` and
-nothing is demanded; whether it stands in for `train` or `test` is known
-only to its author:
-
-```mensura
-view cohort_features {
-  cohorts |> lookup train_mean |k, r| (.cohort = k.name)
-          |> require { confined by_patient.train }
-}
-```
-
-With the `require`, a lookup of a mean over every patient in place of
-`train_mean` is rejected; without it, that leak compiles.  `complete`
-needs no such form because every consumer of it, a reducer, is in the
-language; confinement's consumers are M6's `fit` and `evaluate`, and
-the default stands in for them only where the rows name the part.  Once
-`fit` names the part it fits on, the written form is redundant and may
-be withdrawn.  A demand mid-pipeline adds nothing, since no stage
-removes a dependence on a part, but is not forbidden.
-
-**Formal status.**  No proved statement changes.  The default demands
-the same `Confined` fact `require { confined }` does, decided by the
-same rule; the record only selects which part is demanded.  A wrong
-selection would demand the wrong part or none, a missed or misplaced
-demand, but never a confinement reported where it does not hold.
 
 ## Worked examples
 
@@ -329,15 +315,15 @@ view train_features {
 }
 ```
 
-`cohort_mean` reads `patients`, which shares the partition's source, so
-the lookup makes `train_features` touch `test`.  Its rows come from
-`train`, so the view demands confinement to `train` without a `require`
-(decision 7): "this view's rows come from part `train`, and it depends
+`cohort_mean` reads `patients`, so it is in no part and is accepted: a
+whole-population statistic is a descriptive table.  `train_features`
+has rows from `train`, so it is in `train`, and the lookup makes it
+touch `test`: "this view's rows come from part `train`, and it depends
 on rows of part `test` of `by_patient`, which does not flow into
-`train`", labelled at the view's name and at the `lookup`.  A written
-`require { confined by_patient.train }` reports the same at the
-`require`.  Mean imputation and a joined-back whole-table statistic are
-the same shape.
+`train`", labelled at the view's name and at the `lookup`.  With
+`view train_features in by_patient.train`, the same message begins
+"this view is in part `train`" at the clause.  Mean imputation and a
+joined-back whole-table statistic are the same shape.
 
 **Fitted on the training part, applied to both (accepted).**
 
@@ -348,26 +334,50 @@ view train_mean {
                    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
 }
 
-view train_features {
+view train_features in by_patient.train {
   by_patient.train |> lookup train_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
-                   |> require { supported by_patient.train }
 }
 
-view test_features {
+view test_features in by_patient.test {
   by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - r.mean_age)
-                  |> require { supported by_patient.test }
 }
 ```
 
-Each view is confined to the part its rows come from by default
-(decision 7), so only support is written.  `train_mean` touches only
-`train` (reach survives `demote`), so the training features do too.  The test features touch both parts, which
-`train -> test` allows, and each feature table's rows lie in its part.
-Without the edge, `flow { }`, the same program is rejected at
+`train_mean` is in `train` by inference: its rows come from `train`,
+and reach survives `demote`, so it touches only `train`.  The training
+features touch only `train`; the test features touch both parts, which
+`train -> test` allows, and each feature table's rows come from its
+part.  Without the edge, `flow { }`, the same program is rejected at
 `test_features`: the flow, not the pipeline, decides whether applying a
 training statistic to the test part is permitted.
+
+**Rows that cannot name the part (accepted, and the leak rejected).**
+
+```mensura
+view cohort_features in by_patient.train {
+  cohorts |> lookup train_mean |k, r| (.cohort = k.name)
+}
+```
+
+The rows come from a `cohorts` registry, foreign to `by_patient`, so no
+part is inferred and the row demand holds.  Looking up `cohort_mean` in
+place of `train_mean` is rejected by confinement; without the `in`, it
+compiles.
+
+**Training rows mixed with test rows (rejected).**
+
+```mensura
+view train_features in by_patient.train {
+  (by_patient.train, by_patient.test) |> union
+}
+```
+
+"this view is in part `train` of `by_patient`, but it has rows outside
+it: a union or population brought in rows of another part".  Without
+the `in` the rows come from no single part and nothing is demanded.
+The same holds for a view in `test` that reads `patients`.
 
 **Train, validation, and test (once more than two parts are
 admitted).**
@@ -394,39 +404,32 @@ on `test` may reach either other part.  Omitting `train -> test` is
 rejected as an unclosed flow.  Until three parts are admitted, the
 nesting of decision 5 states the same flow.
 
-**A table that is not in its part (rejected).**
-
-```mensura
-view test_features {
-  patients |> require { supported by_patient.test }
-}
-```
-
-`patients` derives from the partition's source but not from a part, so
-its rows lie in both: "this table has rows outside part `test` of
-`by_patient`".  The same holds for a test table demoted past `id`, the
-field the predicate reads, whose rows then mix both parts.
-
 ## Formal status
 
-For two parts, both facts rest on proved statements.  Confinement is
+For two parts, confinement rests on proved statements.  It is
 `Confined`, recorded by `Checked.sound` in `ReachSound.lean` and, for
 the checker's field bookkeeping, by `Pipe.reach_sound` in
 `ReachFields.lean`; reading it against a flow `train -> test` makes the
-`test` demand vacuous and the `train` demand ADR 0048's.  Support is
-`OnSide`.  Implementation refined the support record from a flag to the
-side every row lies on (decision 4), and proved it independently of the
-sides touched: `Checked.onSide` in `ReachSound.lean`, and the support
-clause of `Pipe.reach_sound` in `ReachFields.lean`, which needs only that
-the predicate's fields are intact.  Without the refinement a test table
-centred by a training statistic, which touches both parts, could not be
-shown supported on `test`.  The corollary is `Pipe.partition_separated`:
-`confined P.p` together with `supported P.p` and `supported P.q` (for
-`q` not flowing into `p`) implies that the `p` table is unchanged by any
-change to the rows of the `q` table, and that the two share no key at
-the fields the predicates read.  The checker demands more than the
-proof for support: the fields must also stay in the key, as decision 4
-states.
+`test` demand vacuous and the `train` demand ADR 0048's.
+
+The support record's field-conditioned reading is `OnSide`.
+Implementation refined the record from a flag to the side every row
+lies on (decision 4), and proved it independently of the sides touched:
+`Checked.onSide` in `ReachSound.lean`, and the support clause of
+`Pipe.reach_sound` in `ReachFields.lean`, which needs only that the
+predicate's fields are intact.  The corollary is
+`Pipe.partition_separated`: confinement to `p` together with `OnSide p`
+and `OnSide q` (for `q` not flowing into `p`) implies that the `p`
+table is unchanged by any change to the rows of the `q` table, and that
+the two share no key at the fields the predicates read.
+
+The row demand uses the record without its field condition: every row
+comes from `p`.  That reading follows the same propagation, changed
+only by the row providers, but is not mechanized; a row's provenance is
+not a predicate of the current development.  The inferred part is
+selected by the same record, and a wrong selection would demand the
+wrong part or none, a missed or misplaced demand, never a confinement
+reported where it does not hold.
 
 More than two parts need the touch of a split entry generalized from
 left, right, or both to a set of parts, and `Pipe.reach_sound` restated
@@ -435,18 +438,18 @@ lifting the two-part restriction of decision 5.
 
 ## Consequences
 
-- Leakage across a declared partition is a compile error where a table
-  demands it, before M6 exists, and every view of a part demands
-  confinement to it without being asked (decision 7).  M6's `fit` and `evaluate` consume the
-  same facts: a model is confined to the part it was fitted on, and
-  evaluating it on a table supported on a part demands that the model's
-  part flow into it.
+- Leakage across a declared partition is a compile error before M6
+  exists, without any annotation wherever a view's rows name its part.
+  M6's `fit` and `evaluate` consume the same facts: a model is confined
+  to the part it was fitted on, and evaluating it on rows of a part
+  demands that the model's part flow into it and that the rows identify
+  entities of the part (`OnSide`).
 - Splits gain a program-wide identity when declared by a partition; the
   in-view `split` stays as it is, anonymous and local.
-- `SplitReach.supported` becomes the part the rows lie in.  Today the
-  flag is a bool that a union of the two sides leaves true; that is
-  harmless while only confined tables consult it, and wrong for a table
-  that touches both parts.
+- `SplitReach.supported` becomes the part the rows come from.  It was a
+  bool that a union of the two sides left true; that was harmless while
+  only confined tables consulted it, and wrong for a table that touches
+  both parts.
 - Reach keeps, per partition, the span of the stage that widened the
   parts touched, for the diagnostic.
 - Outputs are ordinary views.  Batch export addresses them by view name,
@@ -459,6 +462,9 @@ lifting the two-part restriction of decision 5.
   The switch is toolkit, not language, and its spelling is left to it.
 - `08-lineage.md` points its "Demanding disjointness" section at these
   facts.
+- A function over tables (issue #127) takes a part as a parameter in
+  the same terms: its result is in the part its argument is in, and a
+  fitted statistic passed beside it must be confined to that part.
 
 ## Alternatives considered
 
@@ -467,6 +473,22 @@ lifting the two-part restriction of decision 5.
   constraint in the language; cannot express validation sets, temporal
   orders, or flows that are not about learning; and leaves the flow
   implicit in tuple position.
+- **A `require { confined P.p; supported P.p }` pipeline stage**, the
+  first text of this ADR.  It demanded facts at a written point and was
+  opt-in, so the leak it exists for compiled unless asked about.
+  Inferring confinement removed most `confined` clauses; the rest
+  stated a part the rows could not name, which is what `in` states.
+  `supported`, read with its field condition, rejected every fitted
+  statistic and could never fail on a view whose rows came from the
+  part with the key intact, so what it guarded in practice was a later
+  edit that mixed rows in, which `in` guards with a weaker and correct
+  row demand.  Demanding a fact mid-pipeline adds nothing, since no
+  stage removes a dependence on a part.  A general `require` may return
+  with a fact that has no inferable demand site.
+- **Two header words**, `rows of P.p` (both facts) and `fitted on P.p`
+  (confinement only).  The checker can tell a statistic from a row
+  table, by whether the predicate's fields remain in the key, so the
+  author need not; and the weaker row demand covers both with one word.
 - **A `require` stage over an in-view `split`.**  The split's identity
   ends with the view, and a view ends in one table, so the training and
   evaluation tables could not be checked against each other.
@@ -476,21 +498,22 @@ lifting the two-part restriction of decision 5.
 - **Completing the flow transitively.**  Shorter, but the declared
   relation would no longer say everything that may flow; an explicit,
   closed relation is checked instead.
-- **One fact, `separated P.p`,** meaning confined and supported.  The
-  two come apart in the commonest case, a training statistic, which is
-  confined to its part but not supported on it.
 - **Lineage for support.**  Rejected for the `demote` reason of
   decision 4.
+- **The part after the shapes** (`view f : Shape in P.p`).  Reads as if
+  the shape were in the part, and puts the part after a list of shapes
+  that may be long.
 
 ## Deferred
 
 - More than two parts (decision 5).
 - Families of partitions, as k-fold validation needs: one partition per
   fold over the same source, generated rather than written.
-- `assume { confined P.p }` and `assume { supported P.p }`: an escape
-  against a partition, should one prove necessary, and the waiver of
-  decision 7's default demand.
-- Facts beyond `confined` and `supported` in `require`.
+- A waiver of a view's part demands (decision 6), and `assume` against
+  a partition, should either prove necessary.
+- Demanding that a view's rows identify entities of its part (`OnSide`):
+  M6's `evaluate`, or an export that declares a learner's training and
+  evaluation tables.
 - Entity-level separation where the key is finer than the entity (see
   "Open questions").
 
@@ -564,10 +587,11 @@ partition:
   while that table does not depend on the source.
 - **Part-polymorphic functions.**  A reusable "fit on one part, apply to
   another" function must be generic over the partition and its parts,
-  with `require` facts as preconditions and flow constraints between
-  part parameters in its signature: label polymorphism, in the terms of
-  security-typed languages.  Without it, every such helper either loses
-  its guarantee or is written once per partition.
+  with a part parameter, confinement of its other arguments to that
+  part as preconditions, and its result in that part: label
+  polymorphism, in the terms of security-typed languages.  Without it,
+  every such helper either loses its guarantee or is written once per
+  partition.
 
 A sketch of k-fold validation in these terms.  The syntax is
 illustrative, not proposed:
@@ -586,7 +610,7 @@ scheme kfold[k: int] {
 
 partition cv = kfold[5] patients
 
-view fold_2_train { cv[2].train }   // confined to cv[2].train by default
+view fold_2_train { cv[2].train }     // in cv[2].train, by its rows
 ```
 
 Each row's fold is a function of its key, so member `f`'s test part is

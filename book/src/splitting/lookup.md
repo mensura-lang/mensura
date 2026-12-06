@@ -289,7 +289,7 @@ cohort, now sitting on each patient's row.  Patient 1's row carries
 information about patient 2.  That is harmless here, but it matters as soon
 as `age_gap` is split into a training and a test set, because a test
 patient's age may then be inside a training row.  The next page,
-[Partitions and `require`](partitions.md), shows how splitting such a table
+[Partitions](partitions.md), shows how splitting such a table
 is checked.
 
 ## Reading the errors

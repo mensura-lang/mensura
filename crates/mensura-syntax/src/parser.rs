@@ -7,7 +7,7 @@
 
 use crate::ast::{
     Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
-    LetKind, NameSeg, NameTemplate, PartDecl, PartitionDecl, Program, ShapeArg, ShapeDecl,
+    LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
     ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
 use crate::expr::{BinOp, Block, Expr, ExprKind, Presence, RecordField, RecordItem, Stmt, UnOp};
@@ -390,16 +390,36 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `view_decl = "view" ident [ conforms ] block` (`docs/language/10-views.md`).
+    /// `view_decl = "view" ident [ "in" part_ref ] [ conforms ] block`
+    /// (`docs/language/10-views.md`).  After the name the next token is
+    /// `in`, `:`, or `{`; `in` is contextual at this position only.
     fn parse_view_decl(&mut self) -> Result<ViewDecl, ParseError> {
         let start = self.cur_span().start;
         self.bump_keyword(); // `view`
         let name = self.expect_ident("a view name")?;
+        let part = if self.at_keyword("in") {
+            self.bump_keyword();
+            let partition = self.expect_ident("a partition name after `in`")?;
+            self.expect(
+                &TokenKind::Dot,
+                "`.` and a part name: a view is in a part, as `P.p`",
+            )?;
+            let part = self.expect_ident("a part name")?;
+            let span = Span::new(partition.span.start, part.span.end);
+            Some(PartRef {
+                partition,
+                part,
+                span,
+            })
+        } else {
+            None
+        };
         let conforms = self.parse_conforms_clause()?;
         let body = self.parse_block()?;
         let end = body.span.end;
         Ok(ViewDecl {
             name,
+            part,
             conforms,
             body,
             span: Span::new(start, end),
@@ -1692,6 +1712,27 @@ mod tests {
         };
         assert_eq!(v.conforms.len(), 1);
         assert_eq!(v.conforms[0].name.name, "Tabular");
+    }
+
+    #[test]
+    fn parses_a_views_part_before_its_conformance() {
+        let program =
+            parse_str("view f in by_patient.train : Named { by_patient.train }").expect("parse");
+        let Item::View(v) = &program.items[0] else {
+            panic!("expected a view");
+        };
+        let part = v.part.as_ref().expect("an `in` clause");
+        assert_eq!(part.partition.name, "by_patient");
+        assert_eq!(part.part.name, "train");
+        assert_eq!(v.conforms[0].name.name, "Named");
+        // A partition alone names no part.
+        assert!(parse_str("view f in by_patient { by_patient.train }").is_err());
+        // `in` is a keyword only after the view name.
+        let program = parse_str("view in { readings }").expect("a view named `in`");
+        let Item::View(v) = &program.items[0] else {
+            panic!("expected a view");
+        };
+        assert!(v.part.is_none());
     }
 
     #[test]

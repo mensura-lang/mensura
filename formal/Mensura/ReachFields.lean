@@ -67,8 +67,8 @@ is `propagate_reach`.  `Reach.view` is the record at one split, and
 on, if any, so a table that reads the other side for values (the test part with a
 statistic fitted on the training part looked up into it) keeps its rows on its own
 side; `Pipe.reach_sound` states support with no hypothesis on the sides touched.
-`Pipe.partition_separated` is the corollary behind `require { confined P.p;
-supported P.p }`: a `p` table confined and supported on its side is unchanged by
+`Pipe.partition_separated` is the corollary behind a view in part `p` whose rows
+identify entities of `p`: a `p` table confined and supported on its side is unchanged by
 the rows a `q` table supported on the other side can hold, and no row of one
 agrees with a row of the other on all the fields the predicate reads.
 
@@ -1633,8 +1633,8 @@ theorem reach_sound {P : Pipe N V S I} (hwf : P.WF cat) (hc : SplitsAt i₀ p₀
     have := (sound cat i₀ b₀ p₀ F₀ X₀ hp₀ P hwf hc).2.1 (by simp [Reach.view, hs, hsup]) e r hr
     simpa [sideAt, hF] using this
 
-/-- **Two parts of a partition are separated** (ADR 0050, `require { confined P.p;
-supported P.p }` beside `require { supported P.q }`).  Let `P` be the `p` table and
+/-- **Two parts of a partition are separated** (ADR 0050, a view in part `p`
+beside one in part `q`, each with its rows on its side).  Let `P` be the `p` table and
 `Q` the `q` table, over the same split `i₀` of `X₀` by `p₀` reading `F₀`, with `p` the
 side `b` and `q` the side `!b`, and a flow that does not let `q` into `p`.  If `P`
 touches only `b` (`confined P.p`), `P` is supported on `b` (`supported P.p`), `Q` on
