@@ -1,6 +1,6 @@
 // Rejected at resolve: with `flow { }`, applying a training statistic to
 // the test part is not permitted, so the test features are not confined
-// to `test` (ADR 0050).
+// to `test`, which their rows demand without a `require` (ADR 0050).
 import bag
 
 unit Patient {
@@ -31,5 +31,4 @@ view train_mean {
 view test_features {
   by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - r.mean_age)
-                  |> require { confined by_patient.test }
 }

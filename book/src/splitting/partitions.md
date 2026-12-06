@@ -58,6 +58,11 @@ does not hold, the program does not compile.  Two facts are about a part:
 - **`supported by_patient.train`**: every row of the table is a row of the
   training part.
 
+You rarely write the first one.  A view that reads a part is confined to
+that part without being asked: the checker looks at where the view's rows
+come from, and if they all come from `by_patient.train`, the view's values
+must not depend on a part that does not flow into `train`.
+
 Here is a training mean applied to both parts:
 
 ```mensura
@@ -65,9 +70,10 @@ Here is a training mean applied to both parts:
 ```
 
 `train_mean` is computed from `by_patient.train` alone, so it is confined
-to `train`.  Its rows are cohorts, not patients, so it is not supported on
-`train`, and it does not ask to be.  `train_features` reads only the
-training part and the training mean, so both of its facts hold.
+to `train`, as its rows demand.  Its rows are cohorts, not patients, so it
+is not supported on `train`, and it does not ask to be.  `train_features`
+reads only the training part and the training mean, so it is confined to
+`train`, and its `require` checks that every row is a training patient.
 `test_features` reads training values through the lookup, and the flow
 `train -> test` allows that; its rows are all test patients.
 
@@ -75,16 +81,9 @@ The two facts come apart, and a feature table usually needs both.  Being
 confined says where the values came from; being supported says which rows
 are there.
 
-## Confinement by default
+## When nothing is demanded
 
-A view that reads a part is confined to that part even without a
-`require`.  The checker looks at where the view's rows come from: if they
-all come from `by_patient.train`, the view's values must not depend on a
-part that does not flow into `train`.  This holds for statistics too:
-`train_mean` would be checked against `train` with its `require` removed,
-since its cohort rows were computed from training rows only.
-
-Two kinds of view demand nothing:
+Two kinds of view demand no confinement:
 
 - A view over the source itself, `patients`, has no part to be confined
   to.  A descriptive table of the whole population is written this way,
@@ -112,31 +111,27 @@ view cohort_mean {
 view train_features {
   by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
                    |> flat_map |_, r| (.gap = r.age - r.mean_age)
-                   |> require { confined by_patient.train; supported by_patient.train }
+                   |> require { supported by_patient.train }
 }
 ```
 
-`mensura check` rejects it with two messages:
-
-```text
-error: this table depends on rows of part `test` of `by_patient`, which does
-not flow into `train`; compute the statistic from part `train` and look it up
-where it is needed
-error: this stage made the table depend on part `test`
-```
-
-The first points at the `require`, the second at the `lookup_total`, the
-stage that brought test rows in.  The fix is the one the message names:
-compute the mean from `by_patient.train`, as `train_mean` does above.
-
-Without the `require` the program is still rejected, by the default
-demand, with the first message pointing at the view's name:
+Every row is still a training patient, so the `require` holds, but
+`mensura check` rejects the view with two messages:
 
 ```text
 error: this view's rows come from part `train`, and it depends on rows of
 part `test` of `by_patient`, which does not flow into `train`; compute the
 statistic from part `train` and look it up where it is needed
+error: this stage made the table depend on part `test`
 ```
+
+The first points at the view's name, the second at the `lookup_total`, the
+stage that brought test rows in.  The fix is the one the message names:
+compute the mean from `by_patient.train`, as `train_mean` does above.
+
+Writing `require { confined by_patient.train }` checks the same fact at a
+chosen point of the pipeline, and its message begins "this table depends
+on rows of part `test`".
 
 The flow, not the pipeline, decides what is allowed.  With `flow { }` in
 place of `flow { train -> test }`, the program above is rejected at
@@ -159,15 +154,15 @@ that part and the field the predicate reads is still in the key, unchanged:
 
 ## Reading the errors
 
-- ``this table depends on rows of part `test` of `by_patient`, which does
-  not flow into `train` ``: a value of the table was computed from rows of
-  that part.  The second message names the stage.  Compute the statistic
-  from the part itself, or, if the dependence is intended, add the edge to
-  the flow.
 - ``this view's rows come from part `train`, and it depends on rows of
-  part `test` ``: the same failure, found by the default demand on a view
-  of a part.  Fix it the same way, or, if the view is not meant to stand
-  in for the part, read the source instead.
+  part `test` ``: a value of the view was computed from rows of a part
+  that does not flow into the one its rows come from.  The second message
+  names the stage.  Compute the statistic from the part itself; if the
+  dependence is intended, add the edge to the flow; if the view is not
+  meant to stand in for the part, read the source instead.
+- ``this table depends on rows of part `test` of `by_patient`, which does
+  not flow into `train` ``: the same failure, found by a written
+  `require { confined ... }`.
 - ``this table has rows outside part `test` of `by_patient` ``, followed by
   the cause: the table reads the source directly; a field the predicate
   reads is no longer carried unchanged in the key; its rows lie in the

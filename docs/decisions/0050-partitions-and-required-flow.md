@@ -275,15 +275,18 @@ view cohort_mean {
 view train_features {
   by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
-                   |> require { confined by_patient.train }
 }
 ```
 
 `cohort_mean` reads `patients`, which shares the partition's source, so
-the lookup makes `train_features` touch `test`: "this table depends on
-rows of part `test` of `by_patient`, which does not flow into `train`",
-labelled at the `require` and at the `lookup`.  Mean imputation and a
-joined-back whole-table statistic are the same shape.
+the lookup makes `train_features` touch `test`.  Its rows come from
+`train`, so the view demands confinement to `train` without a `require`
+(decision 7): "this view's rows come from part `train`, and it depends
+on rows of part `test` of `by_patient`, which does not flow into
+`train`", labelled at the view's name and at the `lookup`.  A written
+`require { confined by_patient.train }` reports the same at the
+`require`.  Mean imputation and a joined-back whole-table statistic are
+the same shape.
 
 **Fitted on the training part, applied to both (accepted).**
 
@@ -292,24 +295,24 @@ view train_mean {
   by_patient.train |> demote id
                    |> assume { complete }
                    |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
-                   |> require { confined by_patient.train }
 }
 
 view train_features {
   by_patient.train |> lookup train_mean |k, r| (.cohort = k.cohort)
                    |> flat_map |_, r| (.age = r.age - r.mean_age)
-                   |> require { confined by_patient.train; supported by_patient.train }
+                   |> require { supported by_patient.train }
 }
 
 view test_features {
   by_patient.test |> lookup train_mean |k, r| (.cohort = k.cohort)
                   |> flat_map |_, r| (.age = r.age - r.mean_age)
-                  |> require { confined by_patient.test; supported by_patient.test }
+                  |> require { supported by_patient.test }
 }
 ```
 
-`train_mean` touches only `train` (reach survives `demote`), so the
-training features do too.  The test features touch both parts, which
+Each view is confined to the part its rows come from by default
+(decision 7), so only support is written.  `train_mean` touches only
+`train` (reach survives `demote`), so the training features do too.  The test features touch both parts, which
 `train -> test` allows, and each feature table's rows lie in its part.
 Without the edge, `flow { }`, the same program is rejected at
 `test_features`: the flow, not the pipeline, decides whether applying a
@@ -519,7 +522,7 @@ scheme kfold[k: int] {
 
 partition cv = kfold[5] patients
 
-view fold_2_train { cv[2].train |> require { confined cv[2].train } }
+view fold_2_train { cv[2].train }   // confined to cv[2].train by default
 ```
 
 Each row's fold is a function of its key, so member `f`'s test part is
