@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, UnOp};
+use mensura_syntax::{BinOp, Expr, ExprKind, UnOp, flatten_app};
 use mensura_types::ColumnType;
 use mensura_types::record::Elaborated;
 
@@ -11,8 +11,8 @@ use crate::value::Value;
 use super::cast::{CastTarget, cast_spec};
 use super::rows::{eval_record, static_record};
 use super::{
-    Col, EvalError, KeyVal, RtVal, Scope, SourceTable, col, flatten_app, internal, key_of,
-    lambda_parts, nest_insert, record,
+    Col, EvalError, KeyVal, RtVal, Scope, SourceTable, col, internal, key_of, lambda_parts,
+    nest_insert, record,
 };
 
 /// `map_bags |k, b| record` (section 6.2): group rows by key and transform

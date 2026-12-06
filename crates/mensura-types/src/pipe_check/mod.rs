@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Span};
+use mensura_syntax::{BinOp, Expr, ExprKind, Span, flatten_app};
 
 use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
 use crate::model::ColumnType;
@@ -514,19 +514,6 @@ fn is_group_prefix(cols: &[Column], name: &str) -> bool {
             && c.name.starts_with(name)
             && c.name.as_bytes()[name.len()] == b'.'
     })
-}
-
-/// Decompose a curried application `f a b c` into the head `f` and the argument
-/// list `[a, b, c]`. A non-application returns `(expr, [])`.
-fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut cur = expr;
-    while let ExprKind::App(func, arg) = &cur.kind {
-        args.push(arg.as_ref());
-        cur = func;
-    }
-    args.reverse();
-    (cur, args)
 }
 
 #[cfg(test)]

@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Presence, UnOp};
+use mensura_syntax::{BinOp, Expr, ExprKind, Presence, UnOp, flatten_app};
 
 use crate::temporal;
 use crate::value::Value;
 
 use super::cast::{cast_spec, cast_value};
 use super::fold::{eval_fold, eval_scan, hoist_invariants, restore};
-use super::{EvalError, RtVal, Scope, err, flatten_app, internal};
+use super::{EvalError, RtVal, Scope, err, internal};
 
 /// Evaluate a scalar expression to a single [`Value`].
 fn eval_value(scope: &Scope, expr: &Expr) -> Result<Value, EvalError> {

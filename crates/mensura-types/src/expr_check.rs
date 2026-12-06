@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Span, UnOp};
+use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Span, UnOp, flatten_app};
 
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
@@ -942,21 +942,6 @@ fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<Type
             field.span,
         )]),
     }
-}
-
-/// Decompose a curried application `f a b` into the head `f` and the argument
-/// list `[a, b]`. A non-application returns `(expr, [])`. (Local to the value
-/// layer; the pipe layer has its own copy, since the two type domains stay
-/// decoupled, `docs/toolkit/01-application-checking.md`.)
-fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut cur = expr;
-    while let ExprKind::App(func, arg) = &cur.kind {
-        args.push(arg.as_ref());
-        cur = func;
-    }
-    args.reverse();
-    (cur, args)
 }
 
 /// Apply a value operation, whether the argument arrived from the left of a

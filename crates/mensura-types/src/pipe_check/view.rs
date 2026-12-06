@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use mensura_syntax::{BinOp, Block, Expr, ExprKind, Span, Stmt};
+use mensura_syntax::{BinOp, Block, Expr, ExprKind, Span, Stmt, flatten_app};
 
 use crate::expr_check::TypeError;
 use crate::table::TableType;
 
-use super::{PipeTy, Sources, error, flatten_app, table_name, te, type_pipeline};
+use super::{PipeTy, Sources, error, table_name, te, type_pipeline};
 
 /// Type a view body (a block hosting a pipeline, `docs/language/10-views.md`):
 /// each `let` binding extends the source environment, and the final statement

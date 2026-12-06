@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Stmt};
+use mensura_syntax::{BinOp, Expr, ExprKind, Stmt, flatten_app};
 use mensura_types::{ColumnRole, ColumnType, Lateness, Schema, ViewPlan};
 
 use crate::backend::Watermarks;
@@ -472,19 +472,6 @@ fn apply_op(
             "`{other}` is not yet executable (docs/toolkit/04-processing-layer.md)"
         )),
     }
-}
-
-/// Decompose a curried application `f a b` into `(f, [a, b])`.  Mirrors the
-/// checker's copy.
-fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut cur = expr;
-    while let ExprKind::App(func, arg) = &cur.kind {
-        args.push(arg.as_ref());
-        cur = func;
-    }
-    args.reverse();
-    (cur, args)
 }
 
 /// Extract a key-first lambda's parameter names and body (`arity` 1 or 2).

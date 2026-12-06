@@ -11,7 +11,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mensura_syntax::{BinOp, Block, Expr, ExprKind, Ident, Span, Stmt, TypeExpr, UnOp};
+use mensura_syntax::{
+    BinOp, Block, Expr, ExprKind, Ident, Span, Stmt, TypeExpr, UnOp, flatten_app,
+};
 
 use crate::expr_check::{Builtin, Optionality, Ty, TyClosure};
 use crate::model::ColumnType;
@@ -777,20 +779,6 @@ fn builtin_head(head: &Expr) -> Option<Builtin> {
         ExprKind::Name(n) => Builtin::from_name(n),
         _ => None,
     }
-}
-
-/// Flatten an application spine: `f x y` yields `(f, [x, y])`.  A local
-/// mirror of the checker's; the const evaluator and the checker stay
-/// decoupled (`docs/toolkit/01-application-checking.md`).
-fn flatten_app(e: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut cur = e;
-    while let ExprKind::App(f, a) = &cur.kind {
-        args.push(a.as_ref());
-        cur = f.as_ref();
-    }
-    args.reverse();
-    (cur, args)
 }
 
 fn op_name(op: BinOp) -> &'static str {
