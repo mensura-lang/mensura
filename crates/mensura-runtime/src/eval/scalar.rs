@@ -1,0 +1,477 @@
+//! Scalar expressions: values, operators, and applications of value
+//! functions.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mensura_syntax::{BinOp, Expr, ExprKind, Presence, UnOp};
+
+use crate::temporal;
+use crate::value::Value;
+
+use super::cast::{cast_spec, cast_value};
+use super::fold::{eval_fold, eval_scan, hoist_invariants, restore};
+use super::{EvalError, RtVal, Scope, err, flatten_app, internal};
+
+/// Evaluate a scalar expression to a single [`Value`].
+fn eval_value(scope: &Scope, expr: &Expr) -> Result<Value, EvalError> {
+    match eval_scalar(scope, expr)? {
+        RtVal::V(v) => Ok(v),
+        RtVal::Bag(_) => internal("expected a single value, found a bag"),
+        RtVal::Rec(_) => internal("expected a single value, found a row"),
+    }
+}
+
+/// Evaluate a boolean expression (an `if` condition, a predicate).
+pub(super) fn eval_bool(scope: &Scope, expr: &Expr) -> Result<bool, EvalError> {
+    match eval_value(scope, expr)? {
+        Value::Bool(b) => Ok(b),
+        _ => internal("condition did not evaluate to a boolean"),
+    }
+}
+
+/// Evaluate a scalar expression (`docs/language/06-expressions.md`) over the
+/// lambda scope.  The checker has enforced the domain rules, so each
+/// operator is implemented only on the variants it can meet.
+pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError> {
+    match &expr.kind {
+        ExprKind::Int(i) => Ok(RtVal::V(Value::Int(*i))),
+        ExprKind::Float(f) => Ok(RtVal::V(Value::Real(*f))),
+        ExprKind::Str(s) => Ok(RtVal::V(Value::String(s.clone()))),
+        ExprKind::Bool(b) => Ok(RtVal::V(Value::Bool(*b))),
+        ExprKind::Name(name) => match scope.get(name) {
+            Some(v) => Ok(v.clone()),
+            None => internal(format!("unknown name `{name}`")),
+        },
+        ExprKind::Member(base, field) => match eval_scalar(scope, base)? {
+            RtVal::Rec(fields) => match fields.get(&field.name) {
+                Some(v) => Ok(v.clone()),
+                None => internal(format!("unknown column `{}`", field.name)),
+            },
+            _ => internal("member access on a non-record value"),
+        },
+        ExprKind::Unary(op, operand) => eval_unary(scope, *op, operand),
+        ExprKind::Binary(op, lhs, rhs) => eval_binary(scope, *op, lhs, rhs),
+        ExprKind::Presence(base, presence) => {
+            let missing = matches!(eval_value(scope, base)?, Value::Missing);
+            Ok(RtVal::V(Value::Bool(match presence {
+                Presence::Known => !missing,
+                Presence::Missing => missing,
+            })))
+        }
+        ExprKind::If { cond, then, els } => {
+            if eval_bool(scope, cond)? {
+                eval_scalar(scope, then)
+            } else {
+                eval_scalar(scope, els)
+            }
+        }
+        ExprKind::App(..) => {
+            let (head, args) = flatten_app(expr);
+            apply_value_fn(scope, head, &args)
+        }
+        _ => internal("expression form the checker should have rejected"),
+    }
+}
+
+/// The elements a mapper is applied over, one binding per element.
+///
+/// Over a projected bag the element is a value; over the fiber itself it is a
+/// *row* (ADR 0031, Decisions 1 and 4).  The group is stored columnar, so the
+/// row case transposes here: this is the one place the two representations
+/// actually differ, and it is why `map_bags` records where a row-major
+/// executor would matter.
+pub(super) fn mapper_elements(scope: &Scope, bag: &Expr) -> Result<Vec<RtVal>, EvalError> {
+    match eval_scalar(scope, bag)? {
+        RtVal::Bag(vs) => Ok(vs.into_iter().map(RtVal::V).collect()),
+        RtVal::Rec(fields) => {
+            // Every column of a group has the same length (they are the same
+            // rows), so any one gives the row count.
+            let n = group_len(&fields).unwrap_or(0);
+            let mut rows = Vec::with_capacity(n);
+            for i in 0..n {
+                rows.push(group_row(&fields, i)?);
+            }
+            Ok(rows)
+        }
+        RtVal::V(_) => internal("a mapper applied to a value the checker should have rejected"),
+    }
+}
+
+/// The row count of a fiber's columnar record: any column's bag length,
+/// searched through nested unit-reference groups (ADR 0032).  `None` for a
+/// record with no bag column at any depth.
+fn group_len(fields: &BTreeMap<String, RtVal>) -> Option<usize> {
+    fields.values().find_map(|v| match v {
+        RtVal::Bag(vs) => Some(vs.len()),
+        RtVal::Rec(sub) => group_len(sub),
+        RtVal::V(_) => None,
+    })
+}
+
+/// The `i`-th row of a fiber's columnar record, following nested
+/// unit-reference groups (ADR 0032): each bag contributes its `i`-th value,
+/// each group recurses.
+fn group_row(fields: &BTreeMap<String, RtVal>, i: usize) -> Result<RtVal, EvalError> {
+    let mut row = BTreeMap::new();
+    for (name, col) in fields {
+        match col {
+            RtVal::Bag(vs) => {
+                let Some(v) = vs.get(i) else {
+                    return internal("ragged group columns");
+                };
+                row.insert(name.clone(), RtVal::V(v.clone()));
+            }
+            RtVal::Rec(sub) => {
+                row.insert(name.clone(), group_row(sub, i)?);
+            }
+            RtVal::V(_) => return internal("a group column that is not a bag"),
+        }
+    }
+    Ok(RtVal::Rec(row))
+}
+
+/// Apply a mapper to each element, yielding the mapped values.
+pub(super) fn eval_mapped(
+    scope: &Scope,
+    mapper: &Expr,
+    bag: &Expr,
+) -> Result<Vec<Value>, EvalError> {
+    let ExprKind::Lambda { params, body, .. } = &mapper.kind else {
+        return internal("a mapper that is not a lambda");
+    };
+    let [param] = &params[..] else {
+        return internal("a mapper that does not take exactly one element");
+    };
+    let mut out = Vec::new();
+    let elements = mapper_elements(scope, bag)?;
+    // One copy of the scope, the parameter rebound per element: the scope
+    // holds the bag itself, so a copy per element would be quadratic in it.
+    let mut inner = scope.clone();
+    // The applications that do not read the element are evaluated once, not
+    // once per element; see [`hoist_invariants`].
+    let mut hoisted = Vec::new();
+    let mut body = if elements.is_empty() {
+        body.as_ref().clone()
+    } else {
+        let bound = BTreeSet::from([param.name.clone()]);
+        hoist_invariants(body, &bound, false, &mut hoisted)
+    };
+    for lifted in hoisted {
+        match eval_scalar(&inner, &lifted.expr) {
+            Ok(value) => {
+                inner.insert(lifted.name, value);
+            }
+            // A branch that fails may never have been taken: put it back, so
+            // it fails only if and when an element takes it.
+            Err(_) if lifted.conditional => restore(&mut body, &lifted.name, &lifted.expr),
+            Err(e) => return Err(e),
+        }
+    }
+    for element in elements {
+        inner.insert(param.name.clone(), element);
+        match eval_scalar(&inner, &body)? {
+            RtVal::V(v) => out.push(v),
+            _ => return internal("a mapper that did not produce a value"),
+        }
+    }
+    Ok(out)
+}
+
+/// The value-level builtins: the reduction primitives `fold` and `map`, and
+/// `cast` (`x |> op` and `op x` converge here, ADR 0018).  The derived
+/// reductions are gone from here: `bag.sum` and friends beta-reduce to a
+/// `fold` spine at lowering, so the runtime only ever sees the primitive
+/// (ADR 0031, Decision 8).
+fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, EvalError> {
+    // `cast` lifts over the missing axis and, element-wise, over a bag.
+    if let Some(spec) = cast_spec(head) {
+        let [arg] = args else {
+            return internal("`cast` expects one argument");
+        };
+        return match eval_scalar(scope, arg)? {
+            RtVal::V(v) => Ok(RtVal::V(cast_value(spec, v)?)),
+            RtVal::Bag(vs) => Ok(RtVal::Bag(
+                vs.into_iter()
+                    .map(|v| cast_value(spec, v))
+                    .collect::<Result<_, _>>()?,
+            )),
+            _ => internal("`cast` applied to a record"),
+        };
+    }
+    let ExprKind::Name(name) = &head.kind else {
+        return internal("application of a non-name");
+    };
+    // The reduction primitives take more than one argument (ADR 0031,
+    // Decision 11); the checker has already saturated them, so an arity
+    // mismatch here is internal.
+    match name.as_str() {
+        "fold" => {
+            let [combiner, mapper, bag] = args else {
+                return internal("`fold` expects a combiner, a mapper, and a bag");
+            };
+            return eval_fold(scope, combiner, mapper, bag);
+        }
+        "scan" | "prescan" => {
+            let [combiner, mapper, key, bag] = args else {
+                return internal(format!(
+                    "`{name}` expects a combiner, a mapper, a key, and a bag"
+                ));
+            };
+            return eval_scan(scope, name, combiner, mapper, key, bag);
+        }
+        "map" => {
+            let [mapper, bag] = args else {
+                return internal("`map` expects a mapper and a bag");
+            };
+            return Ok(RtVal::Bag(eval_mapped(scope, mapper, bag)?));
+        }
+        _ => {}
+    }
+    let [arg] = args else {
+        return internal(format!("`{name}` expects one argument"));
+    };
+    // `desc` is transparent at the value level: the direction it marks is read
+    // off the key's syntax by `key_is_descending`, so evaluating it yields the
+    // underlying value unchanged.  Keeping the marker out of `Value` is what
+    // stops an order annotation from reaching storage.
+    if name == "desc" {
+        return eval_scalar(scope, arg);
+    }
+    internal(format!("`{name}` applied to an unsupported value"))
+}
+
+fn eval_unary(scope: &Scope, op: UnOp, operand: &Expr) -> Result<RtVal, EvalError> {
+    // `#` (ADR 0031, Decision 9) consumes the *bag*, so it is handled before
+    // `eval_value` collapses one.  `#e == fold `+` (|_| 1) e`: the mapper
+    // discards the element, so a missing value still counts its row, and the
+    // empty bag counts zero (the additive identity, not a missing result).
+    if op == UnOp::Card {
+        return match eval_scalar(scope, operand)? {
+            RtVal::Bag(vs) => Ok(RtVal::V(Value::Int(vs.len() as i64))),
+            // `#b` counts the fiber's rows.  The group is stored columnar, so
+            // any column's length is the row count; they agree because
+            // projection preserves cardinality.  An attribute-less group has
+            // no column to measure, but also no rows to count that the key
+            // does not already determine, so zero is the honest answer.
+            RtVal::Rec(fields) => {
+                let n = group_len(&fields).unwrap_or(0);
+                Ok(RtVal::V(Value::Int(n as i64)))
+            }
+            RtVal::V(_) => internal("`#` applied to a value the checker should have rejected"),
+        };
+    }
+    let v = eval_value(scope, operand)?;
+    let out = match (op, v) {
+        // Absence absorbs through the unary operators too (ADR 0039).
+        (_, Value::Missing) => Value::Missing,
+        (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+        (UnOp::Neg, Value::Int(i)) => Value::Int(match i.checked_neg() {
+            Some(n) => n,
+            None => return err("integer overflow in negation"),
+        }),
+        (UnOp::Neg, Value::Real(r)) => Value::Real(-r),
+        _ => return internal("unary operator on an unsupported value"),
+    };
+    Ok(RtVal::V(out))
+}
+
+fn eval_binary(scope: &Scope, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<RtVal, EvalError> {
+    // `x |> op` is `op x` (ADR 0018).
+    if op == BinOp::Pipe {
+        let (head, mut args) = flatten_app(rhs);
+        args.push(lhs);
+        return apply_value_fn(scope, head, &args);
+    }
+
+    let a = eval_value(scope, lhs)?;
+    let b = eval_value(scope, rhs)?;
+    // Absence absorbs (ADR 0039 decision 1): a missing operand makes every
+    // lifted operator's result missing.  This is why `and`/`or` evaluate
+    // both sides rather than short-circuiting: `false and missing` is
+    // missing, not false (three-valued logic was rejected), and evaluating
+    // the discarded side is the tacks' precedent anyway.  `??` is the one
+    // exception, being the discharge itself.
+    if op != BinOp::Coalesce && (matches!(a, Value::Missing) || matches!(b, Value::Missing)) {
+        return Ok(RtVal::V(Value::Missing));
+    }
+    let out = match op {
+        BinOp::And | BinOp::Or => match (&a, &b) {
+            (Value::Bool(x), Value::Bool(y)) => Value::Bool(match op {
+                BinOp::And => *x && *y,
+                _ => *x || *y,
+            }),
+            _ => return internal("a boolean operator on non-boolean values"),
+        },
+        BinOp::Eq => Value::Bool(values_equal(&a, &b)?),
+        BinOp::Ne => Value::Bool(!values_equal(&a, &b)?),
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            let ord = compare(&a, &b)?;
+            Value::Bool(match op {
+                BinOp::Lt => ord.is_lt(),
+                BinOp::Le => ord.is_le(),
+                BinOp::Gt => ord.is_gt(),
+                _ => ord.is_ge(),
+            })
+        }
+        // `<<`/`>>` (binary minimum and maximum, ADR 0031 Decision 6): the
+        // same total order the comparisons use, returning the operand rather
+        // than a boolean.  A tie returns the left operand, which is
+        // unobservable since the operands are then equal.
+        BinOp::Min | BinOp::Max => {
+            let a = rank_literal_against(a, &b);
+            let b = rank_literal_against(b, &a);
+            let ord = compare(&a, &b)?;
+            let take_left = match op {
+                BinOp::Min => ord.is_le(),
+                _ => ord.is_ge(),
+            };
+            if take_left { a } else { b }
+        }
+        // The tacks: `a <: b` is `a`, `a :> b` is `b`.  Both operands are
+        // evaluated, so a diagnostic in the discarded one still surfaces.
+        BinOp::KeepLeft => a,
+        BinOp::KeepRight => b,
+        // `??` (ADR 0039 decision 2): the present value, or the default.
+        // Both operands are evaluated, like the tacks: the default is
+        // ordinarily a literal, and a diagnostic in a computed one should
+        // surface whether or not this row needed it.
+        BinOp::Coalesce => {
+            if matches!(a, Value::Missing) {
+                b
+            } else {
+                a
+            }
+        }
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow => arithmetic(op, a, b)?,
+        BinOp::In => {
+            return err("`in` is not yet executable (docs/toolkit/04-processing-layer.md)");
+        }
+        BinOp::Pipe => unreachable!("handled above"),
+    };
+    Ok(RtVal::V(out))
+}
+
+/// Equality on equatable domains (ADR 0014).  An enum value compared with a
+/// string literal compares the variant text (section 5.6 of the typing
+/// reference).
+fn values_equal(a: &Value, b: &Value) -> Result<bool, EvalError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x == y),
+        (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
+        (Value::String(x), Value::String(y)) => Ok(x == y),
+        (Value::Date(x), Value::Date(y)) => Ok(x == y),
+        // Sound because an instant is an exact point on the millisecond
+        // grid, in one normalized encoding (ADR 0036).
+        (Value::Instant(x), Value::Instant(y)) => Ok(x == y),
+        (Value::Enum(x), Value::Enum(y)) => Ok(x == y),
+        (Value::Enum(x), Value::String(y)) | (Value::String(x), Value::Enum(y)) => Ok(x == y),
+        (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.text() == y.text()),
+        (Value::OrderedEnum(x), Value::String(y) | Value::Enum(y))
+        | (Value::String(y) | Value::Enum(y), Value::OrderedEnum(x)) => Ok(x.text() == y),
+        _ => internal("`==` on values the checker should have rejected"),
+    }
+}
+
+/// Ordering on orderable domains: `int`, `real`, the temporal points
+/// `date` and `instant` (both normalized to fixed-width text, so
+/// lexicographic order is chronological order, ADR 0036 decision 7), and an
+/// ordered enum, by declaration position and never by text (ADR 0055
+/// decision 4).  A string literal facing an ordered enum, which the checker
+/// validated against the variants, is ranked in that enum.
+pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Real(x), Value::Real(y)) => match x.partial_cmp(y) {
+            Some(ord) => Ok(ord),
+            None => err("comparison with a NaN value"),
+        },
+        (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
+        (Value::Instant(x), Value::Instant(y)) => Ok(x.cmp(y)),
+        (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.rank().cmp(&y.rank())),
+        (Value::OrderedEnum(x), Value::String(lit)) => match x.sibling(lit) {
+            Some(y) => Ok(x.rank().cmp(&y.rank())),
+            None => internal(format!("`{lit}` is not a variant of an ordered enum")),
+        },
+        (Value::String(_), Value::OrderedEnum(_)) => compare(b, a).map(std::cmp::Ordering::reverse),
+        _ => internal("comparison on values the checker should have rejected"),
+    }
+}
+
+/// A string literal operand of `<<`/`>>` facing an ordered enum takes that
+/// enum's type, so the result is the enum whichever side it returns.
+fn rank_literal_against(lit: Value, other: &Value) -> Value {
+    match (&lit, other) {
+        (Value::String(s), Value::OrderedEnum(e)) => match e.sibling(s) {
+            Some(ranked) => Value::OrderedEnum(ranked),
+            None => lit,
+        },
+        _ => lit,
+    }
+}
+
+/// Arithmetic on matching numeric domains (no coercion, ADR 0014); `/` is
+/// real-only and `^` on ints requires a non-negative exponent.
+pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => {
+            let out = match op {
+                BinOp::Add => x.checked_add(y),
+                BinOp::Sub => x.checked_sub(y),
+                BinOp::Mul => x.checked_mul(y),
+                BinOp::Pow => match u32::try_from(y) {
+                    Ok(exp) => x.checked_pow(exp),
+                    Err(_) => return err("`^` on ints requires a non-negative exponent"),
+                },
+                BinOp::Div => return internal("`/` on ints (it is real-only)"),
+                _ => unreachable!(),
+            };
+            match out {
+                Some(v) => Ok(Value::Int(v)),
+                None => err("integer overflow in arithmetic"),
+            }
+        }
+        (Value::Real(x), Value::Real(y)) => Ok(Value::Real(match op {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            BinOp::Pow => x.powf(y),
+            _ => unreachable!(),
+        })),
+        // A dimensioned base raised to an integer-literal exponent
+        // (`r.x ^ 2`, ADR 0026): the only place the checker admits a mixed
+        // `real`/`int` pair.
+        (Value::Real(x), Value::Int(y)) if op == BinOp::Pow => match i32::try_from(y) {
+            Ok(exp) => Ok(Value::Real(x.powi(exp))),
+            Err(_) => err("`^` exponent out of range"),
+        },
+        // The torsor difference (ADR 0036 decision 4): `instant - instant`
+        // is a `time[real]`, computed as an exact integer millisecond count
+        // and converted *once* to the normalized seconds magnitude
+        // (decision 6), never accumulated in floating point.
+        (Value::Instant(x), Value::Instant(y)) if op == BinOp::Sub => {
+            let xm = temporal::instant_to_ms(&x).map_err(|message| EvalError { message })?;
+            let ym = temporal::instant_to_ms(&y).map_err(|message| EvalError { message })?;
+            Ok(Value::Real((xm - ym) as f64 / 1000.0))
+        }
+        // Torsor translation: `instant +/- time[real]`, exact-or-error
+        // (ADR 0036 decision 6): the duration must be a whole number of
+        // milliseconds, and the result must stay in the representable range.
+        (Value::Instant(t), Value::Real(d)) if matches!(op, BinOp::Add | BinOp::Sub) => {
+            let ms = temporal::whole_milliseconds(d).map_err(|message| EvalError { message })?;
+            let base = temporal::instant_to_ms(&t).map_err(|message| EvalError { message })?;
+            let moved = match op {
+                BinOp::Add => base.checked_add(ms),
+                BinOp::Sub => base.checked_sub(ms),
+                _ => unreachable!(),
+            };
+            let Some(moved) = moved else {
+                return err("translation overflows the millisecond grid");
+            };
+            temporal::ms_to_instant(moved)
+                .map(Value::Instant)
+                .map_err(|message| EvalError { message })
+        }
+        _ => internal("arithmetic on values the checker should have rejected"),
+    }
+}
