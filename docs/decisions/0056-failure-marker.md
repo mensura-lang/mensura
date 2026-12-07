@@ -4,7 +4,8 @@
 
 Proposed.  Amends ADR 0039 (decision boundaries also demand `!`-free
 values) and ADR 0053 (the exact cast is `cast[int!, exact]`).  Touches
-`04-grammar.md` (the `!` type suffix, `!!`, `is failed`, `missing`),
+`04-grammar.md` (the `!` type suffix, `!!`, `is invalid`, and the
+literals `missing` and `invalid`),
 `06-expressions.md`, `09-typing-reference.md`, `expr_check`, the
 runtime's scalar evaluator, and the `stats` module.  Storage is
 unchanged.  `formal/` gains the two facts of decision 7.
@@ -50,11 +51,12 @@ leaves an absence absent, so the two commute.  `!!` is unranked beside
 `??` (ADR 0040): a chain of one needs no parentheses, and the two
 meeting take them, `(x ?? 0.0) !! 1.0`.
 
-### 4.  `is failed`
+### 4.  `is invalid`
 
-`e is failed` joins `is known` and `is missing`: a total `bool` that
-does not narrow.  The three tests partition the states of a `T?!`, so a
-failed value is neither known nor missing.
+`e is invalid` tests for a failure.  It joins `is known` and
+`is missing`: a total `bool` that does not narrow.  The three tests
+partition the states of a `T?!`, so a failed value is neither known nor
+missing.
 
 ### 5.  Failure never passes a decision or reaches storage
 
@@ -66,7 +68,7 @@ failed value is neither known nor missing.
   away:
 
   ```mensura
-  |> flat_map |_, r| if (r.a / r.b) is failed then r else ()
+  |> flat_map |_, r| if (r.a / r.b) is invalid then r else ()
   ```
 
   So a view never reads a `!` from another view, and the table model in
@@ -128,16 +130,24 @@ written as `if range xs > 0` become a `!!`, since no fact follows an
 `if`.  The module counts with a fold, which carries no non-zero fact;
 see the first open question.
 
-### 9.  `missing` is the missing literal
+### 9.  `missing` and `invalid` are literals
 
-`missing` is the absent value, so that a failure can be discharged into
-an absence: `rate !! missing`.  It is a reserved word in value position,
-as `true` and `false` are, and shares its spelling with the test
-`is missing`.  It has no scalar type of its own: it takes one from the
-other side of `!!` or `??`, the other branch of an `if`, or a field
-annotation, `(.rate : real? = missing)`, and is an error where nothing
-supplies one.  The result is optional and ADR 0039's rules apply to it
-unchanged.
+`missing` is the absent value and `invalid` the failed one.  With the
+first a failure discharges into an absence, `rate !! missing`.  With
+the second a program declares its own failures, which is how a domain
+rule rejects a value:
+
+```mensura
+if r.age >= 0 then r.age else invalid
+```
+
+Both are reserved words in value position, as `true` and `false` are,
+and each shares its spelling with its test.  Neither has a scalar type
+of its own: it takes one from the other side of `!!` or `??`, the other
+branch of an `if`, or a field annotation, `(.rate : real? = missing)`,
+and is an error where nothing supplies one.  The result is `T?` or
+`T!`, under the rules above and ADR 0039's.  A const expression cannot
+hold `invalid` (decision 5).
 
 ## Consequences
 
@@ -148,7 +158,8 @@ unchanged.
   the book, 17 are a mean over `cast[real] #b` and stay `real`.  Four
   become `real!`: a BMI over a squared height, and three rates over a
   time difference, which discharge with `!! missing`.
-- The book documents `!`, `!!`, and `is failed` beside `?`, and the
+- The book documents `!`, `!!`, `is invalid`, and the two literals
+  beside `?`, and the
   "Reals are finite" section points to them.
 
 ## Alternatives considered
@@ -169,6 +180,10 @@ unchanged.
 7. **`?` or `none` as the missing literal.**  A bare `?` would clash
    with a postfix `?` on types if types become values (`f x ?`), and
    `none` would be a second word beside `is missing`.
+8. **`undefined` or `failed` for the failed value.**  `undefined` means
+   absent in JavaScript and fits only the arithmetic cases; `failed`
+   describes an operation, where `known`, `missing`, and `invalid`
+   describe a value.
 
 ## Open questions
 
