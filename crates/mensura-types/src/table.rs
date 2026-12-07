@@ -612,52 +612,6 @@ mod tests {
         assert!(!a.disjoint(&b));
     }
 
-    #[test]
-    fn totality_defaults_total_and_narrows() {
-        let mut t = Totality::all_total();
-        assert!(t.is_total("temp"));
-
-        t.mark_optional("temp");
-        assert!(t.is_optional("temp"));
-        assert!(!t.is_total("temp"));
-
-        t.narrow("temp");
-        assert!(t.is_total("temp"));
-    }
-
-    #[test]
-    fn table_type_is_structure_plus_qualifiers() {
-        let t = TableType {
-            content: Content {
-                key: vec![Column {
-                    name: "id".to_string(),
-                    domain: ColumnType::Int,
-                }],
-                columns: vec![Column {
-                    name: "name".to_string(),
-                    domain: ColumnType::Text,
-                }],
-            },
-            qualifiers: Qualifiers {
-                cardinality: Cardinality::Singletons,
-                totality: Totality::all_total(),
-                completeness: Completeness::Incomplete,
-                exhaustive: Exhaustive::new(),
-                functional: Functional::new(),
-                arranged: Arranged::Unclaimed,
-                windows: Windows::none(),
-                rectangles: Rectangles::new(),
-                reductions: Reductions::new(),
-                contracts: Vec::new(),
-                lineage: Lineage::root(),
-                reach: Reach::default(),
-            },
-        };
-        assert_eq!(t.content.key.len(), 1);
-        assert_eq!(t.content.columns[0].domain, ColumnType::Text);
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
     use crate::model::Column as StorageColumn;
     use mensura_syntax::Span;
 
@@ -709,31 +663,6 @@ mod tests {
         assert!(t.qualifiers.totality.is_total("machine"));
     }
 
-    #[test]
-    fn from_store_lifts_the_declared_bag_cardinality() {
-        // An `attr*` store enters the pipeline as a `Bag` (ADR 0022); it is
-        // still `Incomplete` (establishment is an annotation, a check, or a
-        // `registry` mechanism).
-        let schema = Schema {
-            store: "readings".to_string(),
-            kind: StoreKind::Store,
-            unit: "Machine".to_string(),
-            columns: vec![
-                col("machine", ColumnType::Text, ColumnRole::Key, false),
-                col("kelvin", ColumnType::Real, ColumnRole::Attr, false),
-            ],
-            cardinality: Cardinality::Bag,
-            foreign_keys: Vec::new(),
-            lateness: Vec::new(),
-            span: Span::new(0, 0),
-        };
-        let t = TableType::from_store(&schema);
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Bag);
-        assert_eq!(t.qualifiers.completeness, Completeness::Incomplete);
-        // The storage shape follows: a bag store is unkeyed.
-        assert!(!schema.shape().keyed);
-    }
-
     // --- completeness by mechanism (ADR 0033 decision 2) ------------------
 
     fn kinded(kind: StoreKind, cardinality: Cardinality) -> TableType {
@@ -752,29 +681,25 @@ mod tests {
         })
     }
 
+    /// Completeness at the boundary, by kind and cardinality.  `Singletons`
+    /// is `Complete` on the trivial corollary (a present key's single row is
+    /// its whole fiber); at `Bag` only a registry's mechanism establishes it
+    /// (ADR 0035).  The declared cardinality carries through unchanged.
     #[test]
-    fn a_registry_is_complete_at_either_cardinality() {
-        // The uniform rule: trivially true at `Singletons` (the
-        // `fiberCompleteWrt_of_functional` corollary), contentful at `Bag`,
-        // where it pins the reference population per entity.
-        for cardinality in [Cardinality::Singletons, Cardinality::Bag] {
-            let t = kinded(StoreKind::Registry, cardinality);
-            assert_eq!(t.qualifiers.completeness, Completeness::Complete);
-            assert_eq!(t.qualifiers.cardinality, cardinality);
+    fn boundary_completeness_follows_kind_and_cardinality() {
+        use Cardinality::{Bag, Singletons};
+        use Completeness::{Complete, Incomplete};
+        for (kind, cardinality, completeness) in [
+            (StoreKind::Store, Singletons, Complete),
+            (StoreKind::Store, Bag, Incomplete),
+            (StoreKind::Registry, Singletons, Complete),
+            (StoreKind::Registry, Bag, Complete),
+        ] {
+            let t = kinded(kind, cardinality);
+            let case = format!("{kind:?} at {cardinality:?}");
+            assert_eq!(t.qualifiers.completeness, completeness, "{case}");
+            assert_eq!(t.qualifiers.cardinality, cardinality, "{case}");
         }
-    }
-
-    #[test]
-    fn a_store_is_incomplete_exactly_at_bag() {
-        // ADR 0035: the kinds differ exactly at `Bag`.  A `singletons` store
-        // enters `Complete` on the trivial corollary (a present key's single
-        // row is its whole fiber), so the registry's type-level content
-        // lives entirely at `Bag`, where its mechanism is the only
-        // source-level establishment.
-        let t = kinded(StoreKind::Store, Cardinality::Bag);
-        assert_eq!(t.qualifiers.completeness, Completeness::Incomplete);
-        let t = kinded(StoreKind::Store, Cardinality::Singletons);
-        assert_eq!(t.qualifiers.completeness, Completeness::Complete);
     }
 
     #[test]

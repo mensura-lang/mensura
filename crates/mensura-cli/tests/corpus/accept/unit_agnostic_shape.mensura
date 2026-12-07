@@ -1,0 +1,12 @@
+// Accepted: `Named` has no unit clause, so a `Department` store conforms
+// purely by carrying the required `name` attribute.
+unit Department {
+  code: text
+}
+
+shape Named { attr { name: text } }
+
+store departments : Named {
+  unit { Department }
+  attr { name: text }
+}

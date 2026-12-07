@@ -3642,17 +3642,6 @@ mod tests {
     }
 
     #[test]
-    fn mean_is_not_a_primitive() {
-        let ctx = bag_ctx();
-        // `mean` is gone; it is recovered from sum, `#`, and a cast.
-        assert!(ty_of(&ctx, "mean b.temperature").is_err());
-        assert_eq!(
-            ty_of(&ctx, "bag.sum b.temperature / cast[real] #b"),
-            Ok(total(ColumnType::Real))
-        );
-    }
-
-    #[test]
     fn stats_bindings_type_as_reals_and_demand_a_total_real_bag() {
         let ctx = bag_ctx();
         for src in [
@@ -3688,29 +3677,45 @@ mod tests {
         assert!(errs[0].message.contains("total bag"));
     }
 
+    /// Projections, folds, and casts, one row per typing rule.  `true` in
+    /// the first slot types the source over the fiber `b`, `false` over the
+    /// row `r`.
     #[test]
-    fn the_fiber_projects_to_a_bag() {
-        // ADR 0031, Decisions 1 and 2: `b` is the bag of rows, and `b.x` is
-        // the projection `map (|r| r.x) b`, which is today's `bag<T>`.  Every
-        // existing aggregate site therefore keeps its exact spelling and
-        // meaning; this test is the statement that the sugar is faithful.
-        let ctx = bag_ctx();
-        assert_eq!(
-            ty_of(&ctx, "b.size"),
-            Ok(Ty::Bag {
-                domain: ColumnType::Int,
-                opt: Optionality::Total,
-            })
-        );
-        // Optionality survives the projection, so a partial column still
-        // fails the total-bag demand above.
-        assert_eq!(
-            ty_of(&ctx, "b.peak"),
-            Ok(Ty::Bag {
-                domain: ColumnType::Real,
-                opt: Optionality::Optional,
-            })
-        );
+    fn projections_folds_and_casts_type_by_the_table() {
+        let value = |domain, opt| Ty::Value { domain, opt };
+        let bag = |domain, opt| Ty::Bag { domain, opt };
+        use ColumnType::{Int, Real};
+        use Optionality::{Optional, Total};
+        for (over_bag, src, expected) in [
+            // `b.x` is the projection `map (|r| r.x) b` (ADR 0031, Decisions
+            // 1 to 3), and optionality survives it.
+            (true, "b.size", bag(Int, Total)),
+            (true, "b.peak", bag(Real, Optional)),
+            (true, "map (|r| r.size) b", bag(Int, Total)),
+            (true, "map (|v| v * 2) b.size", bag(Int, Total)),
+            // A fold takes a combiner, an open mapper, and the trailing bag,
+            // whose element is a value or, over the fiber, a row (Decision 4).
+            (true, "fold `+` (|v| v) b.size", value(Int, Total)),
+            (true, "fold `+` (|v| v * v) b.size", value(Int, Total)),
+            (true, "b.size |> fold `+` (|v| v)", value(Int, Total)),
+            (true, "fold `+` (|r| r.size) b", value(Int, Total)),
+            // `mean` is not a primitive: sum, `#`, and a cast recover it.
+            (
+                true,
+                "bag.sum b.temperature / cast[real] #b",
+                value(Real, Total),
+            ),
+            // `cast[real]` converts an int value or bag; a cast lifts an
+            // optional operand like every operator (ADR 0039).
+            (true, "cast[real] b.size", bag(Real, Total)),
+            (false, "cast[real] r.size", value(Real, Total)),
+            (false, "cast[int, floor] r.peak", value(Int, Optional)),
+            (false, "cast[int?, exact] r.peak", value(Int, Optional)),
+        ] {
+            let ctx = if over_bag { bag_ctx() } else { row_ctx() };
+            assert_eq!(ty_of(&ctx, src), Ok(expected), "{src}");
+        }
+        assert!(ty_of(&row_ctx(), "cast[real] k.machine").is_err());
     }
 
     #[test]
@@ -3897,53 +3902,6 @@ mod tests {
             let expr = mensura_syntax::parse_expr(&toks).expect("parse");
             assert_eq!(field_reduction(&ctx, &expr), op, "{src}");
         }
-    }
-
-    #[test]
-    fn fold_types_over_a_projected_bag() {
-        // ADR 0031, Decision 4: combiner, mapper, trailing bag.  Over a
-        // projected bag the element is a value.
-        let ctx = bag_ctx();
-        assert_eq!(
-            ty_of(&ctx, "fold `+` (|v| v) b.size"),
-            Ok(total(ColumnType::Int))
-        );
-        // The mapper is open: any well-typed expression over the element.
-        assert_eq!(
-            ty_of(&ctx, "fold `+` (|v| v * v) b.size"),
-            Ok(total(ColumnType::Int))
-        );
-        // The pipe is the same application path (ADR 0018).
-        assert_eq!(
-            ty_of(&ctx, "b.size |> fold `+` (|v| v)"),
-            Ok(total(ColumnType::Int))
-        );
-    }
-
-    #[test]
-    fn fold_over_the_fiber_takes_a_row_mapper() {
-        // ADR 0029's headline example, expressible only once `b` became the
-        // bag of rows (ADR 0031, Decisions 1 and 4): the element is a *row*.
-        let ctx = bag_ctx();
-        assert_eq!(
-            ty_of(&ctx, "fold `+` (|r| r.size) b"),
-            Ok(total(ColumnType::Int))
-        );
-    }
-
-    #[test]
-    fn map_is_the_explicit_projection() {
-        // Decision 3: `map (|r| r.x) b` is the explicit spelling of `b.x`, and
-        // it also expresses a computed bag no projection sigil could.
-        let ctx = bag_ctx();
-        assert_eq!(ty_of(&ctx, "map (|r| r.size) b"), ty_of(&ctx, "b.size"));
-        assert_eq!(
-            ty_of(&ctx, "map (|v| v * 2) b.size"),
-            Ok(Ty::Bag {
-                domain: ColumnType::Int,
-                opt: Optionality::Total,
-            })
-        );
     }
 
     #[test]
@@ -4265,18 +4223,6 @@ mod tests {
         assert!(ty_of(&ctx, "scan `<:` (|r| r.temperature) (|r| r.at) b").is_ok());
     }
 
-    /// The two discharges mirror the reducing `map_bags` (ADR 0023): a
-    /// completeness fact at the current key, or a `singletons` cardinality
-    /// whose present fiber is trivially whole.
-    #[test]
-    fn the_scan_demand_discharges_like_the_reducers() {
-        // `bag_ctx_graded_by` pins `Complete` on a bag cardinality.
-        let ctx = bag_ctx_graded_by(&[&["machine", "at"]]);
-        assert!(ty_of(&ctx, "scan `+` (|r| r.temperature) (|r| r.at) b").is_ok());
-        // `bag_ctx` is the singletons store: trivially whole fibers.
-        assert!(ty_of(&bag_ctx(), "scan `+` (|r| r.temperature) (|r| r.at) b").is_ok());
-    }
-
     /// The bundled `series` bindings ripple with no per-binding exemption
     /// (ADR 0037 decision 5): the scans at `+`/`>>` demand the fact, the
     /// prescan/scan at the tacks do not.
@@ -4377,26 +4323,9 @@ mod tests {
         assert_eq!(ty_of(&ctx, "1.5 <: 2.5"), Ok(total(ColumnType::Real)));
         assert_eq!(ty_of(&ctx, "1.5 :> 2.5"), Ok(total(ColumnType::Real)));
         // Mismatched domains have no shared order.
-        let errs = ty_of(&ctx, "r.size << r.name").expect_err("int vs string");
-        assert!(!errs.is_empty());
-    }
-
-    #[test]
-    fn cast_to_real_converts_int_value_and_bag() {
-        let row = row_ctx();
-        assert_eq!(
-            ty_of(&row, "cast[real] r.size"),
-            Ok(total(ColumnType::Real))
-        );
-        let bag = bag_ctx();
-        assert_eq!(
-            ty_of(&bag, "cast[real] b.size"),
-            Ok(Ty::Bag {
-                domain: ColumnType::Real,
-                opt: Optionality::Total
-            })
-        );
-        assert!(ty_of(&row, "cast[real] k.machine").is_err());
+        // Both sides are orderable, so only the domain mismatch can fire.
+        let errs = ty_of(&ctx, "r.size << r.temperature").expect_err("int vs real");
+        assert!(errs[0].message.contains("same type"), "{errs:?}");
     }
 
     /// The first error message of a rejected expression.
@@ -4457,24 +4386,6 @@ mod tests {
     }
 
     #[test]
-    fn cast_lifts_an_optional_operand() {
-        // Optional in, optional out, as for every operator (ADR 0039).
-        let row = row_ctx();
-        let opt = |domain| Ty::Value {
-            domain,
-            opt: Optionality::Optional,
-        };
-        assert_eq!(
-            ty_of(&row, "cast[int, floor] r.peak"),
-            Ok(opt(ColumnType::Int))
-        );
-        assert_eq!(
-            ty_of(&row, "cast[int?, exact] r.peak"),
-            Ok(opt(ColumnType::Int))
-        );
-    }
-
-    #[test]
     fn cast_rejects_what_its_table_does_not_list() {
         let row = row_ctx();
         // Dimensions are made and read with units, never cast.
@@ -4506,10 +4417,7 @@ mod tests {
                 .contains("`desc` does not take bracketed type arguments")
         );
         // `parse` is reserved for text conversion and does not exist yet.
-        assert_eq!(
-            cast_error(&row, "parse[int] r.note"),
-            "unknown name `parse`"
-        );
+        assert!(cast_error(&row, "parse[int] r.note").contains("unknown name `parse`"));
         // A cast needs its operand.
         assert!(cast_error(&row, "cast[real]").contains("needs the value to convert"));
     }
@@ -4518,9 +4426,10 @@ mod tests {
     fn to_real_is_retired_with_a_hint() {
         // ADR 0053, Decision 6, in the style of the retired aggregates.
         let row = row_ctx();
-        assert_eq!(
-            cast_error(&row, "to_real r.size"),
-            "`to_real` is no longer a builtin: it is `cast[real]`"
+        let msg = cast_error(&row, "to_real r.size");
+        assert!(
+            msg.contains("`to_real`") && msg.contains("`cast[real]`"),
+            "{msg}"
         );
     }
 

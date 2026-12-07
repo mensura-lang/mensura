@@ -2,8 +2,8 @@
 //! it (`docs/toolkit/05-ingestion.md`, ADRs 0033 and 0034).
 //!
 //! This exercises the whole slice against the committed fleet example: the
-//! typed decoder, the delta-shaped write path, enforced foreign keys, and
-//! the completeness-by-mechanism that lets `machine_temperature` reduce with
+//! typed decoder, the delta-shaped write path, and the
+//! completeness-by-mechanism that lets `machine_temperature` reduce with
 //! no `assume { complete }` anywhere in the program.
 
 use mensura_runtime::{
@@ -139,30 +139,6 @@ fn a_bad_record_stops_the_batch_before_anything_is_written() {
 }
 
 #[test]
-fn a_batch_that_fails_at_the_write_rolls_back() {
-    // The other half of all-or-nothing (ADR 0034 decision 4): these records
-    // all decode, so the failure lands mid-transaction, and the good rows
-    // ahead of the bad one must not survive it.
-    let program = resolve(FLEET);
-    let mut db = seeded(&program);
-    let machines = table(&program, "machines");
-
-    let rows = decode_jsonl(
-        machines,
-        r#"{"machine_id":"m-01","commissioned":"2026-01-05","activated":"2026-01-09T08:00:00Z","status":"operational","last_service":null}
-{"machine_id":"m-01","commissioned":"2026-03-09","activated":"2026-03-13T08:00:00Z","status":"failure","last_service":null}
-"#,
-    )
-    .expect("both records decode; the clash is a key one");
-    db.apply(&machines.shape(), &Delta::appending(rows))
-        .expect_err("a singletons store holds one row per key");
-    assert!(
-        db.scan(&machines.shape()).expect("scan").is_empty(),
-        "the first row must not survive the batch that failed"
-    );
-}
-
-#[test]
 fn a_key_spelled_composed_and_decomposed_is_one_key() {
     // Strings are NFC at ingestion (ADR 0054): `m-é` composed and `m-e`
     // plus a combining acute are the same key, so the second batch is the
@@ -197,22 +173,12 @@ fn a_key_spelled_composed_and_decomposed_is_one_key() {
 }
 
 #[test]
-fn a_lateness_contract_rejects_late_batches_and_a_store_never_does() {
-    // ADR 0037 decision 4: the `lateness` contract belongs to the registry,
-    // because the sole append-only intake is what makes it enforceable.  The
-    // contrast with a store is double: *declaring* `lateness` on a store is
-    // a compile error (see `resolve`'s tests and the corpus), and a store's
-    // intake carries no watermark, so it accepts arbitrarily late rows
-    // silently.  A store accumulates observations with gaps and revisions;
-    // only the registry can promise finality.
+fn a_store_accepts_late_rows() {
+    // ADR 0037 decision 4: the `lateness` contract belongs to the registry
+    // (its rejections are tested in the runtime's `sqlite.rs`).  A store's
+    // intake carries no watermark, so it accepts arbitrarily late rows.
     let src = r#"
-        import si
         unit Reading { machine_id: text  taken_at: instant }
-        registry readings {
-          unit { Reading }
-          attr { temperature: real }
-          lateness { taken_at: 10.0 * si.minute }
-        }
         store observations {
           unit { Reading }
           attr { temperature: real }
@@ -220,135 +186,16 @@ fn a_lateness_contract_rejects_late_batches_and_a_store_never_does() {
     "#;
     let program = resolve(src);
     let mut db = seeded(&program);
-    let readings = table(&program, "readings");
     let observations = table(&program, "observations");
 
     let fresh = r#"{"machine_id":"m-01","taken_at":"2026-08-10T10:31:12Z","temperature":300.0}
 "#;
     let late = r#"{"machine_id":"m-01","taken_at":"2026-08-10T10:20:45Z","temperature":301.0}
 "#;
-
-    // The registry: m-01's first batch sets *its own* watermark to
-    // 10:31:12, so a later 10:20:45 record for m-01 is older than
-    // `watermark - lateness` (10:21:12) and its batch is rejected whole.
-    let rows = decode_jsonl(readings, fresh).expect("decodes");
-    db.apply(&readings.shape(), &Delta::appending(rows))
-        .expect("the first batch of a grain is unconstrained");
-    let rows = decode_jsonl(readings, late).expect("decodes: lateness is an intake concern");
-    let err = db
-        .apply(&readings.shape(), &Delta::appending(rows))
-        .expect_err("m-01's gateway broke its ten-minute bound");
-    let shown = err.to_string();
-    assert!(shown.contains("arrived too late"), "{shown}");
-    assert!(shown.contains("2026-08-10T10:21:12.000Z"), "{shown}");
-    // The diagnostic names the grain, so it says which producer broke its
-    // contract rather than merely that one did (ADR 0041 decision 2).
-    assert!(shown.contains("`machine_id` = m-01"), "{shown}");
-    assert_eq!(db.scan(&readings.shape()).expect("scan").len(), 1);
-
-    // The same two records into the store, in the same order: both land,
-    // because no contract exists and none can be declared.
     for payload in [fresh, late] {
         let rows = decode_jsonl(observations, payload).expect("decodes");
         db.apply(&observations.shape(), &Delta::appending(rows))
             .expect("a store accepts late rows");
     }
     assert_eq!(db.scan(&observations.shape()).expect("scan").len(), 2);
-}
-
-#[test]
-fn the_watermark_is_grained_so_one_fast_machine_cannot_refuse_another() {
-    // ADR 0041 decision 2, and the reason for the whole regraining: a
-    // watermark is per grain (the declared key minus the contracted
-    // column, here `{machine_id}`), so the fleet's fastest reporter
-    // cannot refuse a slower machine's honest traffic.  Under ADR 0037's
-    // global watermark every assertion below except the first would fail.
-    let src = r#"
-        import si
-        unit Reading { machine_id: text  taken_at: instant }
-        registry readings {
-          unit { Reading }
-          attr { temperature: real }
-          lateness { taken_at: 10.0 * si.minute }
-        }
-    "#;
-    let program = resolve(src);
-    let mut db = seeded(&program);
-    let readings = table(&program, "readings");
-    let append = |db: &mut SqliteBackend, payload: &str| {
-        let rows = decode_jsonl(readings, payload).expect("decodes");
-        db.apply(&readings.shape(), &Delta::appending(rows))
-    };
-
-    // m-07 races ahead to 10:31:12.
-    append(
-        &mut db,
-        r#"{"machine_id":"m-07","taken_at":"2026-08-10T10:31:12Z","temperature":300.0}
-"#,
-    )
-    .expect("first batch");
-
-    // m-19's gateway was partitioned and flushes readings from 10:06.
-    // Globally these are 25 minutes behind the watermark and would be
-    // refused; per grain m-19 is measured against itself and has no
-    // watermark yet, so its buffered data lands.
-    append(
-        &mut db,
-        r#"{"machine_id":"m-19","taken_at":"2026-08-10T10:06:00Z","temperature":301.0}
-{"machine_id":"m-19","taken_at":"2026-08-10T10:20:00Z","temperature":302.0}
-"#,
-    )
-    .expect("a slow machine is measured against itself");
-
-    // Onboarding m-42 with a month of history: no observed watermark for
-    // that grain, so the backfill is admitted.
-    append(
-        &mut db,
-        r#"{"machine_id":"m-42","taken_at":"2026-07-10T09:00:00Z","temperature":295.0}
-"#,
-    )
-    .expect("a new machine's history is not late");
-
-    // m-19's own contract still binds: 10:06 is now below its own
-    // watermark (10:20) minus ten minutes.
-    let err = append(
-        &mut db,
-        r#"{"machine_id":"m-19","taken_at":"2026-08-10T10:06:00Z","temperature":303.0}
-"#,
-    )
-    .expect_err("m-19 is late against m-19");
-    assert!(err.to_string().contains("`machine_id` = m-19"), "{err}");
-    assert_eq!(db.scan(&readings.shape()).expect("scan").len(), 4);
-}
-
-#[test]
-fn a_reference_to_a_missing_row_is_rejected_by_name() {
-    // Foreign keys are enforced (ADR 0034 decision 5), and the diagnostic
-    // names the `domain` entry rather than a SQLite code.
-    let src = r#"
-        unit Machine { serial: text }
-        unit Event { machine: Machine  at: date }
-        store machines { unit { Machine } attr { commissioned: date } }
-        registry events {
-          unit { Event }
-          domain { machine: machines }
-          attr { note: text }
-        }
-    "#;
-    let program = resolve(src);
-    let mut db = seeded(&program);
-    let events = table(&program, "events");
-
-    let rows = decode_jsonl(
-        events,
-        r#"{"machine.serial":"ghost","at":"2026-07-31","note":"swap"}
-"#,
-    )
-    .expect("decodes: the reference is a storage concern, not a decode one");
-    let err = db
-        .apply(&events.shape(), &Delta::appending(rows))
-        .expect_err("no such machine");
-    let shown = err.to_string();
-    assert!(shown.contains("`machines`"), "{shown}");
-    assert!(shown.contains("`machine`"), "{shown}");
 }

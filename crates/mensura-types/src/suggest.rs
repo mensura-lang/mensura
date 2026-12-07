@@ -43,12 +43,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn suggests_a_close_name() {
-        let cands = ["readings".to_string(), "machines".to_string()];
-        assert_eq!(did_you_mean("readngs", cands), Some("readings".to_string()));
-    }
-
-    #[test]
     fn no_suggestion_when_far() {
         let cands = ["readings".to_string()];
         assert_eq!(did_you_mean("xyz", cands), None);

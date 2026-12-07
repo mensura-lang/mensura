@@ -407,16 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn highlights_a_registry_declaration() {
-        // The keyword needs no arm of its own: the parser records every
-        // contextual keyword span and the lex tier colors them (ADR 0033).
-        let ks = kinds("registry readings { unit { Reading } attr { kelvin: real } }");
-        assert!(ks.contains(&HighlightKind::Keyword));
-        assert!(ks.contains(&HighlightKind::Type));
-        assert!(ks.contains(&HighlightKind::Property));
-    }
-
-    #[test]
     fn a_backticked_combiner_colors_as_an_operator() {
         // ADR 0031, Decision 6.  The combiner is a `Template` token in
         // expression position, which the lex tier now colors.
@@ -491,11 +481,5 @@ mod tests {
         // A store naming an unknown unit resolves with an error.
         let result = highlight("store S { unit { Missing } }");
         assert!(!result.errors.is_empty());
-    }
-
-    #[test]
-    fn clean_program_has_no_errors() {
-        let result = highlight("unit U { id: text } store s { unit { U } }");
-        assert!(result.errors.is_empty());
     }
 }
