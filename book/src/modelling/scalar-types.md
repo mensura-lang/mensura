@@ -3,8 +3,7 @@
 Every attribute and key field has a **scalar type**, the domain of values it
 may hold.  Mensura keeps this set small on purpose: a few well-understood
 domains, each with clearly defined behaviour, rather than a sprawling type
-zoo.  More will arrive (physical units and precision on `real`, for instance),
-but the core stays minimal and grows only when a feature needs it.
+zoo.  The core stays minimal and grows only when a feature needs it.
 
 There are six scalar types today:
 
