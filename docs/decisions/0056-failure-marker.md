@@ -4,7 +4,7 @@
 
 Proposed.  Amends ADR 0039 (decision boundaries also demand `!`-free
 values) and ADR 0053 (the exact cast is `cast[int!, exact]`).  Touches
-`04-grammar.md` (the `!` type suffix, `!!`, `is failed`),
+`04-grammar.md` (the `!` type suffix, `!!`, `is failed`, `missing`),
 `06-expressions.md`, `09-typing-reference.md`, `expr_check`, the
 runtime's scalar evaluator, and the `stats` module.  Storage is
 unchanged.  `formal/` gains the two facts of decision 7.
@@ -128,6 +128,17 @@ written as `if range xs > 0` become a `!!`, since no fact follows an
 `if`.  The module counts with a fold, which carries no non-zero fact;
 see the first open question.
 
+### 9.  `missing` is the missing literal
+
+`missing` is the absent value, so that a failure can be discharged into
+an absence: `rate !! missing`.  It is a reserved word in value position,
+as `true` and `false` are, and shares its spelling with the test
+`is missing`.  It has no scalar type of its own: it takes one from the
+other side of `!!` or `??`, the other branch of an `if`, or a field
+annotation, `(.rate : real? = missing)`, and is an error where nothing
+supplies one.  The result is optional and ADR 0039's rules apply to it
+unchanged.
+
 ## Consequences
 
 - The runtime gains a failed value that the type system keeps out of
@@ -136,7 +147,7 @@ see the first open question.
 - Of the 21 divisions in the views of `docs/examples`, the corpus, and
   the book, 17 are a mean over `cast[real] #b` and stay `real`.  Four
   become `real!`: a BMI over a squared height, and three rates over a
-  time difference.
+  time difference, which discharge with `!! missing`.
 - The book documents `!`, `!!`, and `is failed` beside `?`, and the
   "Reals are finite" section points to them.
 
@@ -155,6 +166,9 @@ see the first open question.
    narrowing; `!!` covers the one consumer.
 6. **Another spelling for `!!`.**  In Kotlin `x!!` asserts non-null,
    nearly the opposite.  Accepted for the symmetry with `??`.
+7. **`?` or `none` as the missing literal.**  A bare `?` would clash
+   with a postfix `?` on types if types become values (`f x ?`), and
+   `none` would be a second word beside `is missing`.
 
 ## Open questions
 
@@ -162,8 +176,5 @@ see the first open question.
   by ``cast[real] (fold `+` (|_| 1) xs)``, and ADR 0052 rejects `#xs`.
   Either the fact covers a `+` fold of a positive literal over a
   non-empty column, or `mean` becomes `real!`.
-- **Failed to absent.**  The rates above are `real?!`, and "no rate" is
-  often the honest discharge, but `!!` needs a default of the value's
-  type and there is no missing literal.
 - A count over the paper-1 benchmark tasks of the divisions that stay
   `real!`.
