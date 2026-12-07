@@ -44,7 +44,7 @@ both rows.
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
-| 0034 | Typed ingestion API and `mensura ingest` | Accepted |
+| 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0056 (proposed) |
 | 0035 | A coarsening `demote` clears completeness | Accepted |
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
@@ -66,3 +66,4 @@ both rows.
 | 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted |
 | 0054 | Strings are NFC: the ingestion decoder and the lexer normalize every string and enum spelling and reject unassigned code points; produced strings stay NFC; Unicode version pinned by the toolchain; no migration of older stores; amended in place: the type is `text` (Σ*/≡ with NFC representatives), `string` retired with a hint | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` makes an enum orderable by declaration order; the runtime compares by position, not text; reordering is a schema change | Accepted |
+| 0056 | `format "t" a ...` and `parse[T] "t" s` (a `T?`) over one small spec language; `"{}"` is the canonical scalar grammar, shared by the lexer, the ingestion decoder, and the CLI; real literals gain exponents; the decoder reads an integer-spelled value into a `real` column; amends 0034 | Proposed |
