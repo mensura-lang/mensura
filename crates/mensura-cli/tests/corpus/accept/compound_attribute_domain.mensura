@@ -2,11 +2,11 @@
 // (`02-stores.md`, the `programs`/`coordinator` example).  The attribute
 // flattens to `coordinator.id`, an attribute column referencing `persons`.
 unit Person {
-  id: string
+  id: text
 }
 
 unit Program {
-  code: string
+  code: text
 }
 
 store persons {
@@ -18,7 +18,7 @@ store programs {
   unit { Program }
   domain { coordinator: persons }
   attr {
-    name:        string
+    name:        text
     coordinator: Person
   }
 }

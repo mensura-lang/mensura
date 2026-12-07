@@ -7,7 +7,7 @@ import si
 let overheat { 350.0 * kelvin }
 let speed[T] { (length / time)[T] }
 
-unit Machine { id: string }
+unit Machine { id: text }
 
 store readings {
   unit { Machine }

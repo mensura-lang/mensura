@@ -1,0 +1,10 @@
+// Rejected at resolve (typing): the type `string` was renamed `text`; the
+// diagnostic points at the new name (ADR 0054, amendment).
+unit Machine {
+  id: text
+}
+
+store machines {
+  unit { Machine }
+  attr { note: string }
+}

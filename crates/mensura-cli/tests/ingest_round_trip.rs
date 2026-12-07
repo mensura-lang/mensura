@@ -105,8 +105,8 @@ fn ingesting_the_fleet_registry_feeds_its_views() {
     assert_eq!(
         peaks,
         vec![
-            vec![Value::String("m-01".into()), Value::Real(312.5)],
-            vec![Value::String("m-02".into()), Value::Real(355.0)],
+            vec![Value::Text("m-01".into()), Value::Real(312.5)],
+            vec![Value::Text("m-02".into()), Value::Real(355.0)],
         ]
     );
 
@@ -193,7 +193,7 @@ fn a_key_spelled_composed_and_decomposed_is_one_key() {
     assert_eq!((again.inserted, again.skipped), (0, 1));
     let stored = db.scan(&machines.shape()).expect("scan");
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0][0], Value::String("m-\u{e9}".into()));
+    assert_eq!(stored[0][0], Value::Text("m-\u{e9}".into()));
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn a_lateness_contract_rejects_late_batches_and_a_store_never_does() {
     // only the registry can promise finality.
     let src = r#"
         import si
-        unit Reading { machine_id: string  taken_at: instant }
+        unit Reading { machine_id: text  taken_at: instant }
         registry readings {
           unit { Reading }
           attr { temperature: real }
@@ -265,7 +265,7 @@ fn the_watermark_is_grained_so_one_fast_machine_cannot_refuse_another() {
     // global watermark every assertion below except the first would fail.
     let src = r#"
         import si
-        unit Reading { machine_id: string  taken_at: instant }
+        unit Reading { machine_id: text  taken_at: instant }
         registry readings {
           unit { Reading }
           attr { temperature: real }
@@ -326,13 +326,13 @@ fn a_reference_to_a_missing_row_is_rejected_by_name() {
     // Foreign keys are enforced (ADR 0034 decision 5), and the diagnostic
     // names the `domain` entry rather than a SQLite code.
     let src = r#"
-        unit Machine { serial: string }
+        unit Machine { serial: text }
         unit Event { machine: Machine  at: date }
         store machines { unit { Machine } attr { commissioned: date } }
         registry events {
           unit { Event }
           domain { machine: machines }
-          attr { note: string }
+          attr { note: text }
         }
     "#;
     let program = resolve(src);

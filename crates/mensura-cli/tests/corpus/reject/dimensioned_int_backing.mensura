@@ -1,6 +1,6 @@
 // Reject: `int` is never dimensioned (ADR 0014/0026); the backing of a
 // dimension must be `real`.
-unit Machine { id: string }
+unit Machine { id: text }
 store readings {
   unit { Machine }
   attr* { spin: temperature[int] }

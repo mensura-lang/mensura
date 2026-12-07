@@ -860,7 +860,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
     match &expr.kind {
         ExprKind::Int(_) => Ok(total(ColumnType::Int)),
         ExprKind::Float(_) => Ok(total(ColumnType::Real)),
-        ExprKind::Str(_) => Ok(total(ColumnType::String)),
+        ExprKind::Str(_) => Ok(total(ColumnType::Text)),
         ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
         ExprKind::Name(name) => type_name(ctx, name, expr.span),
         ExprKind::Member(base, field) => type_member(ctx, base, field),
@@ -2026,11 +2026,12 @@ fn type_cast(
             at,
         )
     };
-    if domain == ColumnType::String {
+    if domain == ColumnType::Text {
         return text(arg.span);
     }
     let result_domain = match (&domain, tname.name.as_str()) {
-        (_, "string") => return text(target.span),
+        (_, "text") => return text(target.span),
+        (_, "string") => return err(crate::model::RETIRED_STRING.to_string(), target.span),
         // ADR 0053, Decision 5.
         (ColumnType::Bool, "int") => {
             return err(
@@ -3137,7 +3138,7 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
 
 pub(crate) fn domain_name(domain: &ColumnType) -> String {
     match domain {
-        ColumnType::String => "string".into(),
+        ColumnType::Text => "text".into(),
         ColumnType::Int => "int".into(),
         ColumnType::Real => "real".into(),
         ColumnType::Quantity(dim) => dim.type_name(),
@@ -3170,11 +3171,11 @@ mod tests {
             kind: StoreKind::Store,
             unit: "Machine".to_string(),
             columns: vec![
-                scol("machine", ColumnType::String, ColumnRole::Key, false),
+                scol("machine", ColumnType::Text, ColumnRole::Key, false),
                 scol("size", ColumnType::Int, ColumnRole::Attr, false),
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
                 scol("peak", ColumnType::Real, ColumnRole::Attr, true),
-                scol("note", ColumnType::String, ColumnRole::Attr, true),
+                scol("note", ColumnType::Text, ColumnRole::Attr, true),
                 scol("at", ColumnType::Date, ColumnRole::Attr, false),
                 scol(
                     "status",
@@ -3347,7 +3348,7 @@ mod tests {
         );
         assert_eq!(
             ty_of(&ctx, "r.note ?? \"unnamed\""),
-            Ok(total(ColumnType::String))
+            Ok(total(ColumnType::Text))
         );
         assert_eq!(
             ty_of(&ctx, "r.temperature ?? 0.0"),
@@ -3413,7 +3414,7 @@ mod tests {
         let ctx = row_ctx();
         assert_eq!(ty_of(&ctx, "42"), Ok(total(ColumnType::Int)));
         assert_eq!(ty_of(&ctx, "3.5"), Ok(total(ColumnType::Real)));
-        assert_eq!(ty_of(&ctx, "\"hi\""), Ok(total(ColumnType::String)));
+        assert_eq!(ty_of(&ctx, "\"hi\""), Ok(total(ColumnType::Text)));
         assert_eq!(ty_of(&ctx, "true"), Ok(total(ColumnType::Bool)));
     }
 
@@ -3424,13 +3425,13 @@ mod tests {
         assert_eq!(
             ty_of(&ctx, "r.note"),
             Ok(Ty::Value {
-                domain: ColumnType::String,
+                domain: ColumnType::Text,
                 opt: Optionality::Optional
             })
         );
         assert!(ty_of(&ctx, "r.missing").is_err());
         // Key-first split (ADR 0015): the key column lives on `k`, not `r`.
-        assert_eq!(ty_of(&ctx, "k.machine"), Ok(total(ColumnType::String)));
+        assert_eq!(ty_of(&ctx, "k.machine"), Ok(total(ColumnType::Text)));
         let errs = ty_of(&ctx, "r.machine").expect_err("key column is not on r");
         assert!(errs[0].message.contains("unknown column"));
     }
@@ -3584,7 +3585,7 @@ mod tests {
         assert_eq!(
             ty_of(&ctx, "if r.flag then r.note else \"x\""),
             Ok(Ty::Value {
-                domain: ColumnType::String,
+                domain: ColumnType::Text,
                 opt: Optionality::Optional
             })
         );
@@ -4488,7 +4489,8 @@ mod tests {
         );
         // Text is format and parse, not a cast.
         assert!(cast_error(&row, "cast[real] r.note").contains("parsing text"));
-        assert!(cast_error(&row, "cast[string] r.size").contains("parsing text"));
+        assert!(cast_error(&row, "cast[text] r.size").contains("parsing text"));
+        assert!(cast_error(&row, "cast[string] r.size").contains("renamed"));
         // Counting true values has its own names.
         assert!(cast_error(&row, "cast[int] r.flag").contains("`bag.count_true`"));
         // No identity casts, and nothing outside the table.

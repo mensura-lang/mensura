@@ -86,7 +86,7 @@ A store becomes exactly one table.
 
 | Mensura type | SQLite column type | Notes                                  |
 |--------------|--------------------|----------------------------------------|
-| `string`     | `TEXT`             |                                        |
+| `text`       | `TEXT`             |                                        |
 | `int`        | `INTEGER`          | discrete (ADR 0014)                    |
 | `real`       | `REAL`             | continuous measurement                 |
 | `bool`       | `INTEGER`          | `0` / `1`                              |
@@ -128,14 +128,14 @@ declaration.
 
 ```mensura
 unit Person {
-  id: string
+  id: text
 }
 
 store Persons {
   unit { Person }
   attr {
     birthdate: date
-    last_name: string?
+    last_name: text?
   }
 }
 ```
@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS "Persons" (
 );
 ```
 
-`last_name` is optional (`string?`), so its column is nullable; the total
+`last_name` is optional (`text?`), so its column is nullable; the total
 columns carry `NOT NULL`.
 
 ## Backend choice: rusqlite with bundled SQLite

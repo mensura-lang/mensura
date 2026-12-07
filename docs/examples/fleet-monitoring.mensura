@@ -30,7 +30,7 @@ let overheat { 350.0 * kelvin }
 let too_hot { |t| t > overheat }
 
 unit Machine {
-  machine_id: string
+  machine_id: text
 }
 
 enum MachineStatus {
@@ -91,7 +91,7 @@ view attention_needed : Tabular[Machine] {
 // stores the normalized UTC form, so ordering by `taken_at` is
 // chronological by construction.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at: instant
 }
 
@@ -417,7 +417,7 @@ view machine_temperature : Tabular[Machine] {
 //     the reducer is rejected again, because the fine-key fact says nothing
 //     about the coarse bag.
 unit Vibration {
-  machine_id: string
+  machine_id: text
 }
 
 registry vibrations {
@@ -485,7 +485,7 @@ view overheating {
 // column, and both are total: every slot carries both readings.  That
 // totality is the load-bearing detail below.
 unit Slot {
-  machine_id: string
+  machine_id: text
   taken_at: instant
 }
 

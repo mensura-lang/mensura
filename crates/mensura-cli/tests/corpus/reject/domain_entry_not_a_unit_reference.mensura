@@ -2,11 +2,11 @@
 // has no unit-reference field of that name (its key is the scalar `id`), so
 // there is nothing to resolve (ADR 0032).
 unit Person {
-  id: string
+  id: text
 }
 
 unit Enrollment {
-  id: string
+  id: text
 }
 
 store students {
@@ -17,5 +17,5 @@ store students {
 store grades {
   unit { Enrollment }
   domain { student: students }
-  attr { class_id: string }
+  attr { class_id: text }
 }

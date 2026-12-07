@@ -1,8 +1,8 @@
 unit Site {
-  code: string
+  code: text
 }
 unit Machine {
-  id: string
+  id: text
 }
 unit Repair {
   machine: Machine
@@ -10,7 +10,7 @@ unit Repair {
 }
 store sites {
   unit { Site }
-  attr { region: string }
+  attr { region: text }
 }
 store machines {
   unit { Machine }

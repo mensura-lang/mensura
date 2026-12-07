@@ -2,7 +2,7 @@
 // `readings` is a `bag` store, where an entity's presence is incidental to
 // its observations (`02-stores.md`, ADR 0032).
 unit Machine {
-  serial: string
+  serial: text
 }
 
 unit Alert {

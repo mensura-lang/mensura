@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn unit_declaration_has_keyword_type_and_property_tokens() {
-        let types = token_types("unit U { id: string }");
+        let types = token_types("unit U { id: text }");
         assert!(types.contains(&legend_index(HighlightKind::Keyword)));
         assert!(types.contains(&legend_index(HighlightKind::Type)));
         assert!(types.contains(&legend_index(HighlightKind::Property)));
@@ -181,8 +181,8 @@ mod tests {
         // call site, this asked the line index for an offset past the end of the
         // source and the server panicked mid-session.
         let src = "import bag\n\
-                   unit U { id: string }\n\
-                   store s { unit { U } attr* { label: string } }\n\
+                   unit U { id: text }\n\
+                   store s { unit { U } attr* { label: text } }\n\
                    view v { s |> assume { complete }\n\
                               |> map_bags |k, b| (.t = bag.sum b.label) }\n";
         let analysis = analyze(src, PositionEncoding::Utf8);
@@ -208,7 +208,7 @@ mod tests {
     fn tokens_delta_encode_across_lines() {
         // The comment is on line 0; the `unit` keyword opens line 1, so its
         // token carries a positive `delta_line` and resets `delta_start`.
-        let tokens = analyze("// note\nunit U { id: string }", PositionEncoding::Utf8).tokens;
+        let tokens = analyze("// note\nunit U { id: text }", PositionEncoding::Utf8).tokens;
         // First token is the comment at (0, 0).
         assert_eq!(tokens[0].delta_line, 0);
         assert_eq!(tokens[0].delta_start, 0);

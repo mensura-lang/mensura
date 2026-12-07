@@ -83,7 +83,7 @@ store student_grades {
     course:  courses
   }
   attr {
-    class_id: string
+    class_id: text
     grade:    real
   }
 }
@@ -113,11 +113,11 @@ a companion `singletons` store, which is the valid target
 
 The `attr` block lists the attributes that accompany each observation.
 Each attribute has a name and a type, exactly as in a shape
-(`03-shapes.md`).  The type may be a primitive (`string`, `int`,
+(`03-shapes.md`).  The type may be a primitive (`text`, `int`,
 `real`, `date`, ...) or a unit reference, in the same way unit key
 fields can be either.
 
-Every `string` value in a store, key or attribute, is in NFC, the
+Every `text` value in a store, key or attribute, is in NFC, the
 composed Unicode form, and holds no code point unassigned in the
 toolchain's pinned Unicode version.  Ingestion normalizes text on the
 way in rather than rejecting it, so payloads that differ only in
@@ -147,14 +147,14 @@ own attributes alike.
 
 ```
 unit Program {
-  code: string
+  code: text
 }
 
 store programs {
   unit { Program }
   domain { coordinator: persons }
   attr {
-    name:        string
+    name:        text
     coordinator: Person
   }
 }
@@ -313,16 +313,16 @@ A store declaration cannot contain:
 
 ```
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 
@@ -337,14 +337,14 @@ enum Weekday {
 
 store departments {
   unit { Department }
-  attr { name: string }
+  attr { name: text }
 }
 
 store persons {
   unit { Person }
   attr {
     birthdate: date
-    last_name: string
+    last_name: text
   }
 }
 
@@ -370,7 +370,7 @@ store student_grades {
     course:  courses
   }
   attr {
-    class_id: string
+    class_id: text
     grade:    real
   }
 }
@@ -405,7 +405,7 @@ nothing.  Acyclic, well-formed.
   document does not address.
 - **`@domain(...)` annotation versus the `domain { ... }` block.**
   The same word covers two related but distinct mechanisms: a
-  primitive-field annotation (e.g.  `code: string @domain(~/[A-Z]{5}/)`)
+  primitive-field annotation (e.g.  `code: text @domain(~/[A-Z]{5}/)`)
   narrows the value space of a scalar; the store-level block resolves
   unit-references into stores.  They occupy different syntactic
   positions and the overlap should not cause ambiguity, but it is

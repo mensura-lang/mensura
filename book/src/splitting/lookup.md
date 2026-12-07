@@ -79,7 +79,7 @@ apply:
 - **The labels are exactly the key fields.**  Every key field of the table
   looked into is named once, and nothing else is.  The order of the labels
   does not matter.
-- **Each value has its field's type.**  `code` is a `string`, so
+- **Each value has its field's type.**  `code` is a `text`, so
   `(.code = r.hours)`, an `int`, is an error.  The left side's column need
   not share the field's name: `site` on `machines` matches `code` on
   `sites`, and the label is where you say so.
@@ -305,7 +305,7 @@ Each of these is reported by `mensura check` at the expression it is about.
   row that shares the other fields.
 - `` `slots` has no key field `crew`; its key fields are `code`, `day` ``:
   a label that is not a key field.  The message lists the ones there are.
-- ``` `code` is a `string` key field of `sites`, but the record gives an
+- ``` `code` is a `text` key field of `sites`, but the record gives an
   `int` ```: check which column the value reads.
 - ``` `code` of the key record may be missing ```: supply a default with
   `??`, as in `(.code = r.site ?? "none")`.

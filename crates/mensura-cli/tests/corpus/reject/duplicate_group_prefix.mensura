@@ -2,7 +2,7 @@
 // whole prefix (ADR 0032), so the store's scalar attribute `student`
 // collides with `Enrollment`'s key field `student`.
 unit Person {
-  id: string
+  id: text
 }
 
 unit Enrollment {
@@ -16,5 +16,5 @@ store students {
 store grades {
   unit { Enrollment }
   domain { student: students }
-  attr { student: string }
+  attr { student: text }
 }

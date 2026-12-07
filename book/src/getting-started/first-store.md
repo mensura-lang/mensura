@@ -21,7 +21,7 @@ the rows are about.
 non-key attributes, each a name and a type.  A machine's commissioning date
 and its human-readable label travel with each observation of that machine.
 
-The `id: string` inside `unit Machine` is the unit's **key**: the field that
+The `id: text` inside `unit Machine` is the unit's **key**: the field that
 identifies one machine from another.  Key fields become the store's primary
 key when it is created.  The next chapter runs this program and shows what it
 produces.

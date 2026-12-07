@@ -6,7 +6,7 @@ implemented subset covers `unit` declarations, the basic form of `store`
 declarations, `registry` declarations (`13-registries.md`, ADR 0033,
 whose body is a store's verbatim), `shape` declarations (with an
 optional unit clause and
-`Unit`/`string` parameters, the latter interpolated into attribute names)
+`Unit`/`text` parameters, the latter interpolated into attribute names)
 claimed through the `:` conformance clause on stores, `enum` declarations,
 `view` declarations, top-level `let` bindings and `import` items
 (`12-modules-and-imports.md`, ADR 0027), and dimensioned types in type
@@ -41,7 +41,7 @@ authoritative; alternative spellings (such as an inline field-level domain
 annotation) are deferred sugar and are not accepted yet.
 
 Shapes may take a parameter list and may omit the unit clause, per
-`03-shapes.md`.  Parameters are of kind `Unit` or `string`; a `string`
+`03-shapes.md`.  Parameters are of kind `Unit` or `text`; a `text`
 parameter may be interpolated into attribute names with backticks.  Numeric
 and predicate parameters, and the parameter list on function signatures, are
 deferred to a follow-up.
@@ -225,7 +225,7 @@ tl_factor     = ident [ "[" ident "]" ]
 - **`field` / attribute loops**: a loop continues on `ident` (or a `template`
   name in a shape) and ends on `}`.
 - **`type`**: a type is a type-level expression (`tl_expr`).  The common
-  case is still a single `ident`: a primitive (`string`, `int`, `real`,
+  case is still a single `ident`: a primitive (`text`, `int`, `real`,
   ...), a unit reference, or a named `enum`.  Which it is, is the
   resolver's decision, not the parser's.  A dimensioned type continues
   from the identifier with `[`, `*`, `/`, or `^`
@@ -297,11 +297,11 @@ as `x / s`.
   a store; when absent the shape is unit-agnostic.  A shape claimed with
   arguments (`Tabular[Person]`, `Ageable["birthdate"]`) binds its parameters
   positionally: a unit name fills a `Unit` parameter, a string literal a
-  `string` parameter.  Numeric and predicate parameter kinds are rejected by
+  `text` parameter.  Numeric and predicate parameter kinds are rejected by
   the resolver as "not yet supported".
-- **Backtick names interpolate `string` parameters.**  A shape attribute name
+- **Backtick names interpolate `text` parameters.**  A shape attribute name
   may be a template such as `` `{col}_z` ``; its `{param}` holes must name
-  `string` parameters, and the rendered name must be a valid identifier.
+  `text` parameters, and the rendered name must be a valid identifier.
 - **Brackets are for parameters, parentheses are not used here.**  Shape
   parameter lists (`Tabular[U: Unit]`) and conformance arguments
   (`Tabular[Person]`) use `[ ]`, leaving `( )` free for grouping, collections,
@@ -330,7 +330,7 @@ to a unit (a compound field, ADR 0032):
 
 | Type       | Meaning                                          |
 |------------|--------------------------------------------------|
-| `string`   | text                                             |
+| `text`     | Unicode text, in NFC                             |
 | `int`      | integer number                                   |
 | `real`     | real number (dimensionless)                      |
 | `bool`     | boolean                                          |
@@ -339,7 +339,7 @@ to a unit (a compound field, ADR 0032):
 | `D[real]`  | a dimensioned quantity (`temperature[real]`)     |
 
 `int` and `real` are distinct domains with no implicit widening between
-them; only the key-eligible types (`string`, `int`, `bool`, `date`, `enum`)
+them; only the key-eligible types (`text`, `int`, `bool`, `date`, `enum`)
 may be key fields (ADR 0014).
 
 A dimensioned type applies a dimension (a base dimension, an alias, or a
@@ -360,16 +360,16 @@ The basic stores from `docs/language/02-stores.md` parse under this grammar:
 
 ```mensura
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 store departments {
   unit { Department }
-  attr { name: string }
+  attr { name: text }
 }
 
 enum Status {
@@ -381,7 +381,7 @@ store persons : Ageable["birthdate"] {
   unit { Person }
   attr {
     birthdate: date
-    last_name: string
+    last_name: text
     status:    Status
   }
 }
@@ -401,10 +401,10 @@ shape Tabular[U: Unit] {
 }
 
 shape Named {
-  attr { name: string }
+  attr { name: text }
 }
 
-shape Ageable[date_field: string] {
+shape Ageable[date_field: text] {
   attr { `{date_field}`: date }
 }
 ```
@@ -412,11 +412,11 @@ shape Ageable[date_field: string] {
 `students` claims the concrete-unit shape `PersonRecord` and the
 unit-parameter shape `Tabular[Person]`; the resolver checks the store's unit
 and `admission` attribute against the former and binds `U := Person` for the
-latter.  `persons` claims `Ageable["birthdate"]`: the `string` argument
+latter.  `persons` claims `Ageable["birthdate"]`: the `text` argument
 renders the templated attribute name to `birthdate`, which the store carries,
 and its `status` is the named `enum Status`.
 `Named` is unit-agnostic (no unit clause): any store carrying an
-attribute `name: string` conforms.  `courses` and `student_grades` from
+attribute `name: text` conforms.  `courses` and `student_grades` from
 `02-stores.md` are compound (their units reference other units and they carry
 `domain` blocks); they parse but are rejected by the resolver until compound
 support lands.

@@ -3,7 +3,7 @@
 // kelvin quantity in the duration slot is the same compile error as any
 // other dimension mismatch.
 unit Machine {
-  id: string
+  id: text
 }
 
 registry cycles {

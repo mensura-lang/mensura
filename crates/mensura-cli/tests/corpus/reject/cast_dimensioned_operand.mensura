@@ -2,7 +2,7 @@
 // read as a number by dividing by a unit, `d / si.km` (ADR 0053,
 // Decision 4).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

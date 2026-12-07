@@ -5,7 +5,7 @@
 enum Severity { "low" "medium" "high" }
 
 unit Report {
-  id: string
+  id: text
 }
 
 store reports {

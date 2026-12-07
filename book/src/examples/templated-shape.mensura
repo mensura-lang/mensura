@@ -1,8 +1,8 @@
 unit Person {
-  id: string
+  id: text
 }
 
-shape Ageable[date_field: string] {
+shape Ageable[date_field: text] {
   attr { `{date_field}`: date }
 }
 

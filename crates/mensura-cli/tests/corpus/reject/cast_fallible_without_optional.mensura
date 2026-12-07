@@ -2,7 +2,7 @@
 // whole, so the cast's target must say so with `?`: `cast[int?, exact]`
 // (ADR 0053, Decision 2).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

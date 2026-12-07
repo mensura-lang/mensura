@@ -5,16 +5,16 @@
 import bag
 
 unit Cohort {
-  name: string
+  name: text
 }
 
 registry cohorts {
   unit { Cohort }
-  attr { region: string }
+  attr { region: text }
 }
 
 unit Patient {
-  cohort: string
+  cohort: text
   id: int
 }
 

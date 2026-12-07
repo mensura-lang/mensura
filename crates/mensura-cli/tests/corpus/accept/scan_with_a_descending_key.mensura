@@ -24,7 +24,7 @@
 import series
 
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

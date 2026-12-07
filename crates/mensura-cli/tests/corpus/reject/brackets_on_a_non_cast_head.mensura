@@ -2,7 +2,7 @@
 // arguments; any other head is applied by juxtaposition (ADR 0053,
 // Decision 7).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

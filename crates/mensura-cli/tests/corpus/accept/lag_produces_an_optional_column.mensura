@@ -16,7 +16,7 @@
 import series
 
 unit Sample {
-  machine: string
+  machine: text
   taken_at: date
 }
 

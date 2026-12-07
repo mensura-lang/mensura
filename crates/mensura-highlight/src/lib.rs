@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn highlights_a_unit_declaration() {
-        let ks = kinds("unit U { id: string }");
+        let ks = kinds("unit U { id: text }");
         assert!(ks.contains(&HighlightKind::Keyword));
         assert!(ks.contains(&HighlightKind::Type));
         assert!(ks.contains(&HighlightKind::Property));
@@ -430,7 +430,7 @@ mod tests {
         // AST tier claims the span first and `Operator` has the lowest
         // priority, so the name wins the overlap and no combiner coloring
         // leaks into a shape.
-        let ks = kinds("shape S[p: string] { attr { `{p}_z`: real } }");
+        let ks = kinds("shape S[p: text] { attr { `{p}_z`: real } }");
         assert!(ks.contains(&HighlightKind::Property));
         assert!(ks.contains(&HighlightKind::Parameter));
     }
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn spans_are_ordered_and_non_overlapping() {
-        let spans = highlight("unit U { id: string }").spans;
+        let spans = highlight("unit U { id: text }").spans;
         let mut prev_end = 0;
         for h in &spans {
             assert!(h.start >= prev_end, "spans overlap or are out of order");
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn clean_program_has_no_errors() {
-        let result = highlight("unit U { id: string }");
+        let result = highlight("unit U { id: text }");
         assert!(result.errors.is_empty());
     }
 }

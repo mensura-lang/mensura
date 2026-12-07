@@ -3,7 +3,7 @@
 // the sugar equation `#e == fold `+` (|_| 1) e`, so there is nothing to count
 // here; the language never silently bridges the cardinality axis.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

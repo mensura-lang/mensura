@@ -1,7 +1,7 @@
 // Rejected at resolve (typing): int to real is exact, so a rounding mode
 // is inapplicable (ADR 0053, Decision 3).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

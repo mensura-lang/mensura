@@ -20,7 +20,7 @@ only stores of that unit can claim it.
 ## Parameterised shapes
 
 A shape can take parameters, which let one contract fit stores that differ in a
-detail.  A `string` parameter can name an attribute, using a backtick template
+detail.  A `text` parameter can name an attribute, using a backtick template
 for the name:
 
 ```mensura

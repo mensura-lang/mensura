@@ -8,7 +8,7 @@ use mensura_syntax::{
     is_identifier,
 };
 
-use crate::model::{ColumnType, Schema};
+use crate::model::{ColumnType, RETIRED_STRING, Schema};
 use crate::table::{Cardinality, TableType};
 
 use super::naming::{Case, check_case};
@@ -44,7 +44,7 @@ pub(super) fn resolve_shapes<'a>(
 /// predicate parameters are deferred.
 enum ParamKind {
     Unit,
-    Str,
+    Text,
 }
 
 /// How a shape constrains the unit of a conforming store.
@@ -71,7 +71,7 @@ struct ResolvedAttr {
 /// how it constrains the unit, its attributes, and the cardinality it
 /// demands of a conforming table (ADR 0022, amending ADR 0012).  Attribute
 /// names are kept as templates because they are not concrete until a claim
-/// binds the shape's `string` parameters.
+/// binds the shape's `text` parameters.
 pub(super) struct ResolvedShape {
     params: Vec<(String, ParamKind)>,
     unit: ShapeUnit,
@@ -90,7 +90,7 @@ fn resolve_shape(
 ) -> Result<ResolvedShape, Vec<ResolveError>> {
     let mut errors = Vec::new();
 
-    // Parameters.  `Unit` and `string` are supported; numeric/predicate
+    // Parameters.  `Unit` and `text` are supported; numeric/predicate
     // parameter types are deferred.
     let mut params: Vec<(String, ParamKind)> = Vec::new();
     let mut seen_params: HashSet<&str> = HashSet::new();
@@ -103,11 +103,15 @@ fn resolve_shape(
         }
         let kind = match p.kind.name.as_str() {
             "Unit" => Some(ParamKind::Unit),
-            "string" => Some(ParamKind::Str),
+            "text" => Some(ParamKind::Text),
+            "string" => {
+                errors.push(ResolveError::new(RETIRED_STRING, p.kind.span));
+                None
+            }
             "int" | "real" | "bool" | "date" | "instant" => {
                 errors.push(ResolveError::new(
                     format!(
-                        "`{}` parameters are not yet supported; use `Unit` or `string`",
+                        "`{}` parameters are not yet supported; use `Unit` or `text`",
                         p.kind.name
                     ),
                     p.kind.span,
@@ -123,11 +127,11 @@ fn resolve_shape(
             }
         };
         if let Some(k) = kind {
-            // A `Unit` parameter is a type parameter (PascalCase); a `string`
+            // A `Unit` parameter is a type parameter (PascalCase); a `text`
             // parameter is a value parameter (snake_case).
             let case = match k {
                 ParamKind::Unit => Case::Pascal,
-                ParamKind::Str => Case::Snake,
+                ParamKind::Text => Case::Snake,
             };
             check_case(&p.name.name, p.name.span, case, "parameter", &mut errors);
             params.push((p.name.name.clone(), k));
@@ -139,9 +143,9 @@ fn resolve_shape(
         None => ShapeUnit::Agnostic,
         Some(u) => match params.iter().find(|(n, _)| n == &u.name) {
             Some((_, ParamKind::Unit)) => ShapeUnit::Param(u.name.clone()),
-            Some((_, ParamKind::Str)) => {
+            Some((_, ParamKind::Text)) => {
                 errors.push(ResolveError::new(
-                    format!("`{}` is a `string` parameter, not a unit", u.name),
+                    format!("`{}` is a `text` parameter, not a unit", u.name),
                     u.span,
                 ));
                 ShapeUnit::Agnostic
@@ -157,10 +161,10 @@ fn resolve_shape(
         },
     };
 
-    // The `string` parameters, for validating template interpolation.
+    // The `text` parameters, for validating template interpolation.
     let str_params: HashSet<&str> = params
         .iter()
-        .filter(|(_, k)| matches!(k, ParamKind::Str))
+        .filter(|(_, k)| matches!(k, ParamKind::Text))
         .map(|(n, _)| n.as_str())
         .collect();
 
@@ -168,7 +172,7 @@ fn resolve_shape(
     // computed from its `attr` / `attr*` blocks exactly as for a store.
     let cardinality = declared_cardinality(&sh.attrs, "shape", &mut errors);
 
-    // Attributes.  A name may interpolate `string` parameters; its type must
+    // Attributes.  A name may interpolate `text` parameters; its type must
     // be a primitive or enum (compound types stay deferred via `resolve_type`).
     let mut attrs = Vec::new();
     let mut seen_literals: HashSet<&str> = HashSet::new();
@@ -178,7 +182,7 @@ fn resolve_shape(
             let NameSeg::Param(p) = seg else { continue };
             if !str_params.contains(p.name.as_str()) {
                 errors.push(ResolveError::new(
-                    format!("`{}` is not a `string` parameter of this shape", p.name),
+                    format!("`{}` is not a `text` parameter of this shape", p.name),
                     p.span,
                 ));
             }
@@ -234,7 +238,7 @@ fn resolve_shape(
 
 /// Check every shape a store claims with its `:` clause.  Arguments are bound
 /// to parameters by position (a unit name to a `Unit` parameter, a string to
-/// a `string` parameter), `string` bindings are interpolated into attribute
+/// a `text` parameter), `text` bindings are interpolated into attribute
 /// names, and the store must tabulate the required unit (if any) and carry
 /// every attribute with the same name and type.  Each failure is a
 /// separate diagnostic pointing at the claim.
@@ -361,14 +365,14 @@ pub(super) fn check_conformance(
 }
 
 /// Positional argument bindings for a shape claim: the `Unit`-parameter map and
-/// the `string`-parameter map, each from parameter name to the bound value.
+/// the `text`-parameter map, each from parameter name to the bound value.
 type ShapeBindings<'a> = (HashMap<&'a str, &'a str>, HashMap<&'a str, &'a str>);
 
 /// Bind a conformance claim's arguments to a shape's parameters by position,
 /// checking arity and each argument's kind.  Shared by store and view
 /// conformance.  `subject` names the claiming construct for the arity
 /// diagnostic (for example ``store `persons` `` or ``view `machine_temp` ``).
-/// Returns the unit and `string` bindings, or `None` if any check failed (each
+/// Returns the unit and `text` bindings, or `None` if any check failed (each
 /// failure is recorded on `errors`).
 fn bind_shape_args<'a>(
     subject: &str,
@@ -406,7 +410,7 @@ fn bind_shape_args<'a>(
                 }
                 unit_bind.insert(pname.as_str(), id.name.as_str());
             }
-            (ParamKind::Str, ShapeArg::Str(lit)) => {
+            (ParamKind::Text, ShapeArg::Str(lit)) => {
                 str_bind.insert(pname.as_str(), lit.value.as_str());
             }
             (ParamKind::Unit, ShapeArg::Str(_)) => {
@@ -416,7 +420,7 @@ fn bind_shape_args<'a>(
                 ));
                 args_ok = false;
             }
-            (ParamKind::Str, ShapeArg::Unit(id)) => {
+            (ParamKind::Text, ShapeArg::Unit(id)) => {
                 errors.push(ResolveError::new(
                     format!(
                         "parameter `{pname}` expects a string, but `{}` was given",
@@ -625,7 +629,7 @@ fn same_columns(a: &[(String, ColumnType)], b: &[(String, ColumnType)]) -> bool 
             .all(|(name, ty)| b.iter().any(|(bn, bt)| bn == name && bt == ty))
 }
 
-/// Render a column list as ``a: int, b: string`` for diagnostics.
+/// Render a column list as ``a: int, b: text`` for diagnostics.
 fn render_columns(cols: &[(String, ColumnType)]) -> String {
     if cols.is_empty() {
         return "empty".into();
@@ -636,9 +640,9 @@ fn render_columns(cols: &[(String, ColumnType)]) -> String {
         .join(", ")
 }
 
-/// Concatenate a name template, substituting each `string` parameter with its
+/// Concatenate a name template, substituting each `text` parameter with its
 /// bound argument.  The bindings are complete by the time this runs (arity and
-/// declaration validation guarantee every parameter is a bound `string`).
+/// declaration validation guarantee every parameter is a bound `text`).
 fn render_template(name: &NameTemplate, str_bind: &HashMap<&str, &str>) -> String {
     let mut out = String::new();
     for seg in &name.segments {

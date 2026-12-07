@@ -102,7 +102,7 @@ mean:
 ```mensura,ignore
 registry cohorts {
   unit { Cohort }
-  attr { region: string }
+  attr { region: text }
 }
 
 view cohort_features in by_patient.train {

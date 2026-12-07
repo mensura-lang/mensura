@@ -3,12 +3,12 @@
 // establish step; into a store, it needs one.
 import bag
 
-unit Site { code: string }
-unit Machine { id: string }
+unit Site { code: text }
+unit Machine { id: text }
 
 store machines {
   unit { Machine }
-  attr { site: string }
+  attr { site: text }
 }
 
 registry inspections {
@@ -18,7 +18,7 @@ registry inspections {
 
 store notes {
   unit { Site }
-  attr* { text: string }
+  attr* { text: text }
 }
 
 view worst_inspection {

@@ -1,14 +1,14 @@
 import bag
 
 unit Site {
-  code: string
+  code: text
 }
 unit Machine {
-  id: string
+  id: text
 }
 store machines {
   unit { Machine }
-  attr { site: string }
+  attr { site: text }
 }
 registry inspections {
   unit { Site }

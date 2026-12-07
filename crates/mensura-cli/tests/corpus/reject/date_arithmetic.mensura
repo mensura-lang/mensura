@@ -3,7 +3,7 @@
 // settles its difference type (`period`, an exact whole-day civil
 // quantity, is the named successor).
 unit Machine {
-  id: string
+  id: text
 }
 
 registry services {

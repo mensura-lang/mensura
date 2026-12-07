@@ -1,17 +1,17 @@
 // Rejected at resolve (typing): a lookup key is always a record naming the
 // right table's key fields, even when there is one; the bare value
 // `r.site` is withdrawn, and the diagnostic spells out `(.code = ...)`.
-unit Site { code: string }
-unit Machine { id: string }
+unit Site { code: text }
+unit Machine { id: text }
 
 store sites {
   unit { Site }
-  attr { region: string }
+  attr { region: text }
 }
 
 store machines {
   unit { Machine }
-  attr { site: string }
+  attr { site: text }
 }
 
 view located {

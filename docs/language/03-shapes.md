@@ -8,8 +8,8 @@ contracts that multiple stores can claim.
 
 This document defines what a shape is and how it is declared, the
 parameter system (a single annotated list whose parameters may be units
-(`Unit`) or compile-time values such as `string`), interpolation of
-`string` parameters into attribute names using backticks, and the
+(`Unit`) or compile-time values such as `text`), interpolation of
+`text` parameters into attribute names using backticks, and the
 conformance clause (`:`) on stores and on function signatures.
 
 The syntax shown is preliminary, like the rest of the language docs at
@@ -137,17 +137,17 @@ A shape takes a single parameter list.  Every parameter is written
 - **`Unit`** is the kind of units.  A `Unit` parameter is a type-level
   variable filled in by a unit name when the shape is used; it is
   typically threaded into the `unit { U }` clause.
-- **A primitive type** (`string`, ...) makes the parameter a
-  compile-time value of that type.  A `string` parameter can be
+- **A primitive type** (`text`, ...) makes the parameter a
+  compile-time value of that type.  A `text` parameter can be
   interpolated into attribute names within the shape body.
 
 ```
-shape NumericCol[U: Unit, col: string] {
+shape NumericCol[U: Unit, col: text] {
   unit { U }
   attr { `{col}`: real }
 }
 
-shape Ageable[date_field: string] {
+shape Ageable[date_field: text] {
   attr { `{date_field}`: date }
 }
 ```
@@ -159,18 +159,18 @@ named `birthdate` of type `date`," whatever its unit.
 
 The list is a **telescope**: parameters are positional, and a later
 parameter (or the shape body) may refer to an earlier one.  A `Unit`
-parameter therefore comes before the table parameter or `string`
+parameter therefore comes before the table parameter or `text`
 parameter that depends on it, simply by being written first.
 
 The annotation is always explicit; there is no privileged default.
 This keeps one uniform form for every parameter and leaves room for
 further value types (numbers, predicates) to be used as parameters
-later, with no new syntax.  `string` is the value type consumed today
+later, with no new syntax.  `text` is the value type consumed today
 (by name interpolation); `Unit` feeds the `unit` clause.
 
 At a **use site** arguments are supplied positionally, without
 annotations.  A `Unit` argument is a bare unit name (`Person`); a
-`string` argument is a string literal (`"height"`).  The bare-versus-
+`text` argument is a string literal (`"height"`).  The bare-versus-
 quoted distinction shows at a glance which argument is a unit and which
 is a name.  A shape with no parameters omits the list entirely
 (`PersonRecord`).
@@ -181,10 +181,10 @@ A backtick name is a uniform attribute-name form.  *Any* attribute
 name (a unit key field, a store attribute, or a shape attribute) may
 be written backtick-quoted, and `` `a` `` denotes the same attribute as
 the bare `a`.  Backticks add one capability: inside them, `{param}`
-interpolates a `string` parameter.
+interpolates a `text` parameter.
 
 ```
-shape NormalizedCol[U: Unit, col: string] {
+shape NormalizedCol[U: Unit, col: text] {
   unit { U }
   attr {
     `{col}`:    real
@@ -194,7 +194,7 @@ shape NormalizedCol[U: Unit, col: string] {
 ```
 
 Interpolation resolves only where parameters are in scope.  In a shape
-that is the shape's `string` parameters; a `{param}` written in a unit
+that is the shape's `text` parameters; a `{param}` written in a unit
 or store, which has no parameters, is a resolution error.  Backticks
 are required to mark "this is a parametric identifier"; without them,
 `{col}_z` would be a literal identifier.
@@ -211,7 +211,7 @@ appears.
 
 Interpolation is resolved at compile time, when shape parameters are
 bound.  The interpolated result must be a valid attribute identifier;
-a `string` argument that does not render to one is rejected at the use
+a `text` argument that does not render to one is rejected at the use
 site.  Names cannot be derived from runtime values; if a transform
 genuinely needs runtime column names, that is a different feature, not
 yet in the language.
@@ -273,7 +273,7 @@ list as its table arguments, as one telescope:
 ```
 let count = |t: PersonRecord| : real { ... }
 
-let normalize = |U: Unit, col: string, t: NumericCol[U, col]| : NormalizedCol[U, col]
+let normalize = |U: Unit, col: text, t: NumericCol[U, col]| : NormalizedCol[U, col]
   mutate { `{col}_z` = (t[col] - mean(t[col])) / sd(t[col]) }
 ```
 
@@ -347,7 +347,7 @@ A shape *does* contain:
 - An optional unit: concrete, a `Unit` parameter, or omitted.
 - `attr` blocks, listing required attributes as structure only.
 - Optional parameters, each of kind `Unit` or a primitive type such as
-  `string`.
+  `text`.
 
 Nothing else.
 
@@ -374,7 +374,7 @@ Putting it all together with the college example:
 
 ```
 unit Person {
-  id: string
+  id: text
 }
 
 shape PersonRecord {
@@ -382,16 +382,16 @@ shape PersonRecord {
   attr { admission: date }
 }
 
-shape Ageable[date_field: string] {
+shape Ageable[date_field: text] {
   attr { `{date_field}`: date }
 }
 
-shape NumericCol[U: Unit, col: string] {
+shape NumericCol[U: Unit, col: text] {
   unit { U }
   attr { `{col}`: real }
 }
 
-shape NormalizedCol[U: Unit, col: string] {
+shape NormalizedCol[U: Unit, col: text] {
   unit { U }
   attr {
     `{col}`:    real
@@ -408,7 +408,7 @@ store students : PersonRecord, Ageable["birthdate"], NumericCol[Person, "height"
   }
 }
 
-let normalize = |U: Unit, col: string, t: NumericCol[U, col]| : NormalizedCol[U, col]
+let normalize = |U: Unit, col: text, t: NumericCol[U, col]| : NormalizedCol[U, col]
   mutate { `{col}_z` = (t[col] - mean(t[col])) / sd(t[col]) }
 
 let standardised = normalize(Person, "height", students);
@@ -434,7 +434,7 @@ without modification.
   run-time table values), but functions are not implemented yet.
 - **Further parameter value types.**  Numbers, predicates, and other
   primitive-typed parameters would slot into the same list; only
-  `string` is consumed today.
+  `text` is consumed today.
 - **Marker shapes.**  Shapes with no body, used as user-defined
   property tags (Independent, Exhaustive, ...).  With the `unit` clause
   optional, a marker is simply `shape Independent {}`; the same

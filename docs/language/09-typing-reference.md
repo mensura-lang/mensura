@@ -377,7 +377,7 @@ bag operand converts element-wise to a bag.  Everything else is a type
 error with a pointer: a fallible row written without `?` (or a total row
 with one), a missing or inapplicable mode (the diagnostic lists the valid
 ones), a dimensioned operand or target (multiply or divide by a unit), a
-`string` operand or target (text is format and parse, not a cast),
+`text` operand or target (text is format and parse, not a cast),
 `bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
 Brackets are accepted on `cast` alone.  At evaluation, `round` is ties
 away from zero, `round_even` ties to even, and a rounded value outside
@@ -413,7 +413,7 @@ typecheck for that reason; the value extractor comes from the call site.
 decidable type fact, which is why the key may be an open lambda while the
 combiner may not.  Totality is required because a missing value has no
 position in the order; the fix is upstream (filter, or coalesce the key).
-Note `string` is not orderable (ADR 0014), so ordering by a name is not
+Note `text` is not orderable (ADR 0014), so ordering by a name is not
 expressible today: a real limitation rather than a design intent.  An
 `ordered` enum is orderable, by declaration position (section 5.7).
 

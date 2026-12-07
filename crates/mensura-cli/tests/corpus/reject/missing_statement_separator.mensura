@@ -2,7 +2,7 @@
 // expressions, so a forgotten separator stops at the next statement keyword
 // with a pointed error instead of mis-parsing it as an application argument
 // (`04-grammar.md`, "Reserved words in expressions").
-unit Machine { id: string }
+unit Machine { id: text }
 store machines { unit { Machine } attr { rank: int } }
 view v {
   let t = machines

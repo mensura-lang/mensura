@@ -594,7 +594,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse one conformance argument: a bare identifier (for a `Unit`
-    /// parameter) or a string literal (for a `string` parameter).
+    /// parameter) or a string literal (for a `text` parameter).
     fn parse_shape_arg(&mut self) -> Result<ShapeArg, ParseError> {
         match self.cur_kind() {
             TokenKind::Ident(name) => {
@@ -1640,22 +1640,22 @@ mod tests {
     fn parses_worked_example() {
         let src = r#"
             unit Person {
-              id: string
+              id: text
             }
 
             unit Department {
-              code: string
+              code: text
             }
 
             store Departments {
               unit { Department }
-              attr { name: string }
+              attr { name: text }
             }
 
             store Persons {
               unit { Person }
               attr { birthdate: date }
-              attr { last_name: string }
+              attr { last_name: text }
             }
         "#;
         let program = parse_str(src).expect("should parse");
@@ -1870,7 +1870,7 @@ mod tests {
                 student: Students
                 course:  Courses
               }
-              attr { class_id: string }
+              attr { class_id: text }
             }
         "#;
         let program = parse_str(src).unwrap();
@@ -2026,7 +2026,7 @@ mod tests {
 
     #[test]
     fn parses_unit_agnostic_shape() {
-        let program = parse_str("shape Named { attr { name: string } }").unwrap();
+        let program = parse_str("shape Named { attr { name: text } }").unwrap();
         let Item::Shape(shape) = &program.items[0] else {
             panic!("expected a shape");
         };
@@ -2051,7 +2051,7 @@ mod tests {
     #[test]
     fn parses_string_argument_and_template() {
         let src = r#"
-            shape Ageable[date_field: string] {
+            shape Ageable[date_field: text] {
               attr { `{date_field}`: date }
             }
             store Persons : Ageable["birthdate"] {
@@ -2064,7 +2064,7 @@ mod tests {
         let Item::Shape(shape) = &program.items[0] else {
             panic!("expected a shape");
         };
-        assert_eq!(shape.params[0].kind.name, "string");
+        assert_eq!(shape.params[0].kind.name, "text");
         // The attribute name is a single interpolated parameter.
         assert_eq!(shape.attrs[0].field.name.segments.len(), 1);
         let NameSeg::Param(p) = &shape.attrs[0].field.name.segments[0] else {
@@ -2083,7 +2083,7 @@ mod tests {
 
     #[test]
     fn parses_mixed_template_segments() {
-        let program = parse_str("shape S[col: string] { attr { `{col}_z`: number } }").unwrap();
+        let program = parse_str("shape S[col: text] { attr { `{col}_z`: number } }").unwrap();
         let Item::Shape(shape) = &program.items[0] else {
             panic!("expected a shape");
         };
@@ -2118,7 +2118,7 @@ mod tests {
 
     #[test]
     fn store_without_unit_clause_is_an_error() {
-        let err = parse_str("store S { attr { a: string } }").unwrap_err();
+        let err = parse_str("store S { attr { a: text } }").unwrap_err();
         assert!(err.message.contains("unit"));
     }
 
@@ -2130,13 +2130,13 @@ mod tests {
 
     #[test]
     fn missing_colon_is_an_error() {
-        let err = parse_str("unit U { id string }").unwrap_err();
+        let err = parse_str("unit U { id text }").unwrap_err();
         assert!(err.message.contains("`:`"));
     }
 
     #[test]
     fn missing_closing_brace_is_an_error() {
-        let err = parse_str("unit U { id: string").unwrap_err();
+        let err = parse_str("unit U { id: text").unwrap_err();
         assert!(err.message.contains("`}`"));
     }
 
@@ -2424,7 +2424,7 @@ mod tests {
 
     #[test]
     fn keyword_spans_cover_every_contextual_keyword() {
-        let src = r#"enum E { "a" } shape Sh { attr { t: string } } unit U { x: string } store S { unit { U } attr { a: string } attr { b: number } }"#;
+        let src = r#"enum E { "a" } shape Sh { attr { t: text } } unit U { x: text } store S { unit { U } attr { a: text } attr { b: number } }"#;
         let tokens = tokenize(src).expect("should lex");
         let parsed = parse_with_meta(&tokens).expect("should parse");
         let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();

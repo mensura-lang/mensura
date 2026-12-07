@@ -19,7 +19,7 @@
 import bag
 
 unit Machine {
-  serial: string
+  serial: text
 }
 
 // The event log is keyed by the machine it belongs to: an entity-keyed
@@ -39,7 +39,7 @@ registry events {
   domain { machine: machines }
   attr* {
     at:   date
-    note: string
+    note: text
   }
 }
 

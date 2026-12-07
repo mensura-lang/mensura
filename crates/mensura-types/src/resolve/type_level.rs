@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use mensura_syntax::{EnumDecl, Ident, Span, TypeExpr, TypeKind, UnitDecl};
 
-use crate::model::ColumnType;
+use crate::model::{ColumnType, RETIRED_STRING};
 use crate::units::Dimension;
 
 use super::naming::{Case, check_case};
@@ -33,7 +33,9 @@ pub(super) fn collect_dim_alias<'a>(
     let builtin = Dimension::base(&name.name).is_some()
         || matches!(
             name.name.as_str(),
-            "string" | "int" | "real" | "bool" | "date" | "instant"
+            // `string` is retired but stays reserved, so its hint is
+            // never shadowed by an alias.
+            "text" | "string" | "int" | "real" | "bool" | "date" | "instant"
         );
     if builtin {
         errors.push(ResolveError::new(
@@ -84,7 +86,7 @@ pub(crate) type DimAliases<'a> = HashMap<&'a str, DimAliasDef<'a>>;
 /// What a type-level expression evaluates to
 /// (`docs/language/11-physical-units.md`).
 pub(super) enum TlValue {
-    /// A plain scalar domain (`string`, `int`, an enum, ...).
+    /// A plain scalar domain (`text`, `int`, an enum, ...).
     Plain(ColumnType),
     /// A bare dimension: not a column type until applied to a backing.
     Dim(Dimension),
@@ -227,7 +229,8 @@ fn eval_tl_name(id: &Ident, env: &TlEnv) -> Result<TlValue, ResolveError> {
         ));
     }
     match name {
-        "string" => Ok(TlValue::Plain(ColumnType::String)),
+        "text" => Ok(TlValue::Plain(ColumnType::Text)),
+        "string" => Err(ResolveError::new(RETIRED_STRING, id.span)),
         "int" => Ok(TlValue::Plain(ColumnType::Int)),
         "real" => Ok(TlValue::Plain(ColumnType::Real)),
         "bool" => Ok(TlValue::Plain(ColumnType::Bool)),

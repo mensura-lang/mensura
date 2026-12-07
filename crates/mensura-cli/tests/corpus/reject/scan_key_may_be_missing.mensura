@@ -6,7 +6,7 @@
 // missing value (both are ADR 0039 decision 3 boundaries).  The fix is
 // upstream: filter the bag, or discharge the key with `??`.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

@@ -4,7 +4,7 @@
 // `assume` until source-level completeness lands.
 import bag
 
-unit Machine { id: string }
+unit Machine { id: text }
 shape SensorLog { attr* { kelvin: real } }
 store readings : SensorLog {
   unit { Machine }

@@ -49,7 +49,7 @@ The rules, all derived from the schema:
   table use
   (`docs/decisions/0032-compound-keys-flatten-to-dotted-columns.md`).
 - **Types.**  Each value is decoded per the column's `ColumnType`:
-  `string`, `int`, `real`, `bool`, `date`, `instant`, an `enum`, or a
+  `text`, `int`, `real`, `bool`, `date`, `instant`, an `enum`, or a
   dimensioned `D[real]`.  A value of the wrong shape is an error, not a
   coercion.
   In particular **`int` does not widen to `real`**: a payload `300` for a
@@ -59,19 +59,19 @@ The rules, all derived from the schema:
   silently widened would be the one place the distinction did not hold.
   A JSON number counts as an `int` only when written with no fraction and
   no exponent.
-- **Strings are NFC**
-  (`docs/decisions/0054-nfc-strings.md`).  Every `string` value, and
+- **Text is NFC**
+  (`docs/decisions/0054-nfc-strings.md`).  Every `text` value, and
   every value naming an `enum` variant, is converted to NFC (the
   composed Unicode form) before it is typed or stored.  Normalizing is
   not an error: two payloads that differ only in normalization (a
   composed `é` against `e` plus a combining acute) decode to the same
-  row and, in a key column, the same key.  Inside the language every
-  string is NFC, so equality, keys, and `lookup` compare canonical
+  row and, in a key column, the same key.  Inside the language all
+  text is NFC, so equality, keys, and `lookup` compare canonical
   equivalence by comparing code points.  Encoding a decoded row back
   returns the NFC text, which may differ byte for byte from the
   payload.  A store written by a toolchain older than this rule is not
   migrated; one holding non-NFC text is re-ingested.
-- **Unassigned code points are rejected.**  A `string` or enum value
+- **Unassigned code points are rejected.**  A `text` or enum value
   containing a code point unassigned in the pinned Unicode version
   (general category `Cn`, which includes the noncharacters such as
   `U+FFFE`) is an error naming the field and the code point in the

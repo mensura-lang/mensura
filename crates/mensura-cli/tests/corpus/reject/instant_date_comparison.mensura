@@ -4,7 +4,7 @@
 // repairs it: resolving a calendar day to a moment needs a zone, which is
 // exactly the information neither value carries.
 unit Machine {
-  id: string
+  id: text
 }
 
 store machines {

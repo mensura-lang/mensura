@@ -2,7 +2,7 @@
 // in a `domain` block, exactly as a store does (ADR 0032 unchanged by
 // ADR 0033).  The registry's key flattens to dotted columns.
 unit Machine {
-  serial: string
+  serial: text
 }
 
 unit Event {
@@ -18,5 +18,5 @@ store machines {
 registry events {
   unit { Event }
   domain { machine: machines }
-  attr { note: string }
+  attr { note: text }
 }

@@ -5,7 +5,7 @@
 // domains only, while `+` (which requires equal dimensions and preserves
 // them) works at every dimension (ADR 0031, Decision 6).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

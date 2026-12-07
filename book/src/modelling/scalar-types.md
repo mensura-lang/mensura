@@ -12,7 +12,7 @@ There are six scalar types today:
 {{#include ../examples/scalar-types.mensura}}
 ```
 
-- `string` for text labels and identifiers.
+- `text` for labels, names, and identifiers: Unicode text.
 - `int` for discrete whole numbers: counts, years, integer identifiers.
 - `real` for continuous measurements: a temperature, a vibration amplitude.
 - `bool` for a yes/no flag.
@@ -26,7 +26,7 @@ operations a value of that type admits.
 
 | type     | equatable | orderable | numeric | enumerable |
 | ---      | ---       | ---       | ---     | ---        |
-| `string` | yes       | no        | no      | no         |
+| `text`   | yes       | no        | no      | no         |
 | `int`    | yes       | yes       | yes     | no         |
 | `real`   | **no**    | yes       | yes     | no         |
 | `bool`   | yes       | no        | no      | no         |
@@ -57,7 +57,7 @@ operations a value of that type admits.
 
 A key field (a unit's identity, [Units and keys](units.md)) must be
 **key-eligible**, which is exactly *equatable*: identity is decided by equality,
-so a key must support it.  That admits `string`, `int`, `bool`, `date`, and
+so a key must support it.  That admits `text`, `int`, `bool`, `date`, and
 `enum`, and excludes `real`.  A continuous measurement is not an identity; if
 you find yourself wanting to key by one, the value you mean is almost always a
 discrete `int` (a tick, a bucket) or an `enum` (a category).
@@ -68,14 +68,14 @@ Unicode can spell the same visible text more than one way: `é` is either one
 code point or an `e` followed by a combining accent.  The two render
 identically, and a language comparing raw code points would treat them as
 different keys that silently fail to join.  Mensura closes the gap where text
-enters.  Every string, whether a literal in your program or a value ingested
+enters.  All text, whether a literal in your program or a value ingested
 into a store, is converted to NFC, the composed form, so equality, keys, and
 `lookup` agree with what you see.  The conversion is silent: it never rejects
 text for being decomposed, and two payloads that differ only in this way land
 on the same row.  Enum variants are normalized too, so two variants that
 differ only in normalization are reported as a duplicate.
 
-The toolchain pins one Unicode version (16.0) for this.  A string holding a
+The toolchain pins one Unicode version (16.0) for this.  Text holding a
 code point that version leaves unassigned is rejected, in source and at
 ingestion alike, with an error naming the code point (`U+0378`, say): its
 meaning could change once a later version assigns it.  Private-use code

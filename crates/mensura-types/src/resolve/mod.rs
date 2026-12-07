@@ -516,7 +516,7 @@ fn check_table_names<'a>(
 
 pub(crate) fn type_name(ty: &ColumnType) -> String {
     match ty {
-        ColumnType::String => "string".into(),
+        ColumnType::Text => "text".into(),
         ColumnType::Int => "int".into(),
         ColumnType::Real => "real".into(),
         ColumnType::Quantity(dim) => dim.type_name(),
@@ -546,7 +546,7 @@ mod tests {
     }
 
     const ATTENTION: &str = r#"
-        unit Machine { id: string }
+        unit Machine { id: text }
         enum MachineStatus { "operational" "degraded" "failure" }
         store machines {
           unit { Machine }
@@ -569,7 +569,7 @@ mod tests {
         let schemas = resolve_str(
             r#"
             import si
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -611,7 +611,7 @@ mod tests {
         let schemas = resolve_str(
             r#"
             import si
-            unit Sensor { machine_id: string }
+            unit Sensor { machine_id: text }
             registry vibrations {
               unit { Sensor }
               attr* {
@@ -635,7 +635,7 @@ mod tests {
         let schemas = resolve_str(
             r#"
             import si
-            unit MeterRead { machine_id: string  read_at: instant }
+            unit MeterRead { machine_id: text  read_at: instant }
             registry meter_reads {
               unit { MeterRead }
               attr { kwh: real }
@@ -711,13 +711,13 @@ mod tests {
                 "deferred",
             ),
             (
-                "registry readings { unit { Reading } attr { note: string? } \
+                "registry readings { unit { Reading } attr { note: text? } \
                  lateness { note: 10.0 * si.minute } }",
                 "total column",
             ),
         ] {
             let src = format!(
-                "import si\nunit Reading {{ machine_id: string  taken_at: instant }}\n{body}"
+                "import si\nunit Reading {{ machine_id: text  taken_at: instant }}\n{body}"
             );
             let errs = errors(&src);
             assert!(
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn view_colliding_with_a_store_is_an_error() {
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store machines {
               unit { Machine }
               attr { commissioned: date }
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn duplicate_view_is_an_error() {
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store machines {
               unit { Machine }
               attr { commissioned: date }
@@ -804,7 +804,7 @@ mod tests {
     /// `demote id` is a genuine coarsening, so it clears completeness
     /// (ADR 0035) and a reducer over it has an obligation to discharge.
     const VIEW_SOURCES: &str = r#"
-        unit Machine { id: string }
+        unit Machine { id: text }
         enum MachineStatus { "operational" "degraded" "failure" }
         store machines {
           unit { Machine }
@@ -925,18 +925,18 @@ mod tests {
     #[test]
     fn resolves_basic_example() {
         let src = r#"
-            unit Person { id: string }
-            unit Department { code: string }
+            unit Person { id: text }
+            unit Department { code: text }
             enum Status { "active" "inactive" }
 
             store departments {
               unit { Department }
-              attr { name: string }
+              attr { name: text }
             }
             store persons {
               unit { Person }
               attr { birthdate: date }
-              attr { last_name: string }
+              attr { last_name: text }
             }
             store students {
               unit { Person }
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(
             cols,
             vec![
-                ("id", ColumnRole::Key, &ColumnType::String),
+                ("id", ColumnRole::Key, &ColumnType::Text),
                 ("admission", ColumnRole::Attr, &ColumnType::Date),
                 (
                     "status",
@@ -976,7 +976,7 @@ mod tests {
     fn ordered_enum_resolves_with_its_declaration_order() {
         let src = r#"
             enum Severity ordered { "low" "medium" "high" }
-            unit Ticket { id: string }
+            unit Ticket { id: text }
             store tickets { unit { Ticket } attr { severity: Severity } }
         "#;
         let schemas = resolve_str(src).expect("should resolve");
@@ -997,7 +997,7 @@ mod tests {
         // ADR 0036: `instant` is a contextual built-in type name (no new
         // token), usable wherever `date` is, `?` included.
         let src = r#"
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { confirmed_at: instant? }
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(
             cols,
             vec![
-                ("machine_id", ColumnRole::Key, &ColumnType::String, false),
+                ("machine_id", ColumnRole::Key, &ColumnType::Text, false),
                 ("taken_at", ColumnRole::Key, &ColumnType::Instant, false),
                 ("confirmed_at", ColumnRole::Attr, &ColumnType::Instant, true),
             ]
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn unknown_unit_is_rejected() {
-        let errs = errors("store s { unit { Ghost } attr { a: string } }");
+        let errs = errors("store s { unit { Ghost } attr { a: text } }");
         assert!(errs[0].message.contains("unknown unit `Ghost`"));
     }
 
@@ -1032,11 +1032,11 @@ mod tests {
         // becomes dotted key columns, in declaration order, with the store's
         // own attributes after them.
         let src = r#"
-            unit Person { id: string }
-            unit Department { code: string }
+            unit Person { id: text }
+            unit Department { code: text }
             unit Course {
               department: Department
-              name: string
+              name: text
               year: int
             }
             unit Enrollment {
@@ -1107,14 +1107,14 @@ mod tests {
         // A unit-reference *attribute* flattens and resolves the same way
         // (`02-stores.md`, the `programs`/`coordinator` example).
         let src = r#"
-            unit Person { id: string }
-            unit Program { code: string }
+            unit Person { id: text }
+            unit Program { code: text }
             store persons { unit { Person } }
             store programs {
               unit { Program }
               domain { coordinator: persons }
               attr {
-                name:        string
+                name:        text
                 coordinator: Person
               }
             }
@@ -1174,7 +1174,7 @@ mod tests {
         // Missing entry.
         let errs = errors(
             r#"
-            unit Person { id: string }
+            unit Person { id: text }
             unit Enrollment { student: Person }
             store students { unit { Person } }
             store grades { unit { Enrollment } }
@@ -1189,7 +1189,7 @@ mod tests {
         // Entry naming a scalar field.
         let errs = errors(
             r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store students { unit { Person } domain { id: students } }
         "#,
         );
@@ -1202,8 +1202,8 @@ mod tests {
         // Target tabulating the wrong unit.
         let errs = errors(
             r#"
-            unit Person { id: string }
-            unit Machine { serial: string }
+            unit Person { id: text }
+            unit Machine { serial: text }
             unit Enrollment { student: Person }
             store machines { unit { Machine } }
             store students { unit { Person } }
@@ -1220,9 +1220,9 @@ mod tests {
         // Bag target (ADR 0032: a `domain` target must be `singletons`).
         let errs = errors(
             r#"
-            unit Person { id: string }
+            unit Person { id: text }
             unit Enrollment { student: Person }
-            store students { unit { Person } attr* { note: string } }
+            store students { unit { Person } attr* { note: text } }
             store grades { unit { Enrollment } domain { student: students } }
         "#,
         );
@@ -1238,8 +1238,8 @@ mod tests {
         // Two basic units; the cycle is between the *stores*, through
         // unit-reference attributes (no unit cycle in sight).
         let src = r#"
-            unit Person { id: string }
-            unit Machine { serial: string }
+            unit Person { id: text }
+            unit Machine { serial: text }
             store persons {
               unit { Person }
               domain { favorite: machines }
@@ -1262,8 +1262,8 @@ mod tests {
     #[test]
     fn optional_unit_reference_attribute_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            unit Program { code: string }
+            unit Person { id: text }
+            unit Program { code: text }
             store persons { unit { Person } }
             store programs {
               unit { Program }
@@ -1282,7 +1282,7 @@ mod tests {
     #[test]
     fn domain_entry_for_unknown_field_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store s {
               unit { Person }
               domain { x: others }
@@ -1300,8 +1300,8 @@ mod tests {
     fn duplicate_column_is_rejected() {
         // `id` is both the key field and a declared attribute.
         let src = r#"
-            unit Person { id: string }
-            store s { unit { Person } attr { id: string } }
+            unit Person { id: text }
+            store s { unit { Person } attr { id: text } }
         "#;
         let errs = errors(src);
         assert!(errs[0].message.contains("duplicate column `id`"));
@@ -1317,8 +1317,8 @@ mod tests {
     fn backtick_literal_name_in_store_resolves() {
         // A backtick-quoted literal name is the same as the bare identifier.
         let src = r#"
-            unit Person { id: string }
-            store s { unit { Person } attr { `extra`: string } }
+            unit Person { id: text }
+            store s { unit { Person } attr { `extra`: text } }
         "#;
         let schema = &resolve_str(src).expect("should resolve")[0];
         assert!(schema.columns.iter().any(|c| c.name == "extra"));
@@ -1328,8 +1328,8 @@ mod tests {
     fn interpolation_in_store_is_rejected() {
         // A store has no parameters, so a `{param}` name cannot resolve.
         let src = r#"
-            unit Person { id: string }
-            store s { unit { Person } attr { `{x}`: string } }
+            unit Person { id: text }
+            store s { unit { Person } attr { `{x}`: text } }
         "#;
         let errs = errors(src);
         assert!(
@@ -1361,7 +1361,7 @@ mod tests {
 
     #[test]
     fn duplicate_names_are_rejected() {
-        let errs = errors("unit U { a: string } unit U { b: string }");
+        let errs = errors("unit U { a: text } unit U { b: text }");
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("duplicate unit `U`"))
@@ -1373,7 +1373,7 @@ mod tests {
         // An unknown unit in one store and an unknown type in another: two
         // distinct diagnostics, not just the first.
         let src = r#"
-            unit U { id: string }
+            unit U { id: text }
             store a { unit { Ghost } }
             store b { unit { U } attr { x: widget } }
         "#;
@@ -1384,7 +1384,7 @@ mod tests {
     #[test]
     fn conforming_store_resolves() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             enum Status { "active" "inactive" }
             shape PersonRecord {
               unit { Person }
@@ -1406,7 +1406,7 @@ mod tests {
     #[test]
     fn marker_shape_conforms_on_unit_alone() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Anything { unit { Person } }
             store persons : Anything { unit { Person } attr { birthdate: date } }
         "#;
@@ -1416,7 +1416,7 @@ mod tests {
     #[test]
     fn unknown_shape_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store students : Ghost { unit { Person } }
         "#;
         let errs = errors(src);
@@ -1429,7 +1429,7 @@ mod tests {
     #[test]
     fn missing_shape_attribute_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape PersonRecord { unit { Person } attr { admission: date } }
             store students : PersonRecord { unit { Person } }
         "#;
@@ -1443,8 +1443,8 @@ mod tests {
     #[test]
     fn wrong_unit_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            unit Course { code: string }
+            unit Person { id: text }
+            unit Course { code: text }
             shape PersonRecord { unit { Person } attr { admission: date } }
             store courses : PersonRecord { unit { Course } attr { admission: date } }
         "#;
@@ -1454,16 +1454,40 @@ mod tests {
     }
 
     #[test]
+    fn retired_string_points_at_text() {
+        // ADR 0054, amendment: `string` is not an alias of `text`.  Every
+        // place a type is named says so, and no alias may take the name.
+        for src in [
+            "unit U { id: string } store s { unit { U } }",
+            "unit U { id: text } store s { unit { U } attr { note: string? } }",
+            "shape S[p: string] { attr { `{p}_z`: real } }",
+        ] {
+            let errs = errors(src);
+            assert!(
+                errs.iter()
+                    .any(|e| e.message.contains("`string` was renamed")),
+                "{src}: {errs:?}"
+            );
+        }
+        let errs = errors("let string[T] { (length / time)[T] }");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("built-in type name")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
     fn wrong_attribute_type_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape PersonRecord { unit { Person } attr { admission: date } }
-            store students : PersonRecord { unit { Person } attr { admission: string } }
+            store students : PersonRecord { unit { Person } attr { admission: text } }
         "#;
         let errs = errors(src);
         assert!(
             errs.iter()
-                .any(|e| e.message.contains("type `date` in the shape but `string`"))
+                .any(|e| e.message.contains("type `date` in the shape but `text`"))
         );
     }
 
@@ -1472,15 +1496,15 @@ mod tests {
         // Several `attr` blocks are equivalent to one listing all attributes
         // (ADR 0019); a duplicate across blocks is the within-block error.
         let ok = r#"
-            unit Person { id: string }
-            store students { unit { Person } attr { a: date } attr { b: string } }
+            unit Person { id: text }
+            store students { unit { Person } attr { a: date } attr { b: text } }
         "#;
         let schemas = resolve_str(ok).expect("should resolve");
         let names: Vec<&str> = schemas[0].columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["id", "a", "b"]);
 
         let dup = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store students { unit { Person } attr { a: date } attr { a: date } }
         "#;
         let errs = errors(dup);
@@ -1491,7 +1515,7 @@ mod tests {
     fn optional_attribute_resolves() {
         // A `?` makes the column optional; a bare type stays total (ADR 0010).
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr { last_service: date? }
@@ -1512,7 +1536,7 @@ mod tests {
         // Whether a row exists is cardinality, not value missingness; `?` on an
         // key field is a hard error (ADR 0010).
         let src = r#"
-            unit Machine { id: string? }
+            unit Machine { id: text? }
             store readings { unit { Machine } }
         "#;
         let errs = errors(src);
@@ -1527,7 +1551,7 @@ mod tests {
         // A shape demanding a total attribute is not satisfied by an optional
         // store column, and vice versa.
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape PersonRecord { unit { Person } attr { admission: date } }
             store students : PersonRecord { unit { Person } attr { admission: date? } }
         "#;
@@ -1541,9 +1565,9 @@ mod tests {
     #[test]
     fn optional_attribute_conforms_when_shape_agrees() {
         let src = r#"
-            unit Person { id: string }
-            shape PersonRecord { unit { Person } attr { nickname: string? } }
-            store students : PersonRecord { unit { Person } attr { nickname: string? } }
+            unit Person { id: text }
+            shape PersonRecord { unit { Person } attr { nickname: text? } }
+            store students : PersonRecord { unit { Person } attr { nickname: text? } }
         "#;
         resolve_str(src).expect("matching totality should conform");
     }
@@ -1551,7 +1575,7 @@ mod tests {
     #[test]
     fn duplicate_shape_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape S { unit { Person } }
             shape S { unit { Person } }
         "#;
@@ -1565,7 +1589,7 @@ mod tests {
     #[test]
     fn unit_parameter_shape_conforms() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Tabular[U: Unit] { unit { U } }
             store persons : Tabular[Person] { unit { Person } attr { birthdate: date } }
         "#;
@@ -1577,9 +1601,9 @@ mod tests {
         // `Named` has no unit clause, so a `Department` store conforms purely
         // by carrying the required `name` attribute.
         let src = r#"
-            unit Department { code: string }
-            shape Named { attr { name: string } }
-            store departments : Named { unit { Department } attr { name: string } }
+            unit Department { code: text }
+            shape Named { attr { name: text } }
+            store departments : Named { unit { Department } attr { name: text } }
         "#;
         assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
     }
@@ -1587,8 +1611,8 @@ mod tests {
     #[test]
     fn wrong_unit_argument_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            unit Course { code: string }
+            unit Person { id: text }
+            unit Course { code: text }
             shape Tabular[U: Unit] { unit { U } }
             store s : Tabular[Course] { unit { Person } }
         "#;
@@ -1601,7 +1625,7 @@ mod tests {
     fn arity_mismatch_is_rejected() {
         // `Tabular` declares one parameter; claiming it with none is an error.
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Tabular[U: Unit] { unit { U } }
             store s : Tabular { unit { Person } }
         "#;
@@ -1616,7 +1640,7 @@ mod tests {
     #[test]
     fn extra_argument_on_plain_shape_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape PersonRecord { unit { Person } }
             store s : PersonRecord[Person] { unit { Person } }
         "#;
@@ -1631,7 +1655,7 @@ mod tests {
     #[test]
     fn unknown_unit_argument_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Tabular[U: Unit] { unit { U } }
             store s : Tabular[Ghost] { unit { Person } }
         "#;
@@ -1645,7 +1669,7 @@ mod tests {
     #[test]
     fn duplicate_parameter_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape D[U: Unit, U: Unit] { unit { U } }
         "#;
         let errs = errors(src);
@@ -1657,9 +1681,9 @@ mod tests {
 
     #[test]
     fn numeric_parameter_is_rejected() {
-        // `Unit` and `string` are supported; other parameter types are not.
+        // `Unit` and `text` are supported; other parameter types are not.
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Weighted[n: real] { unit { Person } }
         "#;
         let errs = errors(src);
@@ -1671,12 +1695,12 @@ mod tests {
 
     #[test]
     fn string_parameter_shape_conforms_with_interpolation() {
-        // `Ageable` is unit-agnostic and names its date field via a `string`
+        // `Ageable` is unit-agnostic and names its date field via a `text`
         // parameter, so `Person` and `Department` conform with different names.
         let src = r#"
-            unit Person { id: string }
-            unit Department { code: string }
-            shape Ageable[date_field: string] {
+            unit Person { id: text }
+            unit Department { code: text }
+            shape Ageable[date_field: text] {
               attr { `{date_field}`: date }
             }
             store persons : Ageable["birthdate"] {
@@ -1694,8 +1718,8 @@ mod tests {
     #[test]
     fn interpolated_template_conforms() {
         let src = r#"
-            unit Person { id: string }
-            shape NormalizedCol[col: string] {
+            unit Person { id: text }
+            shape NormalizedCol[col: text] {
               attr {
                 `{col}`:   real
                 `{col}_z`: real
@@ -1715,8 +1739,8 @@ mod tests {
     #[test]
     fn missing_interpolated_attribute_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            shape Ageable[date_field: string] { attr { `{date_field}`: date } }
+            unit Person { id: text }
+            shape Ageable[date_field: text] { attr { `{date_field}`: date } }
             store persons : Ageable["birthdate"] { unit { Person } }
         "#;
         let errs = errors(src);
@@ -1729,7 +1753,7 @@ mod tests {
     #[test]
     fn string_argument_for_unit_parameter_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Tabular[U: Unit] { unit { U } }
             store s : Tabular["Person"] { unit { Person } }
         "#;
@@ -1743,8 +1767,8 @@ mod tests {
     #[test]
     fn unit_argument_for_string_parameter_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            shape Ageable[date_field: string] { attr { `{date_field}`: date } }
+            unit Person { id: text }
+            shape Ageable[date_field: text] { attr { `{date_field}`: date } }
             store persons : Ageable[birthdate] { unit { Person } attr { birthdate: date } }
         "#;
         let errs = errors(src);
@@ -1757,13 +1781,13 @@ mod tests {
     #[test]
     fn template_referencing_unknown_parameter_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            shape Bad[col: string] { attr { `{other}`: real } }
+            unit Person { id: text }
+            shape Bad[col: text] { attr { `{other}`: real } }
         "#;
         let errs = errors(src);
         assert!(
             errs.iter()
-                .any(|e| e.message.contains("`other` is not a `string` parameter"))
+                .any(|e| e.message.contains("`other` is not a `text` parameter"))
         );
     }
 
@@ -1839,7 +1863,7 @@ mod tests {
     fn conforming_casing_resolves() {
         // PascalCase types, snake_case store and attributes: no casing errors.
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store temperature_readings {
               unit { Machine }
               attr { temp_mean: real }
@@ -1850,7 +1874,7 @@ mod tests {
 
     #[test]
     fn non_snake_store_is_rejected() {
-        let errs = errors("unit U { id: string } store TempReadings { unit { U } }");
+        let errs = errors("unit U { id: text } store TempReadings { unit { U } }");
         assert!(errs.iter().any(|e| {
             e.message
                 .contains("store `TempReadings` must be snake_case")
@@ -1859,7 +1883,7 @@ mod tests {
 
     #[test]
     fn non_pascal_unit_is_rejected() {
-        let errs = errors("unit machine { id: string } store s { unit { machine } }");
+        let errs = errors("unit machine { id: text } store s { unit { machine } }");
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("unit `machine` must be PascalCase"))
@@ -1869,7 +1893,7 @@ mod tests {
     #[test]
     fn non_pascal_shape_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape person_record { unit { Person } }
         "#;
         let errs = errors(src);
@@ -1882,7 +1906,7 @@ mod tests {
     #[test]
     fn non_snake_attribute_is_rejected() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store s { unit { Person } attr { birthDate: date } }
         "#;
         let errs = errors(src);
@@ -1897,7 +1921,7 @@ mod tests {
         // An key field is checked once, at the unit, and only once even when
         // several stores tabulate that unit.
         let src = r#"
-            unit Person { personId: string }
+            unit Person { personId: text }
             store a { unit { Person } }
             store b { unit { Person } }
         "#;
@@ -1915,8 +1939,8 @@ mod tests {
     #[test]
     fn non_snake_string_parameter_is_rejected() {
         let src = r#"
-            unit Person { id: string }
-            shape Ageable[dateField: string] { attr { `{dateField}`: date } }
+            unit Person { id: text }
+            shape Ageable[dateField: text] { attr { `{dateField}`: date } }
         "#;
         let errs = errors(src);
         assert!(errs.iter().any(|e| {
@@ -1930,7 +1954,7 @@ mod tests {
         // A `Unit` parameter is a type parameter, so PascalCase is correct and
         // must not be flagged.
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             shape Tabular[U: Unit] { unit { U } }
             store persons : Tabular[Person] { unit { Person } attr { birthdate: date } }
         "#;
@@ -1942,8 +1966,8 @@ mod tests {
         // Identifiers with no cased characters (CJK) carry no case distinction,
         // so the convention does not constrain them in any position.
         let src = r#"
-            unit 温度 { 标识: string }
-            store 温度表 { unit { 温度 } attr { 测量: string } }
+            unit 温度 { 标识: text }
+            store 温度表 { unit { 温度 } attr { 测量: text } }
         "#;
         assert!(resolve_str(src).is_ok());
     }
@@ -1952,14 +1976,14 @@ mod tests {
     fn view_body_is_type_checked() {
         let ok = r#"
             import bag
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings { unit { Machine } attr { temperature: real } }
             view machine_summary { readings |> map_bags |k, b| (.temp_max = bag.max b.temperature) }
         "#;
         resolve_str(ok).expect("a valid view resolves");
 
         let bad = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings { unit { Machine } attr { temperature: real } }
             view bad { readings |> map_bags |k, b| (.x = b.temperature + 1.0) }
         "#;
@@ -1971,7 +1995,7 @@ mod tests {
     // non-key column is `temp_max: real` (`docs/language/10-views.md`).
     const SUMMARY_VIEW: &str = r#"
         import bag
-        unit Machine { id: string }
+        unit Machine { id: text }
         store readings { unit { Machine } attr { temperature: real } }
     "#;
 
@@ -1995,7 +2019,7 @@ mod tests {
         // `Tabular[Site]` fails the structural key check.
         let src = format!(
             "{SUMMARY_VIEW}
-            unit Site {{ code: string }}
+            unit Site {{ code: text }}
             shape Tabular[U: Unit] {{ unit {{ U }} }}
             view v : Tabular[Site] {{
               readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
@@ -2043,7 +2067,7 @@ mod tests {
     fn view_content_attribute_wrong_type_is_rejected() {
         let src = format!(
             "{SUMMARY_VIEW}
-            shape HasMax {{ attr {{ temp_max: string }} }}
+            shape HasMax {{ attr {{ temp_max: text }} }}
             view v : HasMax {{
               readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
             }}"
@@ -2051,7 +2075,7 @@ mod tests {
         let errs = errors(&src);
         assert!(errs.iter().any(|e| {
             e.message
-                .contains("type `string` in the shape but `real` in the view")
+                .contains("type `text` in the shape but `real` in the view")
         }));
     }
 
@@ -2060,7 +2084,7 @@ mod tests {
     // A bag store: the machine is the entity, its readings recur.
     const BAG_READINGS: &str = r#"
         import bag
-        unit Machine { id: string }
+        unit Machine { id: text }
         store readings {
           unit { Machine }
           attr* {
@@ -2083,7 +2107,7 @@ mod tests {
     fn plain_store_stays_singletons() {
         // The default is unchanged (ADR 0001): no `attr*` block, `card <= 1`.
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store machines { unit { Machine } attr { commissioned: date } }
         "#;
         let schemas = resolve_str(src).expect("should resolve");
@@ -2099,10 +2123,10 @@ mod tests {
         // ADR 0022's deferred refinement: an `attr` column inside a `bag`
         // store needs bag-construction syntax that does not exist yet.
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
-              attr  { location: string }
+              attr  { location: text }
               attr* { kelvin: real }
             }
         "#;
@@ -2165,7 +2189,7 @@ mod tests {
     #[test]
     fn bag_shape_conforms_to_bag_store() {
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             shape SensorLog { attr* { kelvin: real } }
             store readings : SensorLog {
               unit { Machine }
@@ -2179,7 +2203,7 @@ mod tests {
     fn all_attr_shape_rejects_a_bag_store() {
         // The strict reading: a shape with no `attr*` requires `singletons`.
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             shape Calibrated { attr { kelvin: real } }
             store readings : Calibrated {
               unit { Machine }
@@ -2196,7 +2220,7 @@ mod tests {
     #[test]
     fn bag_shape_rejects_a_singletons_store() {
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             shape SensorLog { attr* { kelvin: real } }
             store calibration : SensorLog {
               unit { Machine }
@@ -2259,7 +2283,7 @@ mod tests {
     fn dimensioned_columns_resolve() {
         let schemas = resolve_str(
             r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* {
@@ -2282,7 +2306,7 @@ mod tests {
             r#"
             let speed[T] { (length / time)[T] }
             let accel[T] { speed[T] / time[T] }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* {
@@ -2303,18 +2327,18 @@ mod tests {
     #[test]
     fn dimension_type_errors_are_pointed() {
         // A bare dimension is not a column type.
-        let errs = errors("unit U { id: string } store s { unit { U } attr { t: temperature } }");
+        let errs = errors("unit U { id: text } store s { unit { U } attr { t: temperature } }");
         assert!(errs.iter().any(|e| {
             e.message
                 .contains("apply it to a backing, `temperature[real]`")
         }));
         // `int` is never dimensioned.
         let errs =
-            errors("unit U { id: string } store s { unit { U } attr { t: temperature[int] } }");
+            errors("unit U { id: text } store s { unit { U } attr { t: temperature[int] } }");
         assert!(errs.iter().any(|e| e.message.contains("never dimensioned")));
         // The backing must be `real`.
         let errs =
-            errors("unit U { id: string } store s { unit { U } attr { t: temperature[bogus] } }");
+            errors("unit U { id: text } store s { unit { U } attr { t: temperature[bogus] } }");
         assert!(errs.iter().any(|e| {
             e.message
                 .contains("the backing of a dimension must be `real`")
@@ -2322,19 +2346,18 @@ mod tests {
         // An alias must be applied.
         let errs = errors(
             "let speed[T] { (length / time)[T] }
-             unit U { id: string } store s { unit { U } attr { v: speed } }",
+             unit U { id: text } store s { unit { U } attr { v: speed } }",
         );
         assert!(errs.iter().any(|e| {
             e.message
                 .contains("must be applied to a backing: write `speed[real]`")
         }));
         // Only dimensions combine under the type-level operators.
-        let errs = errors(
-            "unit U { id: string } store s { unit { U } attr { t: (string / time)[real] } }",
-        );
+        let errs =
+            errors("unit U { id: text } store s { unit { U } attr { t: (text / time)[real] } }");
         assert!(
             errs.iter()
-                .any(|e| e.message.contains("`string` is not a dimension"))
+                .any(|e| e.message.contains("`text` is not a dimension"))
         );
     }
 
@@ -2374,7 +2397,7 @@ mod tests {
         // A dimensioned real is a continuous measurement, not an identity.
         let errs = errors(
             "unit Probe { depth: length[real] }
-             store probes { unit { Probe } attr { note: string } }",
+             store probes { unit { Probe } attr { note: text } }",
         );
         assert!(
             errs.iter()
@@ -2390,7 +2413,7 @@ mod tests {
         let program = resolve_program(
             r#"
             import bag
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { temperature: temperature[real] }
@@ -2416,7 +2439,7 @@ mod tests {
         // `350.0 * kelvin` types inside a `flat_map` body, and a
         // cross-dimension comparison is a compile error.
         let ok = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { temperature: temperature[real] }
@@ -2427,7 +2450,7 @@ mod tests {
         "#;
         resolve_program(ok).expect("should resolve");
         let bad = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { temperature: temperature[real] }
@@ -2449,7 +2472,7 @@ mod tests {
             r#"
             import si
             let limit { 350.0 * kelvin }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* {
@@ -2551,7 +2574,7 @@ mod tests {
             let add { |a| |b| a + b }
             let add1 { add 1 }
             let three { add1 2 }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2616,7 +2639,7 @@ mod tests {
             r#"
             let f { let y = 1; |x| x + y }
             let v { f 2 }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2705,7 +2728,7 @@ mod tests {
         resolve_program(
             r#"
             let add { |a| |b| a + b }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2720,7 +2743,7 @@ mod tests {
         let errs = errors(
             r#"
             let add { |a| |b| a + b }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2744,7 +2767,7 @@ mod tests {
         resolve_program(
             r#"
             let warmer { |x| x + 1.0 * kelvin }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { temperature: temperature[real] }
@@ -2759,7 +2782,7 @@ mod tests {
         let errs = errors(
             r#"
             let warmer { |x| x + 1.0 * kelvin }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2789,7 +2812,7 @@ mod tests {
             r#"
             let add { |a| |b| a + b }
             let add1 { add 1 }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2813,7 +2836,7 @@ mod tests {
         let program = resolve_program(
             r#"
             let add1 { |b| b + 1 }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2837,7 +2860,7 @@ mod tests {
         let program = resolve_program(
             r#"
             import bag
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr { size: int }
@@ -2870,7 +2893,7 @@ mod tests {
         let program = resolve_program(
             r#"
             let pick { |x| |r| r + x }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2905,7 +2928,7 @@ mod tests {
             r#"
             let f { |x| g x }
             let g { |x| f x }
-            unit Machine { id: string }
+            unit Machine { id: text }
             store readings {
               unit { Machine }
               attr* { size: int }
@@ -2963,7 +2986,7 @@ mod tests {
         assert!(errs.iter().any(|e| e.message.contains("duplicate")));
         // A value name may not reuse a table name.
         let errs = errors(
-            "unit Machine { id: string }
+            "unit Machine { id: text }
              store readings { unit { Machine } attr* { kelvin_r: real } }
              let readings { 1.0 }",
         );
@@ -3015,7 +3038,7 @@ mod tests {
 
     const PATIENTS: &str = r#"
         import bag
-        unit Patient { cohort: string  id: int }
+        unit Patient { cohort: text  id: int }
         store patients { unit { Patient } attr { age: real } }
     "#;
 

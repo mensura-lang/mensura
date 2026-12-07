@@ -10,18 +10,18 @@ use mensura_runtime::{SqliteBackend, StorageBackend, Value, materialize_views};
 use mensura_types::ResolvedProgram;
 
 const COLLEGE: &str = r#"
-    unit Person { id: string }
-    unit Department { code: string }
+    unit Person { id: text }
+    unit Department { code: text }
     unit Course {
       department: Department
-      name: string
+      name: text
       year: int
     }
     unit Enrollment {
       student: Person
       course: Course
     }
-    unit Program { code: string }
+    unit Program { code: text }
 
     store students {
       unit { Person }
@@ -51,7 +51,7 @@ const COLLEGE: &str = r#"
       unit { Program }
       domain { coordinator: students }
       attr {
-        name:        string
+        name:        text
         coordinator: Person
       }
     }
@@ -130,17 +130,17 @@ fn nested_key_access_filters_the_compound_store() {
         rows,
         vec![
             vec![
-                Value::String("cs".into()),
-                Value::String("algorithms".into()),
+                Value::Text("cs".into()),
+                Value::Text("algorithms".into()),
                 Value::Int(2026),
-                Value::String("p1".into()),
+                Value::Text("p1".into()),
                 Value::Real(9.5),
             ],
             vec![
-                Value::String("cs".into()),
-                Value::String("algorithms".into()),
+                Value::Text("cs".into()),
+                Value::Text("algorithms".into()),
                 Value::Int(2026),
-                Value::String("p2".into()),
+                Value::Text("p2".into()),
                 Value::Real(8.0),
             ],
         ]
@@ -167,9 +167,9 @@ fn forwarded_group_flattens_back_to_dotted_columns() {
     assert_eq!(
         rows,
         vec![vec![
-            Value::String("bsc-cs".into()),
-            Value::String("p1".into()),
-            Value::String("computer science".into()),
+            Value::Text("bsc-cs".into()),
+            Value::Text("p1".into()),
+            Value::Text("computer science".into()),
         ]]
     );
 }

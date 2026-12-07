@@ -70,7 +70,7 @@ pub fn canonical(schema: &Schema) -> String {
 /// or removing the marker changes the fingerprint (ADR 0055 decision 5).
 fn render_type(ty: &ColumnType) -> String {
     match ty {
-        ColumnType::String => "string".to_string(),
+        ColumnType::Text => "text".to_string(),
         ColumnType::Int => "int".to_string(),
         ColumnType::Real => "real".to_string(),
         ColumnType::Quantity(d) => format!("{d}[real]"),
@@ -175,13 +175,13 @@ mod tests {
 
     const FLEET: &str = r#"
         import si
-        unit Machine { machine_id: string }
+        unit Machine { machine_id: text }
         enum Status { "ok" "bad" }
         store machines {
           unit { Machine }
           attr { status: Status  last_service: date? }
         }
-        unit Reading { machine_id: string  taken_at: instant }
+        unit Reading { machine_id: text  taken_at: instant }
         registry readings {
           unit { Reading }
           attr { temperature: temperature[real] }

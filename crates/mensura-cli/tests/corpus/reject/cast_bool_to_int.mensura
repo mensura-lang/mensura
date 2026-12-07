@@ -2,7 +2,7 @@
 // true values is `bag.count_true` and `bag.count_if` (ADR 0053,
 // Decision 5).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

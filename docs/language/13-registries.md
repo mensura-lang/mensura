@@ -129,7 +129,7 @@ A **`singletons`** registry holds at most one observation per key:
 
 ```
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at: date
 }
 
@@ -350,11 +350,11 @@ them.  Time is part of the reading's identity, so the registry is
 
 ```
 unit Machine {
-  machine_id: string
+  machine_id: text
 }
 
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at: date
 }
 

@@ -19,14 +19,14 @@ const PROGRAM: &str = r#"
 import bag
 import si
 
-unit Machine { machine_id: string }
+unit Machine { machine_id: text }
 
 store machines {
   unit { Machine }
-  attr { label: string }
+  attr { label: text }
 }
 
-unit Reading { machine_id: string  taken_at: instant }
+unit Reading { machine_id: text  taken_at: instant }
 
 registry readings {
   unit { Reading }
@@ -427,7 +427,7 @@ fn the_guard_refuses_a_changed_store_across_restarts() {
     let view_edited = PROGRAM.replace("bag.max", "bag.min");
     AppState::open(config(1), program(&view_edited), open()).expect("a view change is accepted");
 
-    let store_edited = PROGRAM.replace("label: string", "label: string?");
+    let store_edited = PROGRAM.replace("label: text", "label: text?");
     let Err(err) = AppState::open(config(1), program(&store_edited), open()) else {
         panic!("a changed store must be refused");
     };

@@ -3,16 +3,16 @@
 // nested groups `k.course.department.code`, and forwarding `r` whole works
 // over a compound store like any other.
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 

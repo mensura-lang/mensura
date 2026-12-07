@@ -8,7 +8,7 @@ unit Reading {
 
 store readings {
   unit { Reading }
-  attr { label: string }
+  attr { label: text }
 }
 
 view promoted {

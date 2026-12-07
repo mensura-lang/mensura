@@ -1,7 +1,7 @@
 // Rejected at resolve (typing): `nearest` is not a mode of a real to int
 // cast; the diagnostic lists the valid ones (ADR 0053, Decision 3).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

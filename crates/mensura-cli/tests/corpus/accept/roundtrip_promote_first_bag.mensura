@@ -5,7 +5,7 @@
 // certifies the round trip: content back, and still a bag (an `attr*`
 // shape requires bag columns, ADR 0022).
 unit Machine {
-  id: string
+  id: text
 }
 shape SensorLog {
   unit { Machine }

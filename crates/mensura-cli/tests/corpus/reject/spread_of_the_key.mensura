@@ -1,7 +1,7 @@
 // Rejected at resolve: the key is preserved, so a row may not set a key
 // column, and `...k` spreads exactly the key columns (ADR 0043 decision 8).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

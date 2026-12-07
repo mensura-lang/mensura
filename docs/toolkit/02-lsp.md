@@ -151,7 +151,7 @@ from the AST and a small companion table:
 
 **Lex tier (fallback).**  When parsing fails, the AST is absent or partial, so
 the server cannot classify keywords, types, or properties.  It falls back to
-the token and trivia streams: string literals, numbers, and operators still
+the token and trivia streams: text literals, numbers, and operators still
 color, comments still color (see below), and bare `Ident`s are left
 unclassified (default text).  This guarantees a file mid-edit, with a syntax
 error, still gets reasonable highlighting instead of going blank.

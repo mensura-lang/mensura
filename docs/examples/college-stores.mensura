@@ -1,6 +1,6 @@
 // College stores: the worked example of docs/language/01-units.md and
 // docs/language/02-stores.md, plus shapes from docs/language/03-shapes.md
-// (unit-agnostic, and parameterised by a `string` field name).
+// (unit-agnostic, and parameterised by a `text` field name).
 //
 // The compound units (`Course`, whose key references `Department`, and
 // `Enrollment`, which references `Person` and `Course`) flatten to dotted
@@ -8,16 +8,16 @@
 // unit-reference fields in a `domain` block (ADR 0032).
 
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 
@@ -26,16 +26,16 @@ unit Enrollment {
   course: Course
 }
 
-// Unit-agnostic: no unit clause, so any store carrying a `name: string`
+// Unit-agnostic: no unit clause, so any store carrying a `name: text`
 // attribute conforms, whatever its unit.  `departments` claims it below.
 shape Named {
-  attr { name: string }
+  attr { name: text }
 }
 
-// A `string` parameter names the date field age is measured from, so the same
+// A `text` parameter names the date field age is measured from, so the same
 // contract fits `Person` (born on `birthdate`) and `Department` (founded on
 // `foundation_day`).
-shape Ageable[date_field: string] {
+shape Ageable[date_field: text] {
   attr { `{date_field}`: date }
 }
 
@@ -46,7 +46,7 @@ enum Status { "active" "inactive" }
 store departments : Named, Ageable["foundation_day"] {
   unit { Department }
   attr {
-    name: string
+    name: text
     foundation_day: date
   }
 }
@@ -55,7 +55,7 @@ store persons : Ageable["birthdate"] {
   unit { Person }
   attr {
     birthdate: date
-    last_name: string
+    last_name: text
   }
 }
 
@@ -88,7 +88,7 @@ store student_grades {
     course:  courses
   }
   attr {
-    class_id: string
+    class_id: text
     grade:    real
   }
 }

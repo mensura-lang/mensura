@@ -1,6 +1,6 @@
 // Basic units, a named enum, and a store over primitive attributes.
 unit Machine {
-  id: string
+  id: text
 }
 
 enum MachineStatus {

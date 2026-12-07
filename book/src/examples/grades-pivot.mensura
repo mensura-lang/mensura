@@ -2,7 +2,7 @@ import bag
 
 enum Subject { "math" "science" }
 unit Grade {
-  student: string
+  student: text
   subject: Subject
 }
 store grades {

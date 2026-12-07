@@ -1,5 +1,5 @@
 unit Person {
-  id: string
+  id: text
 }
 
 shape PersonRecord {

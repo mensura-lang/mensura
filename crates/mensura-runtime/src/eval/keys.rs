@@ -192,7 +192,7 @@ pub(super) fn eval_pivot(input: SourceTable, args: &[&Expr]) -> Result<SourceTab
             .map(|v| key_of(v))
             .collect::<Result<_, _>>()?;
         let variant_text = match &row[name_pos] {
-            Value::Enum(s) | Value::String(s) => s.clone(),
+            Value::Enum(s) | Value::Text(s) => s.clone(),
             Value::OrderedEnum(e) => e.text().to_string(),
             _ => return internal("`pivot`'s name cell is not an enum value"),
         };

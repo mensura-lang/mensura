@@ -2,7 +2,7 @@
 // chain is one operator and `<<` meeting `>>` bare is an error asking for
 // parentheses.  The clamp is written `(r.temperature << 100.0) >> 0.0`.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

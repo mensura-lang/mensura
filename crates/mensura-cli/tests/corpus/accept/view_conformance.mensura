@@ -5,7 +5,7 @@
 import bag
 
 unit Machine {
-  id: string
+  id: text
 }
 
 shape Tabular[U: Unit] {

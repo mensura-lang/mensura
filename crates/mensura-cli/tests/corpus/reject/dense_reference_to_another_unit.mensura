@@ -11,19 +11,19 @@ import bag
 import si
 
 unit Press {
-  plant:  string
-  serial: string
+  plant:  text
+  serial: text
 }
 
 unit Sensor {
-  plant:  string
-  serial: string
+  plant:  text
+  serial: text
   sensor: int
 }
 
 store presses {
   unit { Press }
-  attr { label: string }
+  attr { label: text }
 }
 
 store sensors {

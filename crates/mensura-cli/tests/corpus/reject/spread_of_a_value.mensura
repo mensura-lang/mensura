@@ -1,7 +1,7 @@
 // Rejected at resolve: a spread expands a record's fields, and `r.energy`
 // is a single value (ADR 0043 decision 1).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

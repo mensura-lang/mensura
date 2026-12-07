@@ -635,7 +635,7 @@ mod tests {
                 }],
                 columns: vec![Column {
                     name: "name".to_string(),
-                    domain: ColumnType::String,
+                    domain: ColumnType::Text,
                 }],
             },
             qualifiers: Qualifiers {
@@ -654,7 +654,7 @@ mod tests {
             },
         };
         assert_eq!(t.content.key.len(), 1);
-        assert_eq!(t.content.columns[0].domain, ColumnType::String);
+        assert_eq!(t.content.columns[0].domain, ColumnType::Text);
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
     }
 
@@ -678,9 +678,9 @@ mod tests {
             kind: StoreKind::Store,
             unit: "Machine".to_string(),
             columns: vec![
-                col("machine", ColumnType::String, ColumnRole::Key, false),
+                col("machine", ColumnType::Text, ColumnRole::Key, false),
                 col("temperature", ColumnType::Real, ColumnRole::Attr, false),
-                col("note", ColumnType::String, ColumnRole::Attr, true),
+                col("note", ColumnType::Text, ColumnRole::Attr, true),
             ],
             cardinality: Cardinality::Singletons,
             foreign_keys: Vec::new(),
@@ -719,7 +719,7 @@ mod tests {
             kind: StoreKind::Store,
             unit: "Machine".to_string(),
             columns: vec![
-                col("machine", ColumnType::String, ColumnRole::Key, false),
+                col("machine", ColumnType::Text, ColumnRole::Key, false),
                 col("kelvin", ColumnType::Real, ColumnRole::Attr, false),
             ],
             cardinality: Cardinality::Bag,
@@ -742,7 +742,7 @@ mod tests {
             kind,
             unit: "Machine".to_string(),
             columns: vec![
-                col("machine", ColumnType::String, ColumnRole::Key, false),
+                col("machine", ColumnType::Text, ColumnRole::Key, false),
                 col("kelvin", ColumnType::Real, ColumnRole::Attr, false),
             ],
             cardinality,

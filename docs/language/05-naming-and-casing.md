@@ -20,13 +20,13 @@ built-in vocabulary.
   `TemperatureSensor`, `FeatureWindow`.
 - **Terms** use **snake_case**.  These are named resources, instances, and
   fields: `store` and `registry` names, attribute (column) names,
-  `string`-valued shape parameters, and `let` value bindings at every
+  `text`-valued shape parameters, and `let` value bindings at every
   scope (a block statement or a top-level item,
   `12-modules-and-imports.md`).  Examples: `temperature_readings`,
   `foundation_day`, `date_field`, `km`.
 - **Built-in type names** are a fixed **lowercase** vocabulary the
   resolver matches rather than case-checks: the primitives (`int`,
-  `real`, `string`, `bool`, `date`), the seven base dimensions
+  `real`, `text`, `bool`, `date`), the seven base dimensions
   (`time`, `length`, `mass`, `current`, `temperature`, `amount`,
   `luminosity`), and dimension aliases declared with a generic `let`
   (`let speed[T] { ... }`), which extend the vocabulary and take the same
@@ -36,8 +36,8 @@ built-in vocabulary.
 
 A shape parameter follows its kind, since the type/term split applies to it
 too.  A `Unit` parameter is a type parameter (like `U` in `Tabular[U: Unit]`
-or `FeatureWindow[U]`), so it is PascalCase.  A `string` parameter names a
-value (like `date_field` in `Ageable[date_field: string]`), so it is
+or `FeatureWindow[U]`), so it is PascalCase.  A `text` parameter names a
+value (like `date_field` in `Ageable[date_field: text]`), so it is
 snake_case.
 
 The `[...]` bracket is uniformly **type-level parameter application**

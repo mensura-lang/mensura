@@ -4,7 +4,7 @@
 // visible discharge (`??`) upstream, or a filter.  `#b` is unaffected: it
 // counts rows, never values.
 unit Machine {
-  id: string
+  id: text
 }
 
 registry samples {

@@ -149,7 +149,7 @@ fn attention_needed_materializes_the_degraded_machines() {
     assert_eq!(
         rows,
         vec![vec![
-            Value::String("m2".into()),
+            Value::Text("m2".into()),
             Value::Instant("2024-12-31T00:00:00.000Z".into()),
             Value::Date("2021-06-15".into()),
             Value::Date("2025-12-01".into()),
@@ -198,7 +198,7 @@ fn a_machine_that_never_reported_still_gets_its_silent_slots() {
     materialize_views(&mut db, &program).unwrap();
     let rows = db.scan(&view.shape()).unwrap();
     assert!(
-        !rows.iter().any(|r| r[0] == Value::String("m4".into())),
+        !rows.iter().any(|r| r[0] == Value::Text("m4".into())),
         "an unobserved grain has no closed windows: {rows:?}"
     );
 
@@ -211,7 +211,7 @@ fn a_machine_that_never_reported_still_gets_its_silent_slots() {
     let rows = db.scan(&view.shape()).unwrap();
     let silent: Vec<&Vec<Value>> = rows
         .iter()
-        .filter(|r| r[0] == Value::String("m4".into()))
+        .filter(|r| r[0] == Value::Text("m4".into()))
         .collect();
     assert_eq!(
         silent,
@@ -221,13 +221,13 @@ fn a_machine_that_never_reported_still_gets_its_silent_slots() {
             // absent, which is what says "no readings" rather than "a low
             // peak" (ADR 0038 decision 2).
             &vec![
-                Value::String("m4".into()),
+                Value::Text("m4".into()),
                 Value::Instant("2024-12-31T00:00:00.000Z".into()),
                 Value::Int(0),
                 Value::Missing,
             ],
             &vec![
-                Value::String("m4".into()),
+                Value::Text("m4".into()),
                 Value::Instant("2025-01-01T00:00:00.000Z".into()),
                 Value::Int(0),
                 Value::Missing,
@@ -243,7 +243,7 @@ fn a_machine_that_never_reported_still_gets_its_silent_slots() {
         .expect("the example declares silence_per_machine");
     let rows = db.scan(&silence.shape()).unwrap();
     assert!(
-        rows.contains(&vec![Value::String("m4".into()), Value::Int(2)]),
+        rows.contains(&vec![Value::Text("m4".into()), Value::Int(2)]),
         "the silence count should hold `m4`'s two silent days: {rows:?}"
     );
 }
@@ -302,7 +302,7 @@ fn closed_windows_are_final_under_further_ingestion() {
     assert_eq!(
         before,
         vec![vec![
-            Value::String("m1".into()),
+            Value::Text("m1".into()),
             Value::Instant("2025-01-01T10:00:00.000Z".into()),
             Value::Real(300.0),
         ]]
@@ -356,9 +356,9 @@ fn machine_temperature_reduces_the_demoted_history() {
     assert_eq!(
         rows,
         vec![
-            vec![Value::String("m1".into()), Value::Real(302.5)],
-            vec![Value::String("m2".into()), Value::Real(299.0)],
-            vec![Value::String("m3".into()), Value::Real(371.5)],
+            vec![Value::Text("m1".into()), Value::Real(302.5)],
+            vec![Value::Text("m2".into()), Value::Real(299.0)],
+            vec![Value::Text("m3".into()), Value::Real(371.5)],
         ]
     );
 }
@@ -391,7 +391,7 @@ fn reading_trend_scans_each_machine_in_key_order() {
     // running peak is its own value.
     let m1: Vec<&Vec<Value>> = rows
         .iter()
-        .filter(|r| r[0] == Value::String("m1".into()))
+        .filter(|r| r[0] == Value::Text("m1".into()))
         .collect();
     assert_eq!(m1.len(), 2);
     let earlier = m1
@@ -424,7 +424,7 @@ fn reading_trend_scans_each_machine_in_key_order() {
     // is missing and the running peak is its own value.
     let m3 = rows
         .iter()
-        .find(|r| r[0] == Value::String("m3".into()))
+        .find(|r| r[0] == Value::Text("m3".into()))
         .expect("m3 has a reading");
     assert_eq!(m3[PEAK], Value::Real(371.5));
     // Its only row is both the first and the last under the order, so both
@@ -454,7 +454,7 @@ fn reading_rate_is_absent_on_first_readings_and_exact_after() {
     // `m1` warmed from 300.0 K to 302.5 K over exactly one day.
     let m1: Vec<&Vec<Value>> = rows
         .iter()
-        .filter(|r| r[0] == Value::String("m1".into()))
+        .filter(|r| r[0] == Value::Text("m1".into()))
         .collect();
     let first = m1
         .iter()
@@ -470,7 +470,7 @@ fn reading_rate_is_absent_on_first_readings_and_exact_after() {
     // Single-reading machines have no rate anywhere.
     let m3 = rows
         .iter()
-        .find(|r| r[0] == Value::String("m3".into()))
+        .find(|r| r[0] == Value::Text("m3".into()))
         .expect("m3 has a reading");
     assert_eq!(m3[2], Value::Missing);
 }
@@ -494,7 +494,7 @@ fn overheating_compares_against_the_lowered_const() {
     assert_eq!(
         rows,
         vec![vec![
-            Value::String("m3".into()),
+            Value::Text("m3".into()),
             Value::Instant("2025-01-01T10:00:00.000Z".into()),
             Value::Real(371.5),
         ]]

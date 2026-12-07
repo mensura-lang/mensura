@@ -2,7 +2,7 @@
 // even when an explicit field overrides it, so no reader has to ask which
 // spread the override replaces (ADR 0043 decision 3).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

@@ -81,9 +81,9 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
 Current scope: basic and compound units (a compound key flattens to dotted
 columns, and a store of a compound unit resolves each unit-reference field
 in its `domain` block, ADR 0032); stores and registries with primitive
-attributes (`string`, `int`, `real`, `bool`, `date`, named `enum` types
+attributes (`text`, `int`, `real`, `bool`, `date`, named `enum` types
 whose variants are string literals, dimensioned `D[real]` quantities, and
-unit references resolved through `domain`); shapes with `Unit`/`string`
+unit references resolved through `domain`); shapes with `Unit`/`text`
 parameters; views hosting the core pipeline algebra over the expression
 sublanguage, including the Tier B completeness discharge (ADR 0017), and
 reading other views with every qualifier intact, checked and

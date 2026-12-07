@@ -3,7 +3,7 @@
 // a side, and the named sides recombine with `union`.
 unit Enrollment {
   year: int
-  student: string
+  student: text
 }
 
 store enrollments {

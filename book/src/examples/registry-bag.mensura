@@ -2,7 +2,7 @@ import bag
 
 // The machine is the identity; its samples recur.
 unit Sensor {
-  machine_id: string
+  machine_id: text
 }
 
 // A bag registry (`attr*`): the bag per machine *is* the tabulation, and

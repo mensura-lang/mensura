@@ -1,7 +1,7 @@
 // Rejected at resolve (typing): `to_real` is retired; the diagnostic
 // points at its replacement, `cast[real]` (ADR 0053, Decision 6).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

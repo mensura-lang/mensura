@@ -5,13 +5,13 @@
 import bag
 
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {
   unit { Machine }
   attr {
-    site:   string
+    site:   text
     energy: real
   }
 }

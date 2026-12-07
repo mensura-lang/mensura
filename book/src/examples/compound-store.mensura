@@ -1,9 +1,9 @@
 unit Person {
-  id: string
+  id: text
 }
 
 unit Course {
-  name: string
+  name: text
   year: int
 }
 

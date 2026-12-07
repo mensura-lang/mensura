@@ -105,13 +105,18 @@ pub enum ColumnRole {
     Attr,
 }
 
+/// The diagnostic for the retired type name `string`, wherever a type is
+/// named (ADR 0054, amendment).
+pub(crate) const RETIRED_STRING: &str = "`string` was renamed: the text type is `text`";
+
 /// The resolved type (scalar domain) of a column (ADR 0014).  `number` is split
 /// into `int` (discrete, exact, equality-stable) and `real` (a continuous
 /// measurement); a dimensioned measurement is `real` refined by a physical
 /// dimension (ADR 0026, `docs/language/11-physical-units.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ColumnType {
-    String,
+    /// Unicode text, always NFC (ADR 0054).
+    Text,
     /// A discrete whole number: a count, a year, an integer identifier.
     /// Never dimensioned (ADR 0014).
     Int,
@@ -308,8 +313,8 @@ mod tests {
         // key-eligible (the window-start column `w` requires it).
         assert!(ColumnType::Instant.is_orderable() && !ColumnType::Instant.is_numeric());
         assert!(ColumnType::Instant.is_key_eligible());
-        // string: equatable, not orderable.
-        assert!(ColumnType::String.is_equatable() && !ColumnType::String.is_orderable());
+        // text: equatable, not orderable.
+        assert!(ColumnType::Text.is_equatable() && !ColumnType::Text.is_orderable());
         // enum: the only finite-enumerable domain; key-eligible.
         assert!(enum_t.is_enumerable() && enum_t.is_key_eligible());
         // An unordered enum is not orderable; an ordered one is, and stays

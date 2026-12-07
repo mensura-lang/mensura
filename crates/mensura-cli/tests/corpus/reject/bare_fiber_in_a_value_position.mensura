@@ -4,7 +4,7 @@
 // reads differently; only the diagnostic's noun changed.  A column must be
 // projected out, `b.temperature`.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {
