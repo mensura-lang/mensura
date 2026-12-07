@@ -62,6 +62,25 @@ so a key must support it.  That admits `text`, `int`, `bool`, `date`, and
 you find yourself wanting to key by one, the value you mean is almost always a
 discrete `int` (a tick, a bucket) or an `enum` (a category).
 
+## Reals are finite
+
+A `real` is always a finite number.  There is no `NaN` and no infinity: an
+operation with no finite answer stops evaluation with an error naming it, as
+an `int` overflow does.  That covers division by zero (`x / 0.0`, and so
+`0.0 / 0.0`), a negative number raised to a fractional power
+(`(-1.0) ^ 0.5`), zero raised to a negative power, and a result too large to
+represent.  A literal too large for a `real` is rejected before the program
+runs.  A result too small to represent rounds to zero, as every `real`
+result rounds.
+
+This keeps a failed computation out of your data.  In a dataframe, a z-score
+over a constant column or a mean over an empty group becomes a `NaN` that is
+stored, averaged, and compared without complaint (every comparison with it
+is false).  In Mensura the run stops at the division and says where.  When a
+divisor can be zero, say what that means in the program, for example
+`if sd > 0.0 then (x - m) / sd else 0.0`, or compute the ratio where its
+denominator cannot be zero.
+
 ## Text is normalized
 
 Unicode can spell the same visible text more than one way: `é` is either one
