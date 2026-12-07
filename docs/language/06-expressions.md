@@ -105,6 +105,11 @@ The atomic values are:
 - **Numbers**: integer and real literals such as `42` and `3.14`.  These
   are dimensionless and are stored in whatever numeric representation the
   runtime configuration selects.  Ordinary arithmetic applies to them.
+  A `real` is always finite: an operation with no finite result
+  (division by zero, a negative number to a fractional power, overflow)
+  is an evaluation error, as integer overflow is, and a literal too
+  large for a `real` is a lex error.  There is no `NaN` or infinity to
+  store.  Underflow rounds toward zero, as any real result rounds.
 - **Strings**: `"text"`.
 - **Booleans**: `true`, `false`.
 - **Collections**: `(a, b, ...)`, a homogeneous sequence of like values; `()`

@@ -186,9 +186,15 @@ impl<'a> Lexer<'a> {
         let text = &self.src[start..self.pos];
         let span = Span::new(start, self.pos);
         if is_float {
-            text.parse::<f64>()
-                .map(TokenKind::Float)
-                .map_err(|e| LexError::new(format!("invalid float literal: {e}"), span))
+            match text.parse::<f64>() {
+                // A `real` is always finite (issue #134).
+                Ok(x) if !x.is_finite() => Err(LexError::new(
+                    "float literal is too large for a `real`",
+                    span,
+                )),
+                Ok(x) => Ok(TokenKind::Float(x)),
+                Err(e) => Err(LexError::new(format!("invalid float literal: {e}"), span)),
+            }
         } else {
             text.parse::<i64>()
                 .map(TokenKind::Int)

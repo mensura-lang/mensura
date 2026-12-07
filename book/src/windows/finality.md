@@ -307,11 +307,11 @@ before the fill, both were the same row.  Consume the absence with `??` where
 a default is a true statement about the domain, or serve it and let the reader
 see it.
 
-One trap, because it is easy to write and quiet when it breaks.  Materialize a
+One trap, because it is easy to write and passes the checker.  Materialize a
 sum and a count and divide them downstream, and every filled row divides zero
-by zero, which `real` division answers with `NaN` rather than an error.  Both
-filled components are *total* zeros, so nothing is optional and nothing
-propagates to warn you.  Compute the ratio upstream of `dense`, where the rule
+by zero, which stops the run with an evaluation error.  Both filled components
+are *total* zeros, so nothing is optional and the checker cannot warn you.
+Compute the ratio upstream of `dense`, where the rule
 above sends it honestly optional, or let the consumer read `.n = 0` and know
 the mean does not exist.
 

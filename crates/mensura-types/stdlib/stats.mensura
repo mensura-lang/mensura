@@ -30,8 +30,9 @@
 //   biased moment ratio (scipy's default) and `_samp` the adjusted
 //   estimator (pandas' default, Excel's `SKEW` and `KURT`).  Kurtosis is
 //   *excess* kurtosis in both, zero for a normal distribution.
-// - **Undefined is `NaN`**, as `real` division answers it: a sample
-//   statistic over too few values, or a ratio over a constant column.
+// - **Undefined is an evaluation error**, as `real` division by zero is: a
+//   sample statistic over too few values, or a ratio over a constant
+//   column.
 //
 // Two spellings are forced rather than chosen.  A binding cannot name a
 // sibling (a module closure resolves free names at the call site, where
@@ -62,7 +63,7 @@ let var_samp {
 // Standard deviation, the root of the variance above, taken through the
 // range so that the root's operand is dimensionless.  A constant bag has a
 // zero range; the `else` branch then answers `range / (n - ddof)`, which is
-// zero, or `NaN` for a one-value sample exactly as `var_samp` is.
+// zero, or an error for a one-value sample exactly as `var_samp` is.
 let std_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
@@ -98,7 +99,7 @@ let cov_samp {
 // Pearson's correlation coefficient.  The `n - ddof` divisors cancel, so
 // there is one.  Its magnitude is the root of `sxy^2 / (sxx * syy)`, a
 // dimensionless ratio whatever the two columns' dimensions; its sign is
-// `sxy`'s.  A constant column makes it `NaN`.
+// `sxy`'s.  A constant column makes it an error.
 let corr {
   let n = |rows| cast[real] (fold `+` (|_| 1) rows);
   let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
@@ -112,7 +113,7 @@ let corr {
 // deviations, over `n`).  `skew_pop` is `g1 = m3 / m2^(3/2)`, the biased
 // ratio (scipy's `skew` default); `skew_samp` is the adjusted
 // Fisher-Pearson `G1 = g1 * sqrt(n (n - 1)) / (n - 2)` (pandas' `skew`),
-// `NaN` below three values.  As in `corr`, the root is of a dimensionless
+// an error below three values.  As in `corr`, the root is of a dimensionless
 // ratio, `m3^2 / m2^3`, and the sign is `m3`'s.
 let skew_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
@@ -138,7 +139,7 @@ let skew_samp {
 // `g2 = m4 / m2^2 - 3`, the biased ratio (scipy's `kurtosis` default);
 // `kurt_samp` is the adjusted
 // `G2 = ((n + 1) g2 + 6) (n - 1) / ((n - 2) (n - 3))` (pandas' `kurt`),
-// `NaN` below four values.
+// an error below four values.
 let kurt_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;

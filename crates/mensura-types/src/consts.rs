@@ -612,7 +612,12 @@ impl<'a> Evaluator<'a> {
         rspan: Span,
     ) -> Option<ConstValue> {
         use ConstValue::{Int, Real};
-        match (op, a, b) {
+        let operands = match (&a, &b) {
+            (Real { magnitude: x, .. }, Real { magnitude: y, .. }) => Some((*x, *y)),
+            (Real { magnitude: x, .. }, Int(n)) => Some((*x, *n as f64)),
+            _ => None,
+        };
+        let out = match (op, a, b) {
             (BinOp::Add | BinOp::Sub | BinOp::Mul, Int(x), Int(y)) => {
                 let out = match op {
                     BinOp::Add => x.checked_add(y),
@@ -762,7 +767,15 @@ impl<'a> Evaluator<'a> {
                 ),
                 lspan,
             ),
+        };
+        // A `real` is always finite (issue #134).
+        if let (Some(Real { magnitude: r, .. }), Some((x, y))) = (&out, operands)
+            && !r.is_finite()
+        {
+            let reason = non_finite_reason(op, x, y, *r);
+            return self.fail(format!("{reason} in a const expression"), lspan);
         }
+        out
     }
 
     fn fail(&mut self, message: impl Into<String>, span: Span) -> Option<ConstValue> {
@@ -778,6 +791,22 @@ fn builtin_head(head: &Expr) -> Option<Builtin> {
     match &head.kind {
         ExprKind::Name(n) => Builtin::from_name(n),
         _ => None,
+    }
+}
+
+/// Why `x op y` on finite reals has no finite result.  Finite operands
+/// make `NaN` only by `0 / 0` or a negative base to a fractional power,
+/// and an infinity only by a zero divisor, a zero base to a negative
+/// power, or overflow.  Shared by the const folder and the runtime
+/// (issue #134).
+pub fn non_finite_reason(op: BinOp, x: f64, y: f64, result: f64) -> String {
+    match op {
+        BinOp::Div if y == 0.0 => "real division by zero".into(),
+        BinOp::Pow if x == 0.0 => "zero raised to a negative power".into(),
+        BinOp::Pow if result.is_nan() => {
+            "a negative number raised to a fractional power has no real value".into()
+        }
+        _ => format!("real overflow in `{}`", op_name(op)),
     }
 }
 

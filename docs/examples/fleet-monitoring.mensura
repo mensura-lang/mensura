@@ -272,8 +272,8 @@ view machine_peaks {
 // **The trap worth naming.**  A decomposed ratio travels honestly through the
 // fill (`.sum = bag.sum b.temperature` and `.n = #b` both fill
 // with `0`, and both filled values are true), and recombining them downstream
-// divides zero by zero on every filled row, which `real` division answers with
-// a silent `NaN`.  ADR 0039's lifting does not save it: both components are
+// divides zero by zero on every filled row, an evaluation error that stops
+// the run.  ADR 0039's lifting does not save it: both components are
 // *total* zeros, so nothing is optional and nothing propagates.  Compute a
 // ratio upstream of `dense`, where this rule sends it honestly optional, or
 // let the consumer read `.n = 0` and know the mean does not exist.

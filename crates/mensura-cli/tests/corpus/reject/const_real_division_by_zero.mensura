@@ -1,0 +1,3 @@
+// Reject (resolve): a const `real` has no finite value; a `real` is
+// always finite.
+let ratio { 1.0 / 0.0 }
