@@ -3,7 +3,7 @@
 // readings are one paren pair away: `(r.peak ?? 0.0) < 1.0` compares the
 // discharged value, `(r.peak < 1.0) ?? false` states the absent-row policy.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

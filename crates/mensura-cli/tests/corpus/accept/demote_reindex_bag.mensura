@@ -4,7 +4,7 @@
 // Shrinking a column other than the promoted one keeps this a genuine
 // reindex rather than an ADR 0024 round trip.
 unit Reading { ts: int }
-store readings { unit { Reading } attr { machine: string } }
+store readings { unit { Reading } attr { machine: text } }
 view per_machine {
   readings |> promote machine |> demote ts
 }

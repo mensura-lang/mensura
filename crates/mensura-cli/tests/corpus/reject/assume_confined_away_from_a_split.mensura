@@ -2,7 +2,7 @@
 // two sides, so it must follow the `split` directly (ADR 0048 decision 5);
 // after the pair is taken apart there is no split to claim about.
 unit Patient {
-  cohort: string
+  cohort: text
   id: int
 }
 

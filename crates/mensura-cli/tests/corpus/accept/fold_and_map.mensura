@@ -3,7 +3,7 @@
 // curried builtin whose bag is the trailing argument, so it pipes by ADR
 // 0018; `map` is the projection functor and the explicit form of `b.x`.
 unit Person {
-  id: string
+  id: text
 }
 
 store people {

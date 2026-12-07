@@ -1,5 +1,5 @@
 unit Sample {
-  id: string
+  id: text
 }
 store samples {
   unit { Sample }

@@ -7,15 +7,15 @@ import series
 import si
 
 unit Person {
-  id: string
+  id: text
 }
 
 unit Program {
-  code: string
+  code: text
 }
 
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 
@@ -27,7 +27,7 @@ store programs {
   unit { Program }
   domain { coordinator: persons }
   attr {
-    name:        string
+    name:        text
     credits:     int
     coordinator: Person
   }

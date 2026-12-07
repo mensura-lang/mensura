@@ -33,7 +33,7 @@ they may change, or how observations enter the system.  Those belong to a
 tabulated by several stores that carry different attributes and policies but
 agree on what the entity is.
 
-Key field types are the key-eligible primitives (`string`, `int`, `bool`,
+Key field types are the key-eligible primitives (`text`, `int`, `bool`,
 `date`) and named enums; a continuous `real` measurement cannot be a key.
 
 ## Compound units

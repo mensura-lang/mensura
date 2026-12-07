@@ -7,8 +7,8 @@ import bag
 import si
 
 unit Sensor {
-  plant:  string
-  serial: string
+  plant:  text
+  serial: text
 }
 
 store sensors {

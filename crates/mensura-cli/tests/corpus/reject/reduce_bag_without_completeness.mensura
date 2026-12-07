@@ -6,7 +6,7 @@
 import bag
 
 unit Reading { ts: int }
-store readings { unit { Reading } attr { machine: string } attr { credits: int } }
+store readings { unit { Reading } attr { machine: text } attr { credits: int } }
 view bad {
   readings |> promote machine
            |> demote ts

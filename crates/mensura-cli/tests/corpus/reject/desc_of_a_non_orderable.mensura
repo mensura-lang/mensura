@@ -2,19 +2,19 @@
 // descending, and there is no dual of an unordered domain (ADR 0031,
 // Decision 7).
 //
-// Worth knowing: `string` is not orderable in this language (ADR 0014), so
+// Worth knowing: `text` is not orderable in this language (ADR 0014), so
 // ordering by a name is not expressible today.  That is a real limitation
 // rather than a design intent, and it is recorded as such in
 // `09-typing-reference.md`.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {
   unit { Machine }
   attr* {
     temperature: real
-    label: string
+    label: text
   }
 }
 

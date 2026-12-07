@@ -542,20 +542,20 @@ mod tests {
             "Reading",
             vec![
                 scol("ts", ColumnType::Int, ColumnRole::Key, false),
-                scol("machine", ColumnType::String, ColumnRole::Attr, false),
+                scol("machine", ColumnType::Text, ColumnRole::Attr, false),
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
                 scol("taken_at", ColumnType::Date, ColumnRole::Attr, false),
                 scol("peak", ColumnType::Real, ColumnRole::Attr, true),
                 scol("flag", ColumnType::Bool, ColumnRole::Attr, false),
-                scol("note", ColumnType::String, ColumnRole::Attr, true),
+                scol("note", ColumnType::Text, ColumnRole::Attr, true),
             ],
         );
         let machines = from_cols(
             "machines",
             "Machine",
             vec![
-                scol("machine", ColumnType::String, ColumnRole::Key, false),
-                scol("vendor", ColumnType::String, ColumnRole::Attr, false),
+                scol("machine", ColumnType::Text, ColumnRole::Key, false),
+                scol("vendor", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         Sources::new()
@@ -619,13 +619,13 @@ mod tests {
             kind: StoreKind::Registry,
             unit: "Reading".to_string(),
             columns: vec![
-                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("machine_id", ColumnType::Text, ColumnRole::Key, false),
                 scol("taken_at", ColumnType::Instant, ColumnRole::Key, false),
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
                 scol("seq", ColumnType::Int, ColumnRole::Attr, false),
                 scol("day", ColumnType::Date, ColumnRole::Attr, false),
                 scol("peak", ColumnType::Real, ColumnRole::Attr, true),
-                scol("note", ColumnType::String, ColumnRole::Attr, true),
+                scol("note", ColumnType::Text, ColumnRole::Attr, true),
             ],
             cardinality: Cardinality::Singletons,
             foreign_keys: Vec::new(),
@@ -649,7 +649,7 @@ mod tests {
             kind: StoreKind::Store,
             unit: "Machine".to_string(),
             columns: vec![
-                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("machine_id", ColumnType::Text, ColumnRole::Key, false),
                 scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
                 scol("commissioned", ColumnType::Date, ColumnRole::Attr, false),
                 scol("retired", ColumnType::Instant, ColumnRole::Attr, true),
@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn promote_rejects_optional_column() {
         let s = sample_sources();
-        // `note` is key-eligible (string) but optional.
+        // `note` is key-eligible (text) but optional.
         let errs = pipe_ty(&s, "readings |> promote note").expect_err("optional");
         assert!(errs[0].message.contains("to be total"));
     }
@@ -1133,8 +1133,8 @@ mod tests {
             "machines",
             "Machine",
             vec![
-                scol("machine", ColumnType::String, ColumnRole::Key, false),
-                scol("vendor", ColumnType::String, ColumnRole::Attr, false),
+                scol("machine", ColumnType::Text, ColumnRole::Key, false),
+                scol("vendor", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         machines.qualifiers.cardinality = Cardinality::Bag;
@@ -1185,12 +1185,12 @@ mod tests {
     #[test]
     fn join_key_domain_must_match() {
         let s = sample_sources();
-        // `ts` is a number, but `machines` is keyed by a string.
+        // `ts` is a number, but `machines` is keyed by text.
         let errs = pipe_ty(&s, "readings |> lookup machines |k, r| (.machine = k.ts)")
             .expect_err("domain");
         assert!(
             errs[0].message.contains(
-                "`machine` is a `string` key field of `machines`, but the record gives an `int`"
+                "`machine` is a `text` key field of `machines`, but the record gives an `int`"
             ),
             "{}",
             errs[0].message
@@ -1204,7 +1204,7 @@ mod tests {
             "visits",
             "Visit",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("id", ColumnType::Int, ColumnRole::Key, false),
                 scol("score", ColumnType::Real, ColumnRole::Attr, false),
             ],
@@ -1213,17 +1213,17 @@ mod tests {
             "admissions",
             "Admission",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("patient_id", ColumnType::Int, ColumnRole::Key, false),
-                scol("ward", ColumnType::String, ColumnRole::Attr, true),
+                scol("ward", ColumnType::Text, ColumnRole::Attr, true),
             ],
         );
         let sites = from_cols(
             "sites",
             "Site",
             vec![
-                scol("code", ColumnType::String, ColumnRole::Key, false),
-                scol("region", ColumnType::String, ColumnRole::Attr, false),
+                scol("code", ColumnType::Text, ColumnRole::Key, false),
+                scol("region", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         let homes = from_cols(
@@ -1231,7 +1231,7 @@ mod tests {
             "Home",
             vec![
                 scol("id", ColumnType::Int, ColumnRole::Key, false),
-                scol("home.code", ColumnType::String, ColumnRole::Attr, false),
+                scol("home.code", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         pal_sources()
@@ -1380,7 +1380,7 @@ mod tests {
     #[test]
     fn unpivot_rejects_mismatched_domains() {
         let s = sample_sources();
-        // `readings` mixes real, bool, and string attributes: no shared domain.
+        // `readings` mixes real, bool, and text attributes: no shared domain.
         let errs = pipe_ty(&s, "readings |> unpivot metric reading").expect_err("domain mismatch");
         assert!(errs[0].message.contains("share one domain"));
     }
@@ -1426,7 +1426,7 @@ mod tests {
                     false,
                 ),
                 scol("reading", ColumnType::Real, ColumnRole::Attr, false),
-                scol("tag", ColumnType::String, ColumnRole::Attr, false),
+                scol("tag", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         Sources::new()
@@ -1593,7 +1593,7 @@ mod tests {
                 kind: StoreKind::Registry,
                 unit: "Slot".to_string(),
                 columns: vec![
-                    scol("slot", ColumnType::String, ColumnRole::Key, false),
+                    scol("slot", ColumnType::Text, ColumnRole::Key, false),
                     scol("internal", ColumnType::Real, ColumnRole::Attr, false),
                     scol("external", ColumnType::Real, ColumnRole::Attr, optional),
                 ],
@@ -1650,7 +1650,7 @@ mod tests {
                 kind: StoreKind::Registry,
                 unit: "Slot".to_string(),
                 columns: vec![
-                    scol("slot", ColumnType::String, ColumnRole::Key, false),
+                    scol("slot", ColumnType::Text, ColumnRole::Key, false),
                     scol("taken_at", ColumnType::Date, ColumnRole::Key, false),
                     scol("internal", ColumnType::Real, ColumnRole::Attr, false),
                     scol("external", ColumnType::Real, ColumnRole::Attr, false),
@@ -1733,7 +1733,7 @@ mod tests {
             unit: "Reading".to_string(),
             columns: vec![
                 scol("ts", ColumnType::Int, ts, false),
-                scol("machine", ColumnType::String, machine_role, false),
+                scol("machine", ColumnType::Text, machine_role, false),
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
             ],
             cardinality,
@@ -1821,7 +1821,7 @@ mod tests {
             "Event",
             vec![
                 scol("ts", ColumnType::Int, ColumnRole::Key, false),
-                scol("machine", ColumnType::String, ColumnRole::Key, false),
+                scol("machine", ColumnType::Text, ColumnRole::Key, false),
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
             ],
         );
@@ -2291,8 +2291,8 @@ mod tests {
             "Slot",
             vec![
                 scol("ts", ColumnType::Int, ColumnRole::Key, false),
-                scol("lo", ColumnType::String, ColumnRole::Attr, false),
-                scol("hi", ColumnType::String, ColumnRole::Attr, false),
+                scol("lo", ColumnType::Text, ColumnRole::Attr, false),
+                scol("hi", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         let s = Sources::new()
@@ -2310,16 +2310,16 @@ mod tests {
             "Slot",
             vec![
                 scol("ts", ColumnType::Int, ColumnRole::Key, false),
-                scol("lo", ColumnType::String, ColumnRole::Attr, false),
-                scol("hi", ColumnType::String, ColumnRole::Attr, false),
+                scol("lo", ColumnType::Text, ColumnRole::Attr, false),
+                scol("hi", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         let machines = from_cols(
             "machines",
             "Machine",
             vec![
-                scol("machine", ColumnType::String, ColumnRole::Key, false),
-                scol("vendor", ColumnType::String, ColumnRole::Attr, false),
+                scol("machine", ColumnType::Text, ColumnRole::Key, false),
+                scol("vendor", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         let s = Sources::new()
@@ -2843,7 +2843,7 @@ mod tests {
             domain,
         };
         let population = [
-            col("plant", ColumnType::String),
+            col("plant", ColumnType::Text),
             col("sensor", ColumnType::Int),
         ];
         let check = |residual: &[Column]| {
@@ -2851,31 +2851,31 @@ mod tests {
         };
         assert!(check(&population));
         assert!(check(&[
-            col("sensor.plant", ColumnType::String),
+            col("sensor.plant", ColumnType::Text),
             col("sensor.sensor", ColumnType::Int),
         ]));
         // Two prefixes are two references, not one.
         assert!(!check(&[
-            col("sensor.plant", ColumnType::String),
+            col("sensor.plant", ColumnType::Text),
             col("probe.sensor", ColumnType::Int),
         ]));
         // Out of order, a different domain, or a column beside the reference.
         assert!(!check(&[
             col("sensor.sensor", ColumnType::Int),
-            col("sensor.plant", ColumnType::String),
+            col("sensor.plant", ColumnType::Text),
         ]));
         assert!(!check(&[
-            col("sensor.plant", ColumnType::String),
-            col("sensor.sensor", ColumnType::String),
+            col("sensor.plant", ColumnType::Text),
+            col("sensor.sensor", ColumnType::Text),
         ]));
         assert!(!check(&[
-            col("sensor.plant", ColumnType::String),
+            col("sensor.plant", ColumnType::Text),
             col("sensor.sensor", ColumnType::Int),
             col("channel", ColumnType::Int),
         ]));
         // A prefix that is only a prefix of the name, not a field.
         assert!(!check(&[
-            col("sensorx.plant", ColumnType::String),
+            col("sensorx.plant", ColumnType::Text),
             col("sensor.sensor", ColumnType::Int),
         ]));
     }
@@ -3124,7 +3124,7 @@ mod tests {
             "patients",
             "Patient",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("id", ColumnType::Int, ColumnRole::Key, false),
                 scol("age", ColumnType::Real, ColumnRole::Attr, false),
             ],
@@ -3247,7 +3247,7 @@ mod tests {
             "others",
             "Patient",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("id", ColumnType::Int, ColumnRole::Key, false),
                 scol("age", ColumnType::Real, ColumnRole::Attr, false),
             ],
@@ -3460,9 +3460,9 @@ mod tests {
             kind: StoreKind::Store,
             unit: "Unit".to_string(),
             columns: vec![
-                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
-                scol("site", ColumnType::String, ColumnRole::Key, false),
-                scol("alias", ColumnType::String, ColumnRole::Attr, false),
+                scol("machine_id", ColumnType::Text, ColumnRole::Key, false),
+                scol("site", ColumnType::Text, ColumnRole::Key, false),
+                scol("alias", ColumnType::Text, ColumnRole::Attr, false),
                 scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
             ],
             cardinality: Cardinality::Singletons,
@@ -3539,7 +3539,7 @@ mod tests {
             vec![
                 scol(
                     "machine.machine_id",
-                    ColumnType::String,
+                    ColumnType::Text,
                     ColumnRole::Key,
                     false,
                 ),
@@ -3556,7 +3556,7 @@ mod tests {
         let machines = schema(
             "machines",
             vec![
-                scol("machine_id", ColumnType::String, ColumnRole::Key, false),
+                scol("machine_id", ColumnType::Text, ColumnRole::Key, false),
                 scol("activated", ColumnType::Instant, ColumnRole::Attr, false),
             ],
             Vec::new(),
@@ -3596,7 +3596,7 @@ mod tests {
             "cohorts",
             "Cohort",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("size", ColumnType::Real, ColumnRole::Attr, false),
             ],
         );
@@ -3604,9 +3604,9 @@ mod tests {
             "pals",
             "Pal",
             vec![
-                scol("cohort", ColumnType::String, ColumnRole::Key, false),
+                scol("cohort", ColumnType::Text, ColumnRole::Key, false),
                 scol("id", ColumnType::Int, ColumnRole::Key, false),
-                scol("friend", ColumnType::String, ColumnRole::Attr, false),
+                scol("friend", ColumnType::Text, ColumnRole::Attr, false),
             ],
         );
         sample_sources().with("cohorts", cohorts).with("pals", pals)

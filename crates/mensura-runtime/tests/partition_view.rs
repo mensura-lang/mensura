@@ -8,7 +8,7 @@ const SOURCE: &str = r#"
 import bag
 
 unit Patient {
-  cohort: string
+  cohort: text
   id: int
 }
 
@@ -79,12 +79,12 @@ fn a_test_part_is_centred_by_the_training_mean() {
         rows,
         vec![
             vec![
-                Value::String("north".into()),
+                Value::Text("north".into()),
                 Value::Int(600),
                 Value::Real(60.0)
             ],
             vec![
-                Value::String("south".into()),
+                Value::Text("south".into()),
                 Value::Int(700),
                 Value::Real(6.0)
             ],

@@ -26,8 +26,8 @@ import si
 // reading is one row per sensor, never a column per sensor: a schema that
 // changed with the fleet would be a migration per commissioning.
 unit Sensor {
-  plant:  string
-  serial: string
+  plant:  text
+  serial: text
   sensor: int
 }
 
@@ -37,7 +37,7 @@ unit Sensor {
 store sensors {
   unit { Sensor }
   attr {
-    label:     string
+    label:     text
     activated: instant
   }
 }

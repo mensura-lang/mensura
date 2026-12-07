@@ -5,7 +5,7 @@
 // (ADR 0033 decision 2, the contentful reading ADR 0022 predicted).
 import bag
 
-unit Machine { id: string }
+unit Machine { id: text }
 
 registry readings {
   unit { Machine }

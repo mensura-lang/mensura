@@ -1,7 +1,7 @@
 import bag
 
 unit Reading {
-  machine: string
+  machine: text
   ts: int
 }
 store history {

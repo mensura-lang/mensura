@@ -1,7 +1,7 @@
 // Rejected at resolve: two explicit fields of one name collide (ADR 0043
 // decision 3).  Only an explicit field over a spread field is an override.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

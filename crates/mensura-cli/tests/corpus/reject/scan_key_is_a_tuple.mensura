@@ -28,7 +28,7 @@
 // the same change, or a tuple key will silently bypass a check its scalar
 // counterpart has to pass.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

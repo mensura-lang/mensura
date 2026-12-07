@@ -6,7 +6,7 @@
 // check certifies the restoration: content back, and singletons back
 // (a shape with no `attr*` requires singletons, ADR 0022).
 unit Reading {
-  machine: string
+  machine: text
   ts: int
 }
 shape Timestamped {

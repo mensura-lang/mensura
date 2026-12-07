@@ -6,7 +6,7 @@
 import bag
 
 unit Patient {
-  cohort: string
+  cohort: text
   id: int
 }
 

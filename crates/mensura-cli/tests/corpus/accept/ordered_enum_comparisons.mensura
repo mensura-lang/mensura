@@ -10,15 +10,15 @@ import series
 enum Severity ordered { "low" "medium" "high" }
 
 unit Report {
-  team: string
-  id:   string
+  team: text
+  id:   text
 }
 
 registry reports {
   unit { Report }
   attr {
     severity: Severity
-    note:     string
+    note:     text
   }
 }
 

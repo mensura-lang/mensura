@@ -2,7 +2,7 @@ import si
 import stats
 
 unit Machine {
-  id: string
+  id: text
 }
 store readings {
   unit { Machine }

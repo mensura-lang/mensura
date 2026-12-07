@@ -2,11 +2,11 @@
 // group's columns would be missing all-or-nothing, which per-column
 // nullability cannot express (ADR 0032).
 unit Person {
-  id: string
+  id: text
 }
 
 unit Program {
-  code: string
+  code: text
 }
 
 store persons {

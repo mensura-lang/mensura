@@ -2,7 +2,7 @@
 // A chain is one word, so `and` meeting `or` bare is an error asking for
 // parentheses: `(r.hot and r.loud) or r.old` says which way it groups.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

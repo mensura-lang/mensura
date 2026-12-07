@@ -2,11 +2,11 @@
 // `domain` entry points it at `machines`, which tabulates `Machine`
 // (ADR 0032).
 unit Person {
-  id: string
+  id: text
 }
 
 unit Machine {
-  serial: string
+  serial: text
 }
 
 unit Enrollment {

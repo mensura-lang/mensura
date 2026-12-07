@@ -5,7 +5,7 @@
 // Comparison and equality follow from ADR 0014's property matrix; the
 // torsor arithmetic (`instant - instant : time[real]`) is a later slice.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at: instant
 }
 

@@ -1,7 +1,7 @@
 // Rejected at resolve: two registries cannot share a name, exactly as two
 // stores cannot.
 unit Machine {
-  serial: string
+  serial: text
 }
 
 registry readings {

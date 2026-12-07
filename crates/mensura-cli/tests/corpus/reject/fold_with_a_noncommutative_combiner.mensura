@@ -4,7 +4,7 @@
 // runs over an unordered bag, so a non-commutative combiner would make the
 // result depend on an order the bag does not have.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

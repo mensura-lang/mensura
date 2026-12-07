@@ -19,7 +19,7 @@ let fifty_three { f 5 }
 // beta-reduced at lowering); higher-order application included.
 let twice { |g| |x| g (g x) }
 
-unit Machine { id: string }
+unit Machine { id: text }
 
 store readings {
   unit { Machine }

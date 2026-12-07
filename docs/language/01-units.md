@@ -32,11 +32,11 @@ A unit declaration consists of a name and a list of *key fields*.
 
 ```
 unit Person {
-  id: string
+  id: text
 }
 
 unit Course {
-  name: string
+  name: text
   year: int
 }
 ```
@@ -48,7 +48,7 @@ the same Course iff they agree on `(name, year)`.
 
 Each field has a name and a type.  The type determines the value space
 of that key column.  A key field's type must be **key-eligible**:
-a stable, comparable identity (`string`, `int`, `bool`, `date`, `enum`),
+a stable, comparable identity (`text`, `int`, `bool`, `date`, `enum`),
 never a continuous `real` measurement, since identity is decided by
 equality (ADR 0014).  Type annotations may carry domain restrictions
 (regex constraints, numeric ranges, precision, length).  The syntax of
@@ -112,12 +112,12 @@ that field is the key of an observation of the referenced unit.
 
 ```
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 ```
@@ -137,7 +137,7 @@ needs no such resolution.  See `02-stores.md`.
 ### Hierarchical at the unit level, flat at the math level
 
 A compound unit's key is a tree.  `Course`'s key is
-`(department: (code: string), name: string, year: int)`, where
+`(department: (code: text), name: text, year: int)`, where
 `department` is itself a tuple.  Mensura presents this hierarchy in
 syntax (a user writes `course.department.code`).
 
@@ -192,16 +192,16 @@ of the same unit can disagree about everything else.
 
 ```
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 

@@ -3,13 +3,13 @@
 // are recognised by position, not because they are reserved keywords.
 
 unit Machine {
-  id: string
+  id: text
 }
 
 store machines {
   unit { Machine }
   attr {
     commissioned: date
-    label: string
+    label: text
   }
 }

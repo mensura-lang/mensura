@@ -2,7 +2,7 @@
 // position (ADR 0047 decision 2).  `parts.0` is not member access, since a
 // member is a name; write `let (train, test) = ...` instead.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

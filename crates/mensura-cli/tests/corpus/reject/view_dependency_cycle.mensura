@@ -2,7 +2,7 @@
 // dependency graph must be acyclic (ADR 0042 decision 2).  `left` reads
 // `right` and `right` reads `left`: neither has a value to start from.
 unit Machine {
-  machine_id: string
+  machine_id: text
 }
 
 store machines {

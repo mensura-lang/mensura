@@ -5,7 +5,7 @@
 import si
 
 unit Machine {
-  id: string
+  id: text
 }
 
 registry cycles {

@@ -234,7 +234,7 @@ fn static_domain(input: &SourceTable, kname: &str, rname: &str, expr: &Expr) -> 
     match &expr.kind {
         ExprKind::Int(_) => Some(ColumnType::Int),
         ExprKind::Float(_) => Some(ColumnType::Real),
-        ExprKind::Str(_) => Some(ColumnType::String),
+        ExprKind::Str(_) => Some(ColumnType::Text),
         ExprKind::Bool(_) => Some(ColumnType::Bool),
         ExprKind::Member(base, field) => match &base.kind {
             ExprKind::Name(n) if n == rname => input

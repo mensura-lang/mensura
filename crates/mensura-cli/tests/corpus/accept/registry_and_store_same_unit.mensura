@@ -2,7 +2,7 @@
 // same terms as two stores of one unit (`02-stores.md`).  They are
 // independent tabulations that share an identity discipline.
 unit Machine {
-  serial: string
+  serial: text
 }
 
 store machines {

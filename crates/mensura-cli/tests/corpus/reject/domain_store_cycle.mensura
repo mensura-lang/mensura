@@ -3,11 +3,11 @@
 // unit-reference attributes; neither unit's key references the other, so
 // only the store-graph check catches it.
 unit Person {
-  id: string
+  id: text
 }
 
 unit Machine {
-  serial: string
+  serial: text
 }
 
 store persons {

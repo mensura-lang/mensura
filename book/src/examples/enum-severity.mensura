@@ -1,5 +1,5 @@
 unit Ticket {
-  id: string
+  id: text
 }
 
 enum Severity ordered {
@@ -11,7 +11,7 @@ enum Severity ordered {
 store tickets {
   unit { Ticket }
   attr {
-    team: string
+    team: text
     severity: Severity
   }
 }

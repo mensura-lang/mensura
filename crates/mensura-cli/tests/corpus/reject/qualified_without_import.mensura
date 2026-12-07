@@ -3,7 +3,7 @@
 // it lives in a module (ADR 0031, Decision 8).  Without `import bag` the name
 // `bag` is unknown, and there is no implicit prelude to fall back on.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

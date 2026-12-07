@@ -2,7 +2,7 @@
 // declares a unit and attributes exactly as a store does; the difference is
 // its intake discipline, not its shape.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   date
 }
 

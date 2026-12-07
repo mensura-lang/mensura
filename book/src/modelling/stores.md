@@ -107,7 +107,7 @@ alumni store would mean something else, and that difference is now visible
 in the declaration.  The target must be a default (at-most-one-row-per-key)
 store, not a bag store.
 
-Attribute types today are the primitives (`string`, `int`, `real`, `bool`,
+Attribute types today are the primitives (`text`, `int`, `real`, `bool`,
 `date`), named enums, and unit references resolved through `domain`.
 Dimensioned physical-unit attributes get their own chapter later; see
 [What's next](../whats-next.md).

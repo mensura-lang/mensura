@@ -18,7 +18,7 @@ import si
 // `taken_at` is a key field.  That is also what seeds the ADR 0024
 // grading the windowed views downstream discharge tie-freedom with.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 
@@ -37,7 +37,7 @@ registry readings {
 // ---------------------------------------------------------------------
 
 unit Sensor {
-  machine_id: string
+  machine_id: text
 }
 
 // Grain: {machine_id} minus {sampled_at} = {machine_id}.  Identical to
@@ -82,7 +82,7 @@ registry heartbeats {
 // ---------------------------------------------------------------------
 
 unit MeterRead {
-  machine_id: string
+  machine_id: text
   read_at:    instant
 }
 

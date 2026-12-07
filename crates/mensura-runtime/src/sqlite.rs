@@ -921,7 +921,7 @@ fn ty_of_grain(table: &TableShape, column: &str) -> ColumnType {
         // A grain column is always a declared key column, so this is
         // unreachable; `String` keeps the decode total rather than panicking
         // on a corrupt shape.
-        .unwrap_or(ColumnType::String)
+        .unwrap_or(ColumnType::Text)
 }
 
 /// Render a point in the column's own form, for a diagnostic.
@@ -937,7 +937,7 @@ fn render_point(ty: &ColumnType, point: i64) -> String {
 /// A grain value as a diagnostic shows it.
 fn describe_value(v: &Value) -> String {
     match v {
-        Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
         Value::OrderedEnum(e) => e.text().to_string(),
         Value::Int(n) => n.to_string(),
         Value::Real(x) => x.to_string(),
@@ -1000,7 +1000,7 @@ fn decode(
         return Ok(Value::Missing);
     }
     match ty {
-        ColumnType::String => cell.as_str().map(|s| Value::String(s.to_string())),
+        ColumnType::Text => cell.as_str().map(|s| Value::Text(s.to_string())),
         ColumnType::Date => cell.as_str().map(|s| Value::Date(s.to_string())),
         ColumnType::Instant => cell.as_str().map(|s| Value::Instant(s.to_string())),
         ColumnType::Enum { .. } => cell.as_str().map(|s| Value::Enum(s.to_string())),
@@ -1018,7 +1018,7 @@ fn decode(
 fn encode(value: &Value) -> rusqlite::types::Value {
     use rusqlite::types::Value as Sql;
     match value {
-        Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
+        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Sql::Text(s.clone())
         }
         // Stored as its text: the order is the type's, not the storage's
@@ -1116,7 +1116,7 @@ pub fn create_key_index_sql(shape: &TableShape) -> Option<String> {
 
 fn column_type_sql(ty: &ColumnType, col: &str) -> String {
     match ty {
-        ColumnType::String => "TEXT".to_string(),
+        ColumnType::Text => "TEXT".to_string(),
         ColumnType::Int => "INTEGER".to_string(),
         // A dimensioned column stores its base-unit magnitude (ADR 0026).
         ColumnType::Real | ColumnType::Quantity(_) => "REAL".to_string(),
@@ -1163,11 +1163,11 @@ mod tests {
     }
 
     const PERSONS: &str = r#"
-        unit Person { id: string }
+        unit Person { id: text }
         store persons {
           unit { Person }
           attr { birthdate: date }
-          attr { last_name: string }
+          attr { last_name: text }
         }
     "#;
 
@@ -1184,11 +1184,11 @@ mod tests {
     fn optional_column_is_nullable() {
         // A `?` attribute is nullable; total columns keep `NOT NULL` (ADR 0010).
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             store persons {
               unit { Person }
-              attr { last_name: string? }
-              attr { status: string }
+              attr { last_name: text? }
+              attr { status: text }
             }
         "#;
         let sql = create_table_sql(&schema(src, "persons").shape());
@@ -1210,7 +1210,7 @@ mod tests {
     }
 
     const BAG_READINGS: &str = r#"
-        unit Machine { id: string }
+        unit Machine { id: text }
         store readings {
           unit { Machine }
           attr* { kelvin: real }
@@ -1265,9 +1265,9 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec![Value::String("m1".into()), Value::Real(300.0)],
-                vec![Value::String("m1".into()), Value::Real(301.5)],
-                vec![Value::String("m2".into()), Value::Real(299.0)],
+                vec![Value::Text("m1".into()), Value::Real(300.0)],
+                vec![Value::Text("m1".into()), Value::Real(301.5)],
+                vec![Value::Text("m2".into()), Value::Real(299.0)],
             ]
         );
     }
@@ -1275,7 +1275,7 @@ mod tests {
     #[test]
     fn create_table_sql_for_enum_has_check() {
         let src = r#"
-            unit U { id: string }
+            unit U { id: text }
             enum Status { "active" "inactive" }
             store s { unit { U } attr { status: Status } }
         "#;
@@ -1284,11 +1284,11 @@ mod tests {
     }
 
     const COMPOUND: &str = r#"
-        unit Person { id: string }
-        unit Department { code: string }
+        unit Person { id: text }
+        unit Department { code: text }
         unit Course {
           department: Department
-          name: string
+          name: text
           year: int
         }
         unit Enrollment {
@@ -1371,7 +1371,7 @@ mod tests {
     #[test]
     fn enum_check_constraint_is_enforced() {
         let src = r#"
-            unit U { id: string }
+            unit U { id: text }
             enum Status { "active" "inactive" }
             store s { unit { U } attr { status: Status } }
         "#;
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn scan_decodes_typed_rows_in_key_order() {
         let src = r#"
-            unit Machine { id: string }
+            unit Machine { id: text }
             enum Status { "ok" "bad" }
             store readings {
               unit { Machine }
@@ -1404,7 +1404,7 @@ mod tests {
                 flag: bool
                 at: date
                 status: Status
-                note: string?
+                note: text?
               }
             }
         "#;
@@ -1423,16 +1423,16 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Int(1),
                     Value::Real(20.5),
                     Value::Bool(true),
                     Value::Date("2026-07-01".into()),
                     Value::Enum("ok".into()),
-                    Value::String("fine".into()),
+                    Value::Text("fine".into()),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Int(2),
                     Value::Real(21.5),
                     Value::Bool(false),
@@ -1456,9 +1456,9 @@ mod tests {
         let mut db = SqliteBackend::open_in_memory().unwrap();
 
         let first = vec![vec![
-            Value::String("a".into()),
+            Value::Text("a".into()),
             Value::Date("2000-01-01".into()),
-            Value::String("x".into()),
+            Value::Text("x".into()),
         ]];
         assert!(db.materialize_view(&shape, "d", &first, 1).unwrap());
         assert_eq!(db.scan(&shape).unwrap(), first);
@@ -1466,14 +1466,14 @@ mod tests {
         // A second materialization replaces, not accumulates.
         let second = vec![
             vec![
-                Value::String("b".into()),
+                Value::Text("b".into()),
                 Value::Date("2001-01-01".into()),
-                Value::String("y".into()),
+                Value::Text("y".into()),
             ],
             vec![
-                Value::String("c".into()),
+                Value::Text("c".into()),
                 Value::Date("2002-01-01".into()),
-                Value::String("z".into()),
+                Value::Text("z".into()),
             ],
         ];
         assert!(db.materialize_view(&shape, "d", &second, 2).unwrap());
@@ -1483,7 +1483,7 @@ mod tests {
     // --- the write path (`05-ingestion.md`, ADR 0034) ---------------------
 
     const FLEET: &str = r#"
-        unit Machine { serial: string }
+        unit Machine { serial: text }
         unit Reading { machine: Machine  at: date }
         store machines {
           unit { Machine }
@@ -1528,7 +1528,7 @@ mod tests {
             .apply(
                 &shapes[0],
                 &Delta::appending(vec![vec![
-                    Value::String("m-01".into()),
+                    Value::Text("m-01".into()),
                     Value::Date("2026-07-31".into()),
                     Value::Real(300.0),
                 ]]),
@@ -1557,7 +1557,7 @@ mod tests {
             .apply(
                 machines,
                 &Delta::appending(vec![vec![
-                    Value::String("m-01".into()),
+                    Value::Text("m-01".into()),
                     Value::Date("2026-01-05".into()),
                 ]]),
             )
@@ -1566,12 +1566,12 @@ mod tests {
 
         let rows = vec![
             vec![
-                Value::String("m-01".into()),
+                Value::Text("m-01".into()),
                 Value::Date("2026-07-30".into()),
                 Value::Real(300.0),
             ],
             vec![
-                Value::String("m-01".into()),
+                Value::Text("m-01".into()),
                 Value::Date("2026-07-31".into()),
                 Value::Real(312.5),
             ],
@@ -1588,10 +1588,7 @@ mod tests {
     #[test]
     fn a_singletons_target_rejects_a_repeated_key() {
         let (mut db, shapes) = opened(FLEET, &["machines"]);
-        let row = vec![
-            Value::String("m-01".into()),
-            Value::Date("2026-01-05".into()),
-        ];
+        let row = vec![Value::Text("m-01".into()), Value::Date("2026-01-05".into())];
         // A key repeated within one batch is a duplicate (ADR 0001).
         let err = db
             .apply(
@@ -1627,13 +1624,13 @@ mod tests {
         // ADR 0022: a bag holds many observations per entity, so the same
         // key twice is the point rather than an error.
         let src = r#"
-            unit Machine { serial: string }
+            unit Machine { serial: text }
             registry pings { unit { Machine } attr* { latency_ms: int } }
         "#;
         let (mut db, shapes) = opened(src, &["pings"]);
         let rows = vec![
-            vec![Value::String("m-01".into()), Value::Int(12)],
-            vec![Value::String("m-01".into()), Value::Int(15)],
+            vec![Value::Text("m-01".into()), Value::Int(12)],
+            vec![Value::Text("m-01".into()), Value::Int(15)],
         ];
         assert_eq!(
             db.apply(&shapes[0], &Delta::appending(rows.clone()))
@@ -1652,7 +1649,7 @@ mod tests {
         db.apply(
             &shapes[0],
             &Delta::appending(vec![vec![
-                Value::String("m-01".into()),
+                Value::Text("m-01".into()),
                 Value::Date("2026-01-05".into()),
             ]]),
         )
@@ -1661,12 +1658,12 @@ mod tests {
             &shapes[1],
             &Delta::appending(vec![
                 vec![
-                    Value::String("m-01".into()),
+                    Value::Text("m-01".into()),
                     Value::Date("2026-07-30".into()),
                     Value::Real(300.0),
                 ],
                 vec![
-                    Value::String("ghost".into()),
+                    Value::Text("ghost".into()),
                     Value::Date("2026-07-31".into()),
                     Value::Real(312.5),
                 ],
@@ -1679,10 +1676,7 @@ mod tests {
     #[test]
     fn deletes_remove_matching_rows() {
         let (mut db, shapes) = opened(FLEET, &["machines"]);
-        let row = vec![
-            Value::String("m-01".into()),
-            Value::Date("2026-01-05".into()),
-        ];
+        let row = vec![Value::Text("m-01".into()), Value::Date("2026-01-05".into())];
         db.apply(&shapes[0], &Delta::appending(vec![row.clone()]))
             .unwrap();
         let applied = db
@@ -1717,7 +1711,7 @@ mod tests {
     fn lateness_rejects_a_late_batch_whole() {
         let src = r#"
             import si
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -1730,7 +1724,7 @@ mod tests {
         db.ensure_store(&schema).expect("create");
         let row = |m: &str, at: &str| -> Row {
             vec![
-                Value::String(m.into()),
+                Value::Text(m.into()),
                 Value::Instant(at.into()),
                 Value::Real(300.0),
             ]
@@ -1793,7 +1787,7 @@ mod tests {
     fn a_declared_floor_raises_every_grain() {
         let src = r#"
             import si
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -1806,7 +1800,7 @@ mod tests {
         db.ensure_store(&schema).expect("create");
         let row = |m: &str, at: &str| -> Row {
             vec![
-                Value::String(m.into()),
+                Value::Text(m.into()),
                 Value::Instant(at.into()),
                 Value::Real(300.0),
             ]
@@ -1889,9 +1883,9 @@ mod tests {
 
     fn person(id: &str, name: &str) -> Row {
         vec![
-            Value::String(id.into()),
+            Value::Text(id.into()),
             Value::Date("1990-01-01".into()),
-            Value::String(name.into()),
+            Value::Text(name.into()),
         ]
     }
 
@@ -2041,12 +2035,12 @@ mod tests {
             ..shape.clone()
         };
         assert!(
-            db.materialize_view(&narrower, "d3", &[vec![Value::String("p9".into())]], 1)
+            db.materialize_view(&narrower, "d3", &[vec![Value::Text("p9".into())]], 1)
                 .unwrap()
         );
         assert_eq!(
             db.scan(&narrower).unwrap(),
-            vec![vec![Value::String("p9".into())]]
+            vec![vec![Value::Text("p9".into())]]
         );
         assert_eq!(db.view_position("persons").unwrap(), Some(1));
     }
@@ -2054,7 +2048,7 @@ mod tests {
     #[test]
     fn the_guard_creates_then_verifies_then_refuses_a_changed_store() {
         let src = r#"
-            unit Person { id: string }
+            unit Person { id: text }
             enum Mood { "x" "y" }
             store persons {
               unit { Person }
@@ -2112,7 +2106,7 @@ mod tests {
         // A changed order would silently change the meaning of every
         // comparison over the stored data, so it is a store change.
         let src = r#"
-            unit Ticket { id: string }
+            unit Ticket { id: text }
             enum Severity ordered { "low" "medium" "high" }
             store tickets {
               unit { Ticket }

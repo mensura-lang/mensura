@@ -20,7 +20,7 @@
 import si
 
 unit MeterRead {
-  machine_id: string
+  machine_id: text
   read_at:    instant
 }
 

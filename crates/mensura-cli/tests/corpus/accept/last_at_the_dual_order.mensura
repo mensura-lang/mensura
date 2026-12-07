@@ -22,7 +22,7 @@
 // The parentheses are load-bearing: `last desc taken_at` flattens to two
 // arguments, which is `reject/last_desc_needs_parens.mensura`.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 

@@ -11,7 +11,7 @@
 import si
 
 unit Sample {
-  machine_id: string
+  machine_id: text
   day:        date
 }
 

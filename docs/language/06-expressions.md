@@ -320,7 +320,7 @@ Three things are never a cast:
 
 - **Dimensions.**  A quantity is made with `x * si.km` and read as a
   number with `d / si.km` (`11-physical-units.md`).
-- **Text.**  Converting to or from `string` is the job of a
+- **Text.**  Converting to or from `text` is the job of a
   format-and-parse pair, not yet specified.  The name `parse` is kept
   for it; today it is unknown.
 - **`bool` to `int`.**  Counting true values is `bag.count_true` and

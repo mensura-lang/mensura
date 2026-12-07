@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_clean_block_becomes_highlighted_html() {
-        let md = "Intro\n\n```mensura\nunit U { id: string }\n```\n\nOutro";
+        let md = "Intro\n\n```mensura\nunit U { id: text }\n```\n\nOutro";
         let out = rewrite_markdown(md).unwrap();
         // Surrounding prose is preserved.
         assert!(out.starts_with("Intro\n\n<pre class=\"mensura\">"));
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn angle_brackets_in_source_are_escaped() {
         // A resolve error is fine here; we only check escaping, so ignore it.
-        let md = "```mensura,ignore\nunit U { id: string } // a < b & c > d\n```";
+        let md = "```mensura,ignore\nunit U { id: text } // a < b & c > d\n```";
         let out = rewrite_markdown(md).unwrap();
         assert!(out.contains("a &lt; b &amp; c &gt; d"));
         assert!(!out.contains("a < b & c > d"));

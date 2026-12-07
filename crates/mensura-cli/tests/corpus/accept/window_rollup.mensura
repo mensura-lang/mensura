@@ -28,7 +28,7 @@ import series
 import si
 
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 

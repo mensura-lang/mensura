@@ -158,7 +158,7 @@ pub struct EnumDecl {
 
 /// A `name: type` pair: a unit key field, or an `attr` attribute of a
 /// store or shape.  The name may be backtick-quoted and, in a shape, may
-/// interpolate `string` parameters; a plain identifier is a single literal
+/// interpolate `text` parameters; a plain identifier is a single literal
 /// [`NameSeg`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
@@ -238,7 +238,7 @@ pub struct ShapeRef {
 
 /// One positional argument in a conformance reference.  Its form picks the
 /// parameter kind it can fill: a bare identifier for a `Unit` parameter, a
-/// string literal for a `string` parameter.
+/// string literal for a `text` parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeArg {
     Unit(Ident),
@@ -274,7 +274,7 @@ pub struct ShapeDecl {
 }
 
 /// A shape parameter `name: Kind`.  The parser leaves `kind` as the raw
-/// annotation identifier (`Unit`, `string`, ...); the resolver gives it
+/// annotation identifier (`Unit`, `text`, ...); the resolver gives it
 /// meaning.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeParam {
@@ -334,7 +334,7 @@ pub struct DomainEntry {
 
 /// A type expression in a field, attribute, ascription, or alias body.
 ///
-/// The common case is a single identifier: a primitive name (`string`,
+/// The common case is a single identifier: a primitive name (`text`,
 /// `real`, ...), a unit reference, or a named `enum`; the resolver decides
 /// which it is.  The remaining forms are the type-level expression grammar
 /// of `docs/language/11-physical-units.md` (ADR 0026): a dimension (or
@@ -386,7 +386,7 @@ impl TypeExpr {
     }
 
     /// The lone identifier when this type is a plain named type
-    /// (`string`, `MyEnum`, ...), else `None`.
+    /// (`text`, `MyEnum`, ...), else `None`.
     pub fn named(&self) -> Option<&Ident> {
         match &self.kind {
             TypeKind::Named(id) => Some(id),

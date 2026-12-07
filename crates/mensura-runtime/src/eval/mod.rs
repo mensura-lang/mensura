@@ -276,7 +276,7 @@ fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
     match v {
         Value::Int(i) => Ok(KeyVal::Int(*i)),
         Value::Bool(b) => Ok(KeyVal::Bool(*b)),
-        Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
+        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Ok(KeyVal::Text(s.clone()))
         }
         // A key is identified by equality, which is the text.
@@ -621,7 +621,7 @@ mod tests {
 
     const MACHINES: &str = r#"
         import bag
-        unit Machine { id: string }
+        unit Machine { id: text }
         enum MachineStatus { "operational" "degraded" "failure" }
         store machines {
           unit { Machine }
@@ -635,7 +635,7 @@ mod tests {
 
     fn machine(id: &str, status: &str, hours: i64, last: Option<&str>) -> Row {
         vec![
-            Value::String(id.into()),
+            Value::Text(id.into()),
             Value::Enum(status.into()),
             Value::Int(hours),
             last.map_or(Value::Missing, |d| Value::Date(d.into())),
@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m2".into()),
+                Value::Text("m2".into()),
                 Value::Int(20),
                 Value::Missing,
                 Value::Enum("degraded".into()),
@@ -726,7 +726,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Int(21),
                 Value::Missing,
                 Value::Enum("degraded".into()),
@@ -760,13 +760,13 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Int(20),
                     Value::Missing,
                     Value::Bool(true),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Int(10),
                     Value::Date("2026-01-01".into()),
                     Value::Bool(false),
@@ -788,7 +788,7 @@ mod tests {
             vec![machine("m1", "degraded", 20, None)],
         );
         let m1 = vec![
-            Value::String("m1".into()),
+            Value::Text("m1".into()),
             Value::Int(20),
             Value::Missing,
             Value::Enum("degraded".into()),
@@ -816,14 +816,14 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Bool(true),
                     Value::Int(20),
                     Value::Missing,
                     Value::Enum("degraded".into()),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Bool(false),
                     Value::Int(10),
                     Value::Missing,
@@ -857,14 +857,14 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Bool(false),
                     Value::Bool(true),
                     Value::Bool(false),
                     Value::Bool(true),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Missing,
                     Value::Missing,
                     Value::Missing,
@@ -881,23 +881,23 @@ mod tests {
         // ADR 0039.
         let rows = eval_over(
             r#"
-                unit K { id: string }
+                unit K { id: text }
                 store counts { unit { K } attr { n: int? } }
             "#,
             r#"view reals { counts |> flat_map |_, r| (.x = cast[real] r.n) }"#,
             &[(
                 "counts",
                 vec![
-                    vec![Value::String("k1".into()), Value::Int(3)],
-                    vec![Value::String("k2".into()), Value::Missing],
+                    vec![Value::Text("k1".into()), Value::Int(3)],
+                    vec![Value::Text("k2".into()), Value::Missing],
                 ],
             )],
         );
         assert_eq!(
             rows,
             vec![
-                vec![Value::String("k1".into()), Value::Real(3.0)],
-                vec![Value::String("k2".into()), Value::Missing],
+                vec![Value::Text("k1".into()), Value::Real(3.0)],
+                vec![Value::Text("k2".into()), Value::Missing],
             ]
         );
     }
@@ -961,7 +961,7 @@ mod tests {
         // cast yields missing, and a total one an int.
         let rows = eval_over(
             r#"
-                unit K { id: string }
+                unit K { id: text }
                 store levels { unit { K } attr { x: real } }
             "#,
             r#"view ints {
@@ -975,8 +975,8 @@ mod tests {
             &[(
                 "levels",
                 vec![
-                    vec![Value::String("a".into()), Value::Real(2.5)],
-                    vec![Value::String("b".into()), Value::Real(-3.0)],
+                    vec![Value::Text("a".into()), Value::Real(2.5)],
+                    vec![Value::Text("b".into()), Value::Real(-3.0)],
                 ],
             )],
         );
@@ -985,14 +985,14 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("a".into()),
+                    Value::Text("a".into()),
                     Value::Real(2.0),
                     Value::Int(2),
                     Value::Missing,
                     Value::Int(3),
                 ],
                 vec![
-                    Value::String("b".into()),
+                    Value::Text("b".into()),
                     Value::Real(-3.0),
                     Value::Int(-3),
                     Value::Int(-3),
@@ -1006,13 +1006,13 @@ mod tests {
     fn cast_out_of_range_fails_the_view() {
         let err = try_eval_over(
             r#"
-                unit K { id: string }
+                unit K { id: text }
                 store levels { unit { K } attr { x: real } }
             "#,
             r#"view ints { levels |> flat_map |_, r| (.n = cast[int, trunc] r.x) }"#,
             &[(
                 "levels",
-                vec![vec![Value::String("a".into()), Value::Real(1e19)]],
+                vec![vec![Value::Text("a".into()), Value::Real(1e19)]],
             )],
         )
         .expect_err("out of range");
@@ -1044,15 +1044,11 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Bool(false),
                     Value::Date("2026-01-01".into()),
                 ],
-                vec![
-                    Value::String("m2".into()),
-                    Value::Bool(true),
-                    Value::Missing,
-                ],
+                vec![Value::Text("m2".into()), Value::Bool(true), Value::Missing,],
             ]
         );
     }
@@ -1072,16 +1068,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec![
-                    Value::String("m1".into()),
-                    Value::Bool(false),
-                    Value::Int(20)
-                ],
-                vec![
-                    Value::String("m2".into()),
-                    Value::Bool(true),
-                    Value::Int(40)
-                ],
+                vec![Value::Text("m1".into()), Value::Bool(false), Value::Int(20)],
+                vec![Value::Text("m2".into()), Value::Bool(true), Value::Int(40)],
             ]
         );
     }
@@ -1098,7 +1086,7 @@ mod tests {
                 machine("m2", "degraded", 20, None),
             ],
         );
-        assert_eq!(rows, vec![vec![Value::String("m2".into()), Value::Int(20)]]);
+        assert_eq!(rows, vec![vec![Value::Text("m2".into()), Value::Int(20)]]);
     }
 
     #[test]
@@ -1128,8 +1116,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec![Value::Int(10), Value::String("m1".into()), Value::Int(10)],
-                vec![Value::Int(20), Value::String("m2".into()), Value::Int(20)],
+                vec![Value::Int(10), Value::Text("m1".into()), Value::Int(10)],
+                vec![Value::Int(20), Value::Text("m2".into()), Value::Int(20)],
             ]
         );
     }
@@ -1155,13 +1143,13 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Int(2),
                     Value::Int(20),
                     Value::Int(10)
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Int(2),
                     Value::Int(40),
                     Value::Int(20)
@@ -1188,7 +1176,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Int(10),
                 Value::Int(20),
             ]]
@@ -1213,7 +1201,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Int(10),
                 Value::Int(200),
                 Value::Int(20),
@@ -1232,7 +1220,7 @@ mod tests {
                }"#,
             vec![machine("m1", "operational", 10, None)],
         );
-        assert_eq!(rows, vec![vec![Value::String("m1".into()), Value::Int(40)]]);
+        assert_eq!(rows, vec![vec![Value::Text("m1".into()), Value::Int(40)]]);
     }
 
     #[test]
@@ -1249,8 +1237,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec![Value::String("m1".into()), Value::Int(30)],
-                vec![Value::String("m1".into()), Value::Int(30)],
+                vec![Value::Text("m1".into()), Value::Int(30)],
+                vec![Value::Text("m1".into()), Value::Int(30)],
             ]
         );
     }
@@ -1268,11 +1256,7 @@ mod tests {
         );
         assert_eq!(
             rows,
-            vec![vec![
-                Value::String("m1".into()),
-                Value::Int(2),
-                Value::Int(2)
-            ]]
+            vec![vec![Value::Text("m1".into()), Value::Int(2), Value::Int(2)]]
         );
     }
 
@@ -1297,7 +1281,7 @@ mod tests {
         // By name: known, n, spelled.
         let row = |id: &str, known: i64| {
             vec![
-                Value::String(id.into()),
+                Value::Text(id.into()),
                 Value::Int(known),
                 Value::Int(1),
                 Value::Int(known),
@@ -1329,7 +1313,7 @@ mod tests {
         // By name: long, long_true, serviced, spelled.
         let row = |id: &str, long: i64, serviced: i64| {
             vec![
-                Value::String(id.into()),
+                Value::Text(id.into()),
                 Value::Int(long),
                 Value::Int(long),
                 Value::Int(serviced),
@@ -1358,7 +1342,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Int(15),
                 Value::Int(10),
                 Value::Int(10),
@@ -1374,19 +1358,19 @@ mod tests {
         import bag
         import series
         enum Severity ordered { "low" "medium" "high" }
-        unit Report { team: string  id: string }
+        unit Report { team: text  id: text }
         registry reports {
           unit { Report }
-          attr { severity: Severity  note: string }
+          attr { severity: Severity  note: text }
         }
     "#;
 
     fn report(team: &str, id: &str, severity: &str, note: &str) -> Row {
         vec![
-            Value::String(team.into()),
-            Value::String(id.into()),
+            Value::Text(team.into()),
+            Value::Text(id.into()),
             Value::Enum(severity.into()),
-            Value::String(note.into()),
+            Value::Text(note.into()),
         ]
     }
 
@@ -1417,7 +1401,7 @@ mod tests {
             &reports(),
         );
         let e = |s: &str| Value::Enum(s.into());
-        let t = |s: &str| Value::String(s.into());
+        let t = |s: &str| Value::Text(s.into());
         // Canonical order: the key (id, team), then by name: above, capped,
         // floored, serious.  The enum results leave the evaluator as their
         // variant text.
@@ -1463,7 +1447,7 @@ mod tests {
     #[test]
     fn an_ordered_enum_reduces_scans_and_picks_by_declaration_position() {
         let e = |s: &str| Value::Enum(s.into());
-        let t = |s: &str| Value::String(s.into());
+        let t = |s: &str| Value::Text(s.into());
         // `bag.max`/`bag.min`: text order would give "medium" and "high".
         let extremes = eval_over(
             REPORTS,
@@ -1547,8 +1531,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec![Value::String("m1".into()), Value::Real(10.0)],
-                vec![Value::String("m1".into()), Value::Real(10.0)],
+                vec![Value::Text("m1".into()), Value::Real(10.0)],
+                vec![Value::Text("m1".into()), Value::Real(10.0)],
             ]
         );
     }
@@ -1571,9 +1555,9 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                &Value::String("m1".into()),
-                &Value::String("m2".into()),
-                &Value::String("m3".into()),
+                &Value::Text("m1".into()),
+                &Value::Text("m2".into()),
+                &Value::Text("m3".into()),
             ]
         );
         assert_eq!(rows.len(), 3);
@@ -1600,7 +1584,7 @@ mod tests {
                  hit
                }"#,
         );
-        assert_eq!(matching, vec![Value::String("m1".into())]);
+        assert_eq!(matching, vec![Value::Text("m1".into())]);
         let rest = split_side_ids(
             r#"view rest {
                  let (_, miss) = machines |> split |k| k.id == "m1";
@@ -1609,7 +1593,7 @@ mod tests {
         );
         assert_eq!(
             rest,
-            vec![Value::String("m2".into()), Value::String("m3".into())]
+            vec![Value::Text("m2".into()), Value::Text("m3".into())]
         );
     }
 
@@ -1623,7 +1607,7 @@ mod tests {
                  hit
                }"#,
         );
-        assert_eq!(ids, vec![Value::String("m1".into())]);
+        assert_eq!(ids, vec![Value::Text("m1".into())]);
     }
 
     #[test]
@@ -1638,16 +1622,16 @@ mod tests {
     }
 
     const FLEET: &str = r#"
-        unit Machine { id: string }
-        unit Site { code: string }
+        unit Machine { id: text }
+        unit Site { code: text }
         store sites {
           unit { Site }
-          attr { region: string }
+          attr { region: text }
         }
         store machines {
           unit { Machine }
           attr {
-            site: string
+            site: text
             hours: int
           }
         }
@@ -1657,22 +1641,19 @@ mod tests {
         vec![
             (
                 "sites",
-                vec![vec![
-                    Value::String("s1".into()),
-                    Value::String("north".into()),
-                ]],
+                vec![vec![Value::Text("s1".into()), Value::Text("north".into())]],
             ),
             (
                 "machines",
                 vec![
                     vec![
-                        Value::String("m1".into()),
-                        Value::String("s1".into()),
+                        Value::Text("m1".into()),
+                        Value::Text("s1".into()),
                         Value::Int(10),
                     ],
                     vec![
-                        Value::String("m2".into()),
-                        Value::String("sX".into()),
+                        Value::Text("m2".into()),
+                        Value::Text("sX".into()),
                         Value::Int(20),
                     ],
                 ],
@@ -1692,16 +1673,16 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Int(10),
-                    Value::String("north".into()),
-                    Value::String("s1".into()),
+                    Value::Text("north".into()),
+                    Value::Text("s1".into()),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Int(20),
                     Value::Missing,
-                    Value::String("sX".into()),
+                    Value::Text("sX".into()),
                 ],
             ]
         );
@@ -1710,44 +1691,44 @@ mod tests {
     #[test]
     fn lookup_by_a_composite_key_and_by_a_reference() {
         let stores = r#"
-            unit Site { code: string }
-            unit Slot { code: string  day: int }
+            unit Site { code: text }
+            unit Slot { code: text  day: int }
             unit Visit { site: Site  day: int }
-            store sites { unit { Site }  attr { region: string } }
+            store sites { unit { Site }  attr { region: text } }
             store slots { unit { Slot }  attr { crew: int } }
             store visits {
               unit { Visit }
               domain { site: sites }
-              attr { note: string }
+              attr { note: text }
             }
         "#;
         let data = vec![
             (
                 "sites",
                 vec![
-                    vec![Value::String("s1".into()), Value::String("north".into())],
-                    vec![Value::String("s2".into()), Value::String("south".into())],
+                    vec![Value::Text("s1".into()), Value::Text("north".into())],
+                    vec![Value::Text("s2".into()), Value::Text("south".into())],
                 ],
             ),
             (
                 "slots",
                 vec![
-                    vec![Value::String("s1".into()), Value::Int(1), Value::Int(3)],
-                    vec![Value::String("s1".into()), Value::Int(2), Value::Int(5)],
+                    vec![Value::Text("s1".into()), Value::Int(1), Value::Int(3)],
+                    vec![Value::Text("s1".into()), Value::Int(2), Value::Int(5)],
                 ],
             ),
             (
                 "visits",
                 vec![
                     vec![
-                        Value::String("s1".into()),
+                        Value::Text("s1".into()),
                         Value::Int(2),
-                        Value::String("a".into()),
+                        Value::Text("a".into()),
                     ],
                     vec![
-                        Value::String("s2".into()),
+                        Value::Text("s2".into()),
                         Value::Int(1),
-                        Value::String("b".into()),
+                        Value::Text("b".into()),
                     ],
                 ],
             ),
@@ -1765,9 +1746,9 @@ mod tests {
             rows,
             vec![vec![
                 Value::Int(2),
-                Value::String("s1".into()),
+                Value::Text("s1".into()),
                 Value::Int(5),
-                Value::String("a".into()),
+                Value::Text("a".into()),
             ]]
         );
         // A reference is the record of its unit's key.
@@ -1779,7 +1760,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(
             rows.iter()
-                .any(|r| r.contains(&Value::String("south".into())))
+                .any(|r| r.contains(&Value::Text("south".into())))
         );
     }
 
@@ -1791,9 +1772,9 @@ mod tests {
             &fleet_rows(),
         );
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][0], Value::String("m1".into()));
+        assert_eq!(rows[0][0], Value::Text("m1".into()));
         // By name: hours, region, site.
-        assert_eq!(rows[0][2], Value::String("north".into()));
+        assert_eq!(rows[0][2], Value::Text("north".into()));
     }
 
     #[test]
@@ -1802,15 +1783,15 @@ mod tests {
             "{FLEET}
             store site_log {{
               unit {{ Site }}
-              attr* {{ note: string }}
+              attr* {{ note: text }}
             }}"
         );
         let mut data = fleet_rows();
         data.push((
             "site_log",
             vec![
-                vec![Value::String("s1".into()), Value::String("a".into())],
-                vec![Value::String("s1".into()), Value::String("b".into())],
+                vec![Value::Text("s1".into()), Value::Text("a".into())],
+                vec![Value::Text("s1".into()), Value::Text("b".into())],
             ],
         ));
         let rows = eval_over(
@@ -1824,9 +1805,9 @@ mod tests {
         assert_eq!(
             notes,
             vec![
-                (Value::String("m1".into()), Value::String("a".into())),
-                (Value::String("m1".into()), Value::String("b".into())),
-                (Value::String("m2".into()), Value::Missing),
+                (Value::Text("m1".into()), Value::Text("a".into())),
+                (Value::Text("m1".into()), Value::Text("b".into())),
+                (Value::Text("m2".into()), Value::Missing),
             ]
         );
         let total = eval_over(
@@ -1951,7 +1932,7 @@ mod tests {
     /// survives `demote` (ADR 0024).
     const HISTORY: &str = r#"
         unit Sample {
-          machine: string
+          machine: text
           taken_at: date
         }
         store history {
@@ -1969,9 +1950,9 @@ mod tests {
         let rows = eval_over(
             r#"
                 unit Triple {
-                  a: string
-                  b: string
-                  c: string
+                  a: text
+                  b: text
+                  c: text
                 }
                 store t {
                   unit { Triple }
@@ -1982,9 +1963,9 @@ mod tests {
             &[(
                 "t",
                 vec![vec![
-                    Value::String("a1".into()),
-                    Value::String("b1".into()),
-                    Value::String("c1".into()),
+                    Value::Text("a1".into()),
+                    Value::Text("b1".into()),
+                    Value::Text("c1".into()),
                     Value::Int(7),
                 ]],
             )],
@@ -1992,9 +1973,9 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("b1".into()),
-                Value::String("a1".into()),
-                Value::String("c1".into()),
+                Value::Text("b1".into()),
+                Value::Text("a1".into()),
+                Value::Text("c1".into()),
                 Value::Int(7),
             ]]
         );
@@ -2013,7 +1994,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Int(10),
                 Value::Missing,
                 Value::Enum("operational".into()),
@@ -2028,12 +2009,12 @@ mod tests {
         // exactly, column order included.
         let source = vec![
             vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Date("2026-01-01".into()),
                 Value::Real(300.0),
             ],
             vec![
-                Value::String("m1".into()),
+                Value::Text("m1".into()),
                 Value::Date("2026-01-02".into()),
                 Value::Real(302.5),
             ],
@@ -2077,9 +2058,9 @@ mod tests {
         const FLEET: &str = r#"
             import bag
             import si
-            unit Machine { machine_id: string }
+            unit Machine { machine_id: text }
             store machines { unit { Machine } attr { activated: instant } }
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -2121,11 +2102,11 @@ mod tests {
                     "machines",
                     vec![
                         vec![
-                            Value::String("M-07".into()),
+                            Value::Text("M-07".into()),
                             Value::Instant("2026-08-10T10:00:00.000Z".into()),
                         ],
                         vec![
-                            Value::String("M-19".into()),
+                            Value::Text("M-19".into()),
                             Value::Instant("2026-08-10T10:00:00.000Z".into()),
                         ],
                     ],
@@ -2133,7 +2114,7 @@ mod tests {
                 (
                     "readings",
                     vec![vec![
-                        Value::String("M-07".into()),
+                        Value::Text("M-07".into()),
                         Value::Instant("2026-08-10T10:07:31.221Z".into()),
                         Value::Real(351.2),
                     ]],
@@ -2155,28 +2136,28 @@ mod tests {
             rows,
             vec![
                 vec![
-                    Value::String("M-07".into()),
+                    Value::Text("M-07".into()),
                     Value::Instant("2026-08-10T10:00:00.000Z".into()),
                     Value::Int(1),
                     Value::Int(1),
                     Value::Real(351.2),
                 ],
                 vec![
-                    Value::String("M-07".into()),
+                    Value::Text("M-07".into()),
                     Value::Instant("2026-08-10T10:15:00.000Z".into()),
                     Value::Int(0),
                     Value::Int(0),
                     Value::Missing,
                 ],
                 vec![
-                    Value::String("M-19".into()),
+                    Value::Text("M-19".into()),
                     Value::Instant("2026-08-10T10:00:00.000Z".into()),
                     Value::Int(0),
                     Value::Int(0),
                     Value::Missing,
                 ],
                 vec![
-                    Value::String("M-19".into()),
+                    Value::Text("M-19".into()),
                     Value::Instant("2026-08-10T10:15:00.000Z".into()),
                     Value::Int(0),
                     Value::Int(0),
@@ -2210,7 +2191,7 @@ mod tests {
     #[test]
     fn last_keeps_the_maximal_point_row() {
         const HISTORY: &str = r#"
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -2218,7 +2199,7 @@ mod tests {
         "#;
         let reading = |m: &str, at: &str, t: f64| -> Row {
             vec![
-                Value::String(m.into()),
+                Value::Text(m.into()),
                 Value::Instant(at.into()),
                 Value::Real(t),
             ]
@@ -2246,12 +2227,12 @@ mod tests {
                 // The view presents canonical order (ADR 0043 decision 4):
                 // (machine_id, taken_at, temperature).
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Instant("2026-08-10T11:00:00.000Z".into()),
                     Value::Real(305.0),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Instant("2026-08-10T12:00:00.000Z".into()),
                     Value::Real(310.0),
                 ],
@@ -2280,12 +2261,12 @@ mod tests {
             oldest,
             vec![
                 vec![
-                    Value::String("m1".into()),
+                    Value::Text("m1".into()),
                     Value::Instant("2026-08-10T10:00:00.000Z".into()),
                     Value::Real(300.0),
                 ],
                 vec![
-                    Value::String("m2".into()),
+                    Value::Text("m2".into()),
                     Value::Instant("2026-08-10T09:00:00.000Z".into()),
                     Value::Real(295.0),
                 ],
@@ -2303,7 +2284,7 @@ mod tests {
     fn first_and_last_value_bracket_each_fiber() {
         const HISTORY: &str = r#"
             import series
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -2311,7 +2292,7 @@ mod tests {
         "#;
         let reading = |m: &str, at: &str, t: f64| -> Row {
             vec![
-                Value::String(m.into()),
+                Value::Text(m.into()),
                 Value::Instant(at.into()),
                 Value::Real(t),
             ]
@@ -2342,7 +2323,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         let m1: Vec<&Row> = rows
             .iter()
-            .filter(|r| r[0] == Value::String("m1".into()))
+            .filter(|r| r[0] == Value::Text("m1".into()))
             .collect();
         assert_eq!(m1.len(), 3);
         // By name: closing, then opening.
@@ -2354,7 +2335,7 @@ mod tests {
         // last, so the two agree and neither is missing.
         let m2 = rows
             .iter()
-            .find(|r| r[0] == Value::String("m2".into()))
+            .find(|r| r[0] == Value::Text("m2".into()))
             .expect("m2 has a reading");
         assert_eq!(m2[1], Value::Real(310.0));
         assert_eq!(m2[2], Value::Real(310.0));
@@ -2377,7 +2358,7 @@ mod tests {
     fn window_replicates_rows_onto_the_grid() {
         const READINGS: &str = r#"
             import si
-            unit Reading { machine_id: string  taken_at: instant }
+            unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
               attr { temperature: real }
@@ -2386,7 +2367,7 @@ mod tests {
         "#;
         let reading = |m: &str, at: &str, t: f64| -> Row {
             vec![
-                Value::String(m.into()),
+                Value::Text(m.into()),
                 Value::Instant(at.into()),
                 Value::Real(t),
             ]
@@ -2405,7 +2386,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![vec![
-                Value::String("M-07".into()),
+                Value::Text("M-07".into()),
                 Value::Instant("2026-08-10T10:07:31.221Z".into()),
                 Value::Instant("2026-08-10T10:00:00.000Z".into()),
                 Value::Real(351.2),
@@ -2442,7 +2423,7 @@ mod tests {
     const SAMPLES: &str = r#"
         import si
         import stats
-        unit Sample { group: string  id: int }
+        unit Sample { group: text  id: int }
         registry samples {
           unit { Sample }
           attr { x: real  y: real  len: length[real]  n: int }
@@ -2454,7 +2435,7 @@ mod tests {
         let b = [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0), (4.0, 4.0), (5.0, 5.0)];
         let sample = |g: &str, id: i64, x: f64, y: f64| {
             vec![
-                Value::String(g.into()),
+                Value::Text(g.into()),
                 Value::Int(id),
                 Value::Real(x),
                 Value::Real(y),
@@ -2484,7 +2465,7 @@ mod tests {
         );
         rows.into_iter()
             .map(|row| match &row[..] {
-                [Value::String(g), Value::Real(v)] => (g.clone(), *v),
+                [Value::Text(g), Value::Real(v)] => (g.clone(), *v),
                 other => panic!("unexpected row {other:?} for `{expr}`"),
             })
             .collect()
@@ -2567,7 +2548,7 @@ mod tests {
         };
         let rows = || vec![machine("m1", "operational", 10, None)];
         let out = eval(&src("h > 0"), rows());
-        assert_eq!(out, vec![vec![Value::String("m1".into()), Value::Int(10)]]);
+        assert_eq!(out, vec![vec![Value::Text("m1".into()), Value::Int(10)]]);
         // Taken, it fails as it always did.
         let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
             .expect_err("the branch is taken");
@@ -2602,8 +2583,8 @@ mod tests {
             assert_eq!(
                 rows,
                 vec![
-                    vec![Value::String("a".into()), Value::Real(a)],
-                    vec![Value::String("b".into()), Value::Real(b)],
+                    vec![Value::Text("a".into()), Value::Real(a)],
+                    vec![Value::Text("b".into()), Value::Real(b)],
                 ],
                 "{def}"
             );

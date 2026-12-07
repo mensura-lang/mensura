@@ -141,7 +141,7 @@ enum ScalarError {
     Invalid(String),
 }
 
-/// The text of a `string` or enum value as the language holds it: free of
+/// The text of a `text` or enum value as the language holds it: free of
 /// code points unassigned in the pinned Unicode version, and in NFC
 /// (ADR 0054).  Normalizing is not an error: payloads that differ only in
 /// normalization decode to the same value, so to the same row and key.
@@ -161,8 +161,8 @@ fn decode_text(s: &str) -> Result<String, ScalarError> {
 fn decode_scalar(scalar: &Scalar, ty: &ColumnType) -> Result<Value, ScalarError> {
     use ScalarError::{Expected, Invalid};
     match ty {
-        ColumnType::String => match scalar {
-            Scalar::Text(s) => decode_text(s).map(Value::String),
+        ColumnType::Text => match scalar {
+            Scalar::Text(s) => decode_text(s).map(Value::Text),
             _ => Err(Expected("a string")),
         },
         ColumnType::Int => match scalar {
@@ -287,7 +287,7 @@ pub fn encode_rows(table: &TableShape, rows: &[Row]) -> serde_json::Value {
 fn encode_value(value: &Value) -> serde_json::Value {
     use serde_json::Value as Json;
     match value {
-        Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
+        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
             Json::String(s.clone())
         }
         Value::OrderedEnum(e) => Json::String(e.text().to_string()),
@@ -331,7 +331,7 @@ mod tests {
     }
 
     const EVERY_TYPE: &str = r#"
-        unit K { id: string }
+        unit K { id: text }
         enum Status { "ok" "bad" }
         registry rows {
           unit { K }
@@ -342,7 +342,7 @@ mod tests {
             day:    date
             at:     instant
             status: Status
-            note:   string?
+            note:   text?
           }
         }
     "#;
@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(
             row,
             vec![
-                Value::String("k-1".into()),
+                Value::Text("k-1".into()),
                 Value::Int(3),
                 Value::Real(0.5),
                 Value::Bool(true),
@@ -410,7 +410,7 @@ mod tests {
                 // (ADR 0036 decision 7).
                 Value::Instant("2026-07-31T08:07:31.221Z".into()),
                 Value::Enum("ok".into()),
-                Value::String("hi".into()),
+                Value::Text("hi".into()),
             ]
         );
     }
@@ -483,11 +483,11 @@ mod tests {
     }
 
     const ACCENTED: &str = "
-        unit Shop { name: string }
+        unit Shop { name: text }
         enum Kind { \"caf\u{e9}\" \"bar\" }
         registry shops {
           unit { Shop }
-          attr { kind: Kind  note: string? }
+          attr { kind: Kind  note: text? }
         }
     ";
 
@@ -505,7 +505,7 @@ mod tests {
         let decomposed = decode_record(&s, &shop("Jose\u{301}", "cafe\u{301}"), 2).unwrap();
         assert_eq!(composed, decomposed);
         // The key column holds the composed spelling.
-        assert_eq!(composed[0], Value::String("Jos\u{e9}".into()));
+        assert_eq!(composed[0], Value::Text("Jos\u{e9}".into()));
         assert_eq!(composed[1], Value::Enum("caf\u{e9}".into()));
     }
 
@@ -530,7 +530,7 @@ mod tests {
     fn a_private_use_code_point_is_accepted() {
         let s = schema(ACCENTED, "shops");
         let row = decode_record(&s, &shop("\u{E000}\u{F0000}", "bar"), 1).unwrap();
-        assert_eq!(row[0], Value::String("\u{E000}\u{F0000}".into()));
+        assert_eq!(row[0], Value::Text("\u{E000}\u{F0000}".into()));
     }
 
     #[test]
@@ -569,13 +569,13 @@ mod tests {
         // ADR 0032: a flattened unit-reference field is one column named by
         // its access path, and the payload uses that same name.
         let src = r#"
-            unit Machine { serial: string }
+            unit Machine { serial: text }
             unit Event { machine: Machine  at: date }
             store machines { unit { Machine } attr { commissioned: date } }
             registry events {
               unit { Event }
               domain { machine: machines }
-              attr { note: string }
+              attr { note: text }
             }
         "#;
         let s = schema(src, "events");
@@ -587,9 +587,9 @@ mod tests {
         assert_eq!(
             decode_record(&s, &r, 1).expect("decodes"),
             vec![
-                Value::String("m-01".into()),
+                Value::Text("m-01".into()),
                 Value::Date("2026-07-31".into()),
-                Value::String("swap".into()),
+                Value::Text("swap".into()),
             ]
         );
     }
@@ -604,7 +604,7 @@ mod tests {
 ";
         let rows = decode_jsonl(&s, src).expect("decodes");
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0][0], Value::String("k-1".into()));
+        assert_eq!(rows[0][0], Value::Text("k-1".into()));
         assert_eq!(rows[0][7], Value::Missing);
         assert_eq!(rows[1][6], Value::Enum("bad".into()));
     }

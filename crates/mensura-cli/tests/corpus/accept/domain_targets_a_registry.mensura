@@ -3,7 +3,7 @@
 // singletons registry has a per-key row for the reference to land on
 // (ADR 0033 decision 5).
 unit Machine {
-  serial: string
+  serial: text
 }
 
 unit Alert {

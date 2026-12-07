@@ -2,7 +2,7 @@
 
 Every data tool tracks a *schema*: the names of the columns and the type of
 each value.  pandas, Polars, the tidyverse, and SQL all agree on that much, and
-it is enough to catch a misspelled column or a string added to an integer.
+it is enough to catch a misspelled column or text added to an integer.
 
 Mensura tracks the schema too, but the schema is the least interesting part of
 a table's type.  A Mensura table is the indexed table of the design notes: a
@@ -173,7 +173,7 @@ this demand that their two tables be disjoint.  The first line already works:
 lineage that makes them disjoint.
 
 ```mensura
-unit Enrollment { student: string }
+unit Enrollment { student: text }
 store enrollments { unit { Enrollment } attr { grade: real } }
 
 view training_set {

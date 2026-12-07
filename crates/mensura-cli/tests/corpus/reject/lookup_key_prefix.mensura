@@ -2,12 +2,12 @@
 // whole key.  Naming only `code` would match every slot of a site and turn
 // the result into a bag behind a missing field; `demote day` on `slots`
 // first is the explicit form, and the diagnostic says so.
-unit Site { code: string }
-unit Slot { code: string  day: int }
+unit Site { code: text }
+unit Slot { code: text  day: int }
 
 store sites {
   unit { Site }
-  attr { region: string }
+  attr { region: text }
 }
 
 store slots {

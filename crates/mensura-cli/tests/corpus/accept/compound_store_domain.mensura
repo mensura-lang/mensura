@@ -3,16 +3,16 @@
 // the key flattens to `student.id`, `course.department.code`, `course.name`,
 // `course.year`, and each direct unit-reference field resolves in `domain`.
 unit Person {
-  id: string
+  id: text
 }
 
 unit Department {
-  code: string
+  code: text
 }
 
 unit Course {
   department: Department
-  name: string
+  name: text
   year: int
 }
 
@@ -28,7 +28,7 @@ store students {
 
 store departments {
   unit { Department }
-  attr { name: string }
+  attr { name: text }
 }
 
 store courses {
@@ -44,7 +44,7 @@ store student_grades {
     course:  courses
   }
   attr {
-    class_id: string
+    class_id: text
     grade:    real
   }
 }

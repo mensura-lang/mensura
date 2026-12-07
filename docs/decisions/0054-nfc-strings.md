@@ -5,7 +5,9 @@
 Accepted.  Touches the ingestion decoder (`crates/mensura-runtime`,
 `ingest`), the lexer's string literals (`crates/mensura-syntax`),
 `docs/toolkit/05-ingestion.md`, `docs/language/02-stores.md`, and
-`docs/language/04-grammar.md`.  No `formal/` work.
+`docs/language/04-grammar.md`.  No `formal/` work.  Amended: the type is
+named `text` (see "Amendment: the type is `text`" below); the decisions
+keep the old name as written.
 
 ## Context
 
@@ -85,3 +87,51 @@ assigned (`Co`) and are accepted.
   byte for byte from the original payload.
 - The text module and `format`/`parse` (issues #112 and #111) build on
   the invariant instead of restating it.
+
+## Amendment: the type is `text`
+
+Issue #122.  The decisions above make `string` more than a sequence of
+symbols, and its name should say what it guarantees.
+
+### Definition
+
+A value of the type is an element of the quotient Σ*/≡, where Σ is the
+set of Unicode scalar values assigned in the pinned version (decisions 4
+and 6) and ≡ is canonical equivalence.  Each class is represented by
+its NFC member (decisions 1 and 2), so equality of values is equality
+of code points.  Concatenation is `a ++ b = nfc(a · b)`, since two NFC
+strings concatenated need not be NFC (decision 3).  This is not the
+free monoid Σ* that "string" names in formal-language theory, where the
+alphabet is unspecified and a byte sequence is a string too.
+
+### The name
+
+The primitive is `text`, with no alias.  Writing `string` where a type
+is named (a field, an attribute, a shape parameter, a `cast` target) is
+an error that names `text`, as the retired `to_real` names `cast[real]`
+(ADR 0053, decision 6).  `string` stays reserved: no dimension alias may
+take it, so the hint is never shadowed.
+
+Precedents pair a text type with a raw one: Haskell `Text` and
+`ByteString`, Python `str` and `bytes`, Postgres `TEXT` and `BYTEA`,
+SQLite's `TEXT` and `BLOB` storage classes.  Swift's `String`, whose
+equality is canonical equivalence, has the closest semantics.
+
+### What does not change
+
+- **String literals keep their name.**  `"in-progress"` is a string
+  literal, a lexical form, as in every language with a text type; it
+  denotes a `text` value or an enum variant.
+- **Storage is unchanged.**  The column was `TEXT` already.  A schema
+  fingerprint renders the type as `string`, its old name, so the rename
+  changes no deployment's fingerprint and trips no schema guard.
+- **Earlier ADRs keep `string`.**  They record what was decided when
+  they were written; read `string` in them as `text`.
+
+### Names kept free
+
+`bytes` is kept free for a raw-data type, which stays unspecified; the
+checker does not reserve it yet.  A bundled module never takes the name of a type, existing or reserved,
+because a type in expression position (`cast[real]` already puts one
+there) would make `text.lower` ambiguous; the text operations of #112
+take another module name.

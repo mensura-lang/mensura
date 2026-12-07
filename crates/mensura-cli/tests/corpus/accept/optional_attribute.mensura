@@ -1,7 +1,7 @@
 // A `?` marks an optional value (it may be missing in an observed row);
 // an attribute may be optional, a bare type stays total (ADR 0010).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

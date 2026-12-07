@@ -4,8 +4,8 @@
 // view claim the same `attr*` shape, so the conformance check certifies
 // the restoration.
 unit Sensor {
-  machine: string
-  channel: string
+  machine: text
+  channel: text
 }
 shape SensorLog {
   unit { Sensor }

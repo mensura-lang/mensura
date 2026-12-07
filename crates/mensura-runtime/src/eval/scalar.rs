@@ -36,7 +36,7 @@ pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError
     match &expr.kind {
         ExprKind::Int(i) => Ok(RtVal::V(Value::Int(*i))),
         ExprKind::Float(f) => Ok(RtVal::V(Value::Real(*f))),
-        ExprKind::Str(s) => Ok(RtVal::V(Value::String(s.clone()))),
+        ExprKind::Str(s) => Ok(RtVal::V(Value::Text(s.clone()))),
         ExprKind::Bool(b) => Ok(RtVal::V(Value::Bool(*b))),
         ExprKind::Name(name) => match scope.get(name) {
             Some(v) => Ok(v.clone()),
@@ -358,16 +358,16 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, EvalError> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x == y),
         (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
-        (Value::String(x), Value::String(y)) => Ok(x == y),
+        (Value::Text(x), Value::Text(y)) => Ok(x == y),
         (Value::Date(x), Value::Date(y)) => Ok(x == y),
         // Sound because an instant is an exact point on the millisecond
         // grid, in one normalized encoding (ADR 0036).
         (Value::Instant(x), Value::Instant(y)) => Ok(x == y),
         (Value::Enum(x), Value::Enum(y)) => Ok(x == y),
-        (Value::Enum(x), Value::String(y)) | (Value::String(x), Value::Enum(y)) => Ok(x == y),
+        (Value::Enum(x), Value::Text(y)) | (Value::Text(x), Value::Enum(y)) => Ok(x == y),
         (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.text() == y.text()),
-        (Value::OrderedEnum(x), Value::String(y) | Value::Enum(y))
-        | (Value::String(y) | Value::Enum(y), Value::OrderedEnum(x)) => Ok(x.text() == y),
+        (Value::OrderedEnum(x), Value::Text(y) | Value::Enum(y))
+        | (Value::Text(y) | Value::Enum(y), Value::OrderedEnum(x)) => Ok(x.text() == y),
         _ => internal("`==` on values the checker should have rejected"),
     }
 }
@@ -388,11 +388,11 @@ pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalEr
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Instant(x), Value::Instant(y)) => Ok(x.cmp(y)),
         (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.rank().cmp(&y.rank())),
-        (Value::OrderedEnum(x), Value::String(lit)) => match x.sibling(lit) {
+        (Value::OrderedEnum(x), Value::Text(lit)) => match x.sibling(lit) {
             Some(y) => Ok(x.rank().cmp(&y.rank())),
             None => internal(format!("`{lit}` is not a variant of an ordered enum")),
         },
-        (Value::String(_), Value::OrderedEnum(_)) => compare(b, a).map(std::cmp::Ordering::reverse),
+        (Value::Text(_), Value::OrderedEnum(_)) => compare(b, a).map(std::cmp::Ordering::reverse),
         _ => internal("comparison on values the checker should have rejected"),
     }
 }
@@ -401,7 +401,7 @@ pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalEr
 /// enum's type, so the result is the enum whichever side it returns.
 fn rank_literal_against(lit: Value, other: &Value) -> Value {
     match (&lit, other) {
-        (Value::String(s), Value::OrderedEnum(e)) => match e.sibling(s) {
+        (Value::Text(s), Value::OrderedEnum(e)) => match e.sibling(s) {
             Some(ranked) => Value::OrderedEnum(ranked),
             None => lit,
         },

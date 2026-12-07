@@ -203,7 +203,7 @@ rollup preserves the dimension:
 import si
 
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

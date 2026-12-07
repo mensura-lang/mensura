@@ -3,7 +3,7 @@ import bag
 // A reading is identified by which machine took it and when, so the time is
 // part of the key: at most one row exists per `(machine_id, taken_at)`.
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 

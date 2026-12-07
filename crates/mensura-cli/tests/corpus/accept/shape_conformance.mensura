@@ -1,6 +1,6 @@
 // A store that claims a concrete-unit shape and satisfies it.
 unit Person {
-  id: string
+  id: text
 }
 
 shape PersonRecord {

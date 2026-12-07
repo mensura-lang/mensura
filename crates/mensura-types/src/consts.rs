@@ -64,7 +64,7 @@ impl ConstValue {
         match self {
             ConstValue::Int(_) => Some(ColumnType::Int),
             ConstValue::Bool(_) => Some(ColumnType::Bool),
-            ConstValue::Str(_) => Some(ColumnType::String),
+            ConstValue::Str(_) => Some(ColumnType::Text),
             ConstValue::Real { dim, .. } => Some(dim.applied()),
             ConstValue::Closure(_) => None,
         }

@@ -4,7 +4,7 @@
 // is otherwise well typed: `#b` in its place is accepted, and the count of
 // present values is `bag.count_known b.checked`.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

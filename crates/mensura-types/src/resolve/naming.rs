@@ -11,7 +11,7 @@ use super::ResolveError;
 pub(super) enum Case {
     /// Types: `unit`, `shape`, and `Unit`-kind shape parameters.
     Pascal,
-    /// Terms: `store` names, attributes, and `string`-kind parameters.
+    /// Terms: `store` names, attributes, and `text`-kind parameters.
     Snake,
 }
 

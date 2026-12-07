@@ -1,6 +1,6 @@
 // Accept: a registry claims shapes through the same `:` conformance clause
 // a store uses.  Conformance is structural and kind-agnostic (ADR 0003).
-unit Machine { id: string }
+unit Machine { id: text }
 
 shape SensorLog {
   attr* { kelvin: real }

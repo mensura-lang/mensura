@@ -6,7 +6,7 @@
 // own type, and the storage boundary (`column_of`) admits only values, so there
 // is no path from a marker to a column for anyone to forget to block.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

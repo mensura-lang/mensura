@@ -5,7 +5,7 @@
 // clamp parenthesizes its two bounds: the tacks are unranked (ADR 0040), so
 // a mixed chain refuses to parse bare.
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

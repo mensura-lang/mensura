@@ -1,6 +1,6 @@
 enum Status { "ok" "degraded" "down" }
 unit Machine {
-  id: string
+  id: text
 }
 store machines {
   unit { Machine }

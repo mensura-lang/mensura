@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// guarantees a total column never holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    String(String),
+    Text(String),
     Int(i64),
     Real(f64),
     Bool(bool),
@@ -76,7 +76,7 @@ impl Value {
     /// on what names a grain.
     pub fn grain_key(&self) -> String {
         match self {
-            Value::String(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+            Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
             Value::OrderedEnum(e) => e.text().to_string(),
             Value::Int(n) => n.to_string(),
             Value::Real(x) => x.to_string(),

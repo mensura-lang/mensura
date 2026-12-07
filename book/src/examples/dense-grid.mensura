@@ -2,7 +2,7 @@ import bag
 import si
 
 unit Machine {
-  machine_id: string
+  machine_id: text
 }
 
 // The population: which machines should have windows at all, and when each
@@ -14,7 +14,7 @@ store machines {
 }
 
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 

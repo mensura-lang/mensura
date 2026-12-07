@@ -2,7 +2,7 @@
 // decision 3), so two instants do not add.  Only their differences are
 // quantities, and only durations translate.
 unit Machine {
-  id: string
+  id: text
 }
 
 registry cycles {

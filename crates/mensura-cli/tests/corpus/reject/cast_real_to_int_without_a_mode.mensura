@@ -2,7 +2,7 @@
 // fraction, so it must name how it rounds; the diagnostic lists the valid
 // modes (ADR 0053, Decision 3).
 unit Machine {
-  id: string
+  id: text
 }
 
 store readings {

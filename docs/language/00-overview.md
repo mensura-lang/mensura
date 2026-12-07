@@ -47,7 +47,7 @@ is present.
 
 A **key field** is a field declared inside a `unit { ... }` block.  It
 contributes to the identity of observations of that unit.  Its type must be
-*key-eligible* (equatable: `string`, `int`, `bool`, `date`, or `enum`);
+*key-eligible* (equatable: `text`, `int`, `bool`, `date`, or `enum`);
 continuous `real` is excluded because identity is decided by equality and
 float equality is unreliable.
 
@@ -66,7 +66,7 @@ value-level counterpart of the key columns is the **key** (below).
 A **key** is a concrete tuple of key-column values.  It is the value-level
 counterpart of the key columns (the schema-level description of which columns
 form the identity).  The key `("MATH-101", 2025)` is a particular value of the
-key columns `(name: string, year: int)`.
+key columns `(name: text, year: int)`.
 
 Two rows that agree on every key-column value share the same key.  A key
 does not by itself constitute a row; it is the address at which rows may be
@@ -397,8 +397,8 @@ concrete stores.  When a `Course` unit references a `Department` unit, the
 store's domain block says which store holds the `Department` observations.
 
 A **domain annotation** on a scalar column narrows the column's value space
-beyond its primitive type: `code: string @domain(~/[A-Z]{5}/)` restricts the
-string to a five-letter uppercase code.  Domain annotations on scalars are
+beyond its primitive type: `code: text @domain(~/[A-Z]{5}/)` restricts the
+value to a five-letter uppercase code.  Domain annotations on scalars are
 deferred to a later implementation slice.
 
 ### Enum
@@ -425,7 +425,7 @@ These are domain-level properties that determine which operations are
 available for a column's type.
 
 - **Key-eligible**: may appear as a key field.  Requires equatability.
-  Key-eligible types: `string`, `int`, `bool`, `date`, `enum`.  `real` is
+  Key-eligible types: `text`, `int`, `bool`, `date`, `enum`.  `real` is
   excluded because float equality is unreliable.
 - **Equatable**: supports `==` and `!=`.  Same set as key-eligible.
 - **Orderable**: supports `<`, `<=`, `>`, `>=`, and the binary minimum and
@@ -446,7 +446,7 @@ uppercase letter (or the name must be entirely caseless, see below).
 
 **snake_case** is for terms (runtime values and declarations): store names
 (`students`, `course_offerings`), view names, attribute names (`last_name`,
-`year_founded`), and string-valued shape parameters.  All cased characters
+`year_founded`), and `text` shape parameters.  All cased characters
 must be lowercase.
 
 Identifiers whose characters have no case (CJK characters, digits, and

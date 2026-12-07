@@ -1,12 +1,12 @@
 unit Reading {
-  machine: string
+  machine: text
   ts: int
 }
 store readings {
   unit { Reading }
   attr {
     kelvin: real
-    status: string
+    status: text
   }
 }
 view with_celsius {

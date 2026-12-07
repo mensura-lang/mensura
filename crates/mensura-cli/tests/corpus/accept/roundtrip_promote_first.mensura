@@ -8,9 +8,9 @@ unit Reading {
 }
 shape PerReading {
   unit { Reading }
-  attr { machine: string }
+  attr { machine: text }
 }
-store readings : PerReading { unit { Reading } attr { machine: string } }
+store readings : PerReading { unit { Reading } attr { machine: text } }
 view promoted_and_back : PerReading {
   readings |> promote machine |> demote machine
 }

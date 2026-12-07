@@ -11,7 +11,7 @@ import bag
 import si
 
 unit Machine {
-  machine_id: string
+  machine_id: text
 }
 
 store machines {
@@ -20,7 +20,7 @@ store machines {
 }
 
 unit Reading {
-  machine_id: string
+  machine_id: text
   taken_at:   instant
 }
 

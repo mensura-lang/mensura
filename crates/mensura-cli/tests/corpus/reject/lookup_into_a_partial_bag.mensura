@@ -1,17 +1,17 @@
 // Rejected at resolve (typing): a lookup into a bag store yields a bag whose
 // fibers are only as whole as the store's, which a store does not promise,
 // so a reducer over it needs `assume { complete }` or a completeness check.
-unit Site { code: string }
-unit Machine { id: string }
+unit Site { code: text }
+unit Machine { id: text }
 
 store machines {
   unit { Machine }
-  attr { site: string }
+  attr { site: text }
 }
 
 store notes {
   unit { Site }
-  attr* { text: string }
+  attr* { text: text }
 }
 
 view note_count {
