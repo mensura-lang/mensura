@@ -1,0 +1,11 @@
+// Accepted: identifiers with no cased characters (CJK) carry no case
+// distinction, so the casing convention does not constrain them in any
+// position.
+unit 温度 {
+  标识: text
+}
+
+store 温度表 {
+  unit { 温度 }
+  attr { 测量: text }
+}

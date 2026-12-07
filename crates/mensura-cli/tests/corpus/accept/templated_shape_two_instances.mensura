@@ -1,0 +1,35 @@
+// Accepted: one unit-agnostic `text`-parameter shape, instantiated with a
+// different field name for each of two stores over different units.  The
+// second shape renders a suffixed template, `{col}_z`.
+unit Person {
+  id: text
+}
+
+unit Department {
+  code: text
+}
+
+shape Ageable[date_field: text] {
+  attr { `{date_field}`: date }
+}
+
+shape NormalizedCol[col: text] {
+  attr {
+    `{col}`:   real
+    `{col}_z`: real
+  }
+}
+
+store persons : Ageable["birthdate"], NormalizedCol["height"] {
+  unit { Person }
+  attr {
+    birthdate: date
+    height:    real
+    height_z:  real
+  }
+}
+
+store departments : Ageable["foundation_day"] {
+  unit { Department }
+  attr { foundation_day: date }
+}

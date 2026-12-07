@@ -190,75 +190,35 @@ mod tests {
         view hot { readings |> flat_map |_, r| if r.temperature > 350.0 * kelvin then r else () }
     "#;
 
+    /// Every edit to what storage depends on changes the fingerprint; an
+    /// edit to a view does not.  The ordered-enum edits are covered by the
+    /// schema guard's tests in `sqlite.rs`.
     #[test]
-    fn the_rendering_names_what_storage_depends_on() {
-        let p = program(FLEET);
-        let readings = p.schemas.iter().find(|s| s.store == "readings").unwrap();
-        let text = canonical(readings);
-        assert!(text.contains("kind registry\n"), "{text}");
-        assert!(
-            text.contains("column taken_at instant key total\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("column temperature temperature[real] attr total\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("lateness taken_at 600000 grain=machine_id\n"),
-            "{text}"
-        );
-        let machines = p.schemas.iter().find(|s| s.store == "machines").unwrap();
-        let text = canonical(machines);
-        assert!(
-            text.contains("column status enum Status {ok,bad} attr total\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("column last_service date attr optional\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_view_change_leaves_the_fingerprint_alone_and_a_column_change_does_not() {
-        let base = program_fingerprint(&program_tables(&program(FLEET)));
-        let view_edited = FLEET.replace("350.0", "340.0");
-        assert_eq!(
-            base,
-            program_fingerprint(&program_tables(&program(&view_edited)))
-        );
-        let column_edited = FLEET.replace("last_service: date?", "last_service: date");
-        assert_ne!(
-            base,
-            program_fingerprint(&program_tables(&program(&column_edited)))
-        );
-        let bound_edited = FLEET.replace("10.0 * si.minute", "15.0 * si.minute");
-        assert_ne!(
-            base,
-            program_fingerprint(&program_tables(&program(&bound_edited)))
-        );
-    }
-
-    #[test]
-    fn an_ordered_enums_order_and_marker_are_part_of_the_fingerprint() {
-        let base = program(FLEET);
-        let machines = |p: &ResolvedProgram| {
-            let s = p.schemas.iter().find(|s| s.store == "machines").unwrap();
-            (canonical(s), table_fingerprint(s))
-        };
-        let (_, unordered) = machines(&base);
-        let ordered_src = FLEET.replace("Status {", "Status ordered {");
-        let (text, ordered) = machines(&program(&ordered_src));
-        assert!(
-            text.contains("column status enum Status ordered {ok,bad} attr total\n"),
-            "{text}"
-        );
-        // Adding the marker changes the fingerprint, and so does reordering
-        // the variants of an ordered enum.
-        assert_ne!(unordered, ordered);
-        let reordered = ordered_src.replace(r#""ok" "bad""#, r#""bad" "ok""#);
-        assert_ne!(ordered, machines(&program(&reordered)).1);
+    fn storage_edits_change_the_fingerprint_and_view_edits_do_not() {
+        let fp = |src: &str| program_fingerprint(&program_tables(&program(src)));
+        let base = fp(FLEET);
+        assert_eq!(base, fp(&FLEET.replace("350.0", "340.0")), "a view edit");
+        for (case, edits) in [
+            (
+                "optionality",
+                &[("last_service: date?", "last_service: date")][..],
+            ),
+            (
+                "lateness bound",
+                &[("10.0 * si.minute", "15.0 * si.minute")],
+            ),
+            ("table kind", &[("store machines", "registry machines")]),
+            (
+                "dimension",
+                &[("temperature[real]", "real"), ("350.0 * kelvin", "350.0")],
+            ),
+            ("enum variants", &[(r#""bad""#, r#""worse""#)]),
+        ] {
+            let src = edits
+                .iter()
+                .fold(FLEET.to_string(), |s, (from, to)| s.replace(from, to));
+            assert_ne!(base, fp(&src), "{case}");
+        }
     }
 
     #[test]

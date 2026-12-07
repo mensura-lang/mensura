@@ -1,0 +1,18 @@
+// Accepted: conformance only requires the shape's attributes to be present,
+// so a store carrying an extra attribute (`status`) still conforms.
+unit Person {
+  id: text
+}
+
+enum Status { "active" "inactive" }
+
+shape PersonRecord {
+  unit { Person }
+  attr { admission: date }
+}
+
+store students : PersonRecord {
+  unit { Person }
+  attr { admission: date }
+  attr { status: Status }
+}

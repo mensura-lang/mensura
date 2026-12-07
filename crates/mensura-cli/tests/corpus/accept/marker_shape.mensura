@@ -1,0 +1,12 @@
+// Accepted: a marker shape with a unit clause and no attributes conforms on
+// the unit alone.
+unit Person {
+  id: text
+}
+
+shape Anything { unit { Person } }
+
+store persons : Anything {
+  unit { Person }
+  attr { birthdate: date }
+}

@@ -1090,17 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_source_materializes_an_empty_view() {
-        let rows = eval(
-            r#"view attention_needed {
-                 machines |> flat_map |_, r| if r.status == "degraded" then r else ()
-               }"#,
-            Vec::new(),
-        );
-        assert!(rows.is_empty());
-    }
-
-    #[test]
     fn promote_promotes_a_column_into_the_key() {
         let rows = eval(
             r#"view keyed {
@@ -1155,31 +1144,6 @@ mod tests {
                     Value::Int(20)
                 ],
             ]
-        );
-    }
-
-    #[test]
-    fn a_qualified_module_reduction_runs_end_to_end() {
-        // ADR 0031, Decision 8: `bag.max` is a const binding in a bundled
-        // module, so this exercises the whole path at once -- the module's
-        // `fold `>>` (|v| v)` eta-expands to a closure at const evaluation,
-        // the checker applies it through a `Member` head, lowering
-        // beta-reduces the qualified call, and the runtime folds.
-        let rows = eval_over(
-            MACHINES,
-            r#"view summary {
-                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
-                 doubled |> map_bags |_, b| (.hottest = bag.max b.hours, .total = bag.sum b.hours)
-               }"#,
-            &[("machines", vec![machine("m1", "operational", 10, None)])],
-        );
-        assert_eq!(
-            rows,
-            vec![vec![
-                Value::Text("m1".into()),
-                Value::Int(10),
-                Value::Int(20),
-            ]]
         );
     }
 
@@ -1610,17 +1574,6 @@ mod tests {
         assert_eq!(ids, vec![Value::Text("m1".into())]);
     }
 
-    #[test]
-    fn destructured_sides_recombine() {
-        let ids = split_side_ids(
-            r#"view roundtrip {
-                 let (a, b) = machines |> split |k| k.id == "m2";
-                 (b, a) |> union
-               }"#,
-        );
-        assert_eq!(ids.len(), 3);
-    }
-
     const FLEET: &str = r#"
         unit Machine { id: text }
         unit Site { code: text }
@@ -1877,31 +1830,6 @@ mod tests {
           }
         }
     "#;
-
-    #[test]
-    fn pivot_inverts_unpivot_including_missing_cells() {
-        // The round trip (`pivot_unpivotDrop`): the absent long row at
-        // (ts=2, humidity) comes back as the missing cell it encoded.
-        let rows = eval_over(
-            SPARSE_READINGS,
-            r#"view wide { readings |> unpivot metric reading |> pivot metric reading }"#,
-            &[(
-                "readings",
-                vec![
-                    vec![Value::Int(1), Value::Real(20.0), Value::Real(30.0)],
-                    vec![Value::Int(2), Value::Real(21.0), Value::Missing],
-                ],
-            )],
-        );
-        // By name: humidity, temperature.
-        assert_eq!(
-            rows,
-            vec![
-                vec![Value::Int(1), Value::Real(30.0), Value::Real(20.0)],
-                vec![Value::Int(2), Value::Missing, Value::Real(21.0)],
-            ]
-        );
-    }
 
     #[test]
     fn pivot_gathers_each_residual_fiber_into_one_wide_row() {

@@ -1,0 +1,15 @@
+// Accepted: an optional shape attribute is met by an optional store column;
+// conformance checks totality as well as type.
+unit Person {
+  id: text
+}
+
+shape PersonRecord {
+  unit { Person }
+  attr { nickname: text? }
+}
+
+store students : PersonRecord {
+  unit { Person }
+  attr { nickname: text? }
+}

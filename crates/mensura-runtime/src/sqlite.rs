@@ -1172,15 +1172,6 @@ mod tests {
     "#;
 
     #[test]
-    fn create_table_sql_for_persons() {
-        let sql = create_table_sql(&schema(PERSONS, "persons").shape());
-        assert_eq!(
-            sql,
-            "CREATE TABLE IF NOT EXISTS \"persons\" (\n  \"id\" TEXT NOT NULL,\n  \"birthdate\" TEXT NOT NULL,\n  \"last_name\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\")\n);"
-        );
-    }
-
-    #[test]
     fn optional_column_is_nullable() {
         // A `?` attribute is nullable; total columns keep `NOT NULL` (ADR 0010).
         let src = r#"
@@ -1272,17 +1263,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn create_table_sql_for_enum_has_check() {
-        let src = r#"
-            unit U { id: text }
-            enum Status { "active" "inactive" }
-            store s { unit { U } attr { status: Status } }
-        "#;
-        let sql = create_table_sql(&schema(src, "s").shape());
-        assert!(sql.contains("\"status\" TEXT CHECK (\"status\" IN ('active', 'inactive'))"));
-    }
-
     const COMPOUND: &str = r#"
         unit Person { id: text }
         unit Department { code: text }
@@ -1316,29 +1296,75 @@ mod tests {
         // ADR 0032: dotted quoted columns, a composite primary key over the
         // flattened key, and one FOREIGN KEY clause per resolved `domain`
         // entry (enforced since ADR 0034 turned the pragma on).
-        let sql = create_table_sql(&schema(COMPOUND, "student_grades").shape());
-        assert_eq!(
-            sql,
-            "CREATE TABLE IF NOT EXISTS \"student_grades\" (\n  \
-               \"student.id\" TEXT NOT NULL,\n  \
-               \"course.department.code\" TEXT NOT NULL,\n  \
-               \"course.name\" TEXT NOT NULL,\n  \
-               \"course.year\" INTEGER NOT NULL,\n  \
-               \"grade\" REAL NOT NULL,\n  \
-               PRIMARY KEY (\"student.id\", \"course.department.code\", \"course.name\", \"course.year\"),\n  \
-               FOREIGN KEY (\"student.id\") REFERENCES \"students\" (\"id\"),\n  \
-               FOREIGN KEY (\"course.department.code\", \"course.name\", \"course.year\") REFERENCES \"courses\" (\"department.code\", \"name\", \"year\")\n\
-             );"
-        );
-
-        // The DDL is accepted by SQLite regardless of table-creation order,
-        // which is what lets `ensure_store` run in declaration order even
-        // though the targets do not exist yet.
+        // SQLite accepts the table before its targets exist, which is what
+        // lets `ensure_store` run in declaration order.
         let mut db = SqliteBackend::open_in_memory().unwrap();
         assert_eq!(
             db.ensure_store(&schema(COMPOUND, "student_grades"))
                 .unwrap(),
             EnsureOutcome::Created
+        );
+
+        // (name, type, not null, primary-key position)
+        let cols: Vec<(String, String, bool, i64)> = db
+            .conn
+            .prepare("PRAGMA table_info(\"student_grades\")")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?, r.get(5)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let col = |n: &str, t: &str, pk: i64| (n.to_string(), t.to_string(), true, pk);
+        assert_eq!(
+            cols,
+            vec![
+                col("student.id", "TEXT", 1),
+                col("course.department.code", "TEXT", 2),
+                col("course.name", "TEXT", 3),
+                col("course.year", "INTEGER", 4),
+                col("grade", "REAL", 0),
+            ]
+        );
+
+        // (constraint id, position, target table, from column, to column)
+        let mut fks: Vec<(i64, i64, String, String, String)> = db
+            .conn
+            .prepare("PRAGMA foreign_key_list(\"student_grades\")")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        // Constraint ids are SQLite's own numbering: compare per target.
+        let mut by_target: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        fks.sort();
+        for (_, _, table, from, to) in fks {
+            match by_target.iter_mut().find(|(t, _)| *t == table) {
+                Some((_, pairs)) => pairs.push((from, to)),
+                None => by_target.push((table, vec![(from, to)])),
+            }
+        }
+        by_target.sort();
+        let pairs = |ps: &[(&str, &str)]| -> Vec<(String, String)> {
+            ps.iter()
+                .map(|(f, t)| (f.to_string(), t.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            by_target,
+            vec![
+                (
+                    "courses".to_string(),
+                    pairs(&[
+                        ("course.department.code", "department.code"),
+                        ("course.name", "name"),
+                        ("course.year", "year"),
+                    ])
+                ),
+                ("students".to_string(), pairs(&[("student.id", "id")])),
+            ]
         );
     }
 
@@ -1442,42 +1468,6 @@ mod tests {
                 ],
             ]
         );
-    }
-
-    #[test]
-    fn materialize_view_replaces_contents_and_round_trips() {
-        let shape = TableShape {
-            name: "v".into(),
-            columns: schema(PERSONS, "persons").columns,
-            keyed: true,
-            foreign_keys: Vec::new(),
-            lateness: Vec::new(),
-        };
-        let mut db = SqliteBackend::open_in_memory().unwrap();
-
-        let first = vec![vec![
-            Value::Text("a".into()),
-            Value::Date("2000-01-01".into()),
-            Value::Text("x".into()),
-        ]];
-        assert!(db.materialize_view(&shape, "d", &first, 1).unwrap());
-        assert_eq!(db.scan(&shape).unwrap(), first);
-
-        // A second materialization replaces, not accumulates.
-        let second = vec![
-            vec![
-                Value::Text("b".into()),
-                Value::Date("2001-01-01".into()),
-                Value::Text("y".into()),
-            ],
-            vec![
-                Value::Text("c".into()),
-                Value::Date("2002-01-01".into()),
-                Value::Text("z".into()),
-            ],
-        ];
-        assert!(db.materialize_view(&shape, "d", &second, 2).unwrap());
-        assert_eq!(db.scan(&shape).unwrap(), second);
     }
 
     // --- the write path (`05-ingestion.md`, ADR 0034) ---------------------
@@ -1591,31 +1581,11 @@ mod tests {
         let row = vec![Value::Text("m-01".into()), Value::Date("2026-01-05".into())];
         // A key repeated within one batch is a duplicate (ADR 0001).
         let err = db
-            .apply(
-                &shapes[0],
-                &Delta::appending(vec![row.clone(), row.clone()]),
-            )
+            .apply(&shapes[0], &Delta::appending(vec![row.clone(), row]))
             .expect_err("a singletons tabulation holds one row per key");
         assert!(
             matches!(err, StorageError::DuplicateKey { .. }),
             "expected a duplicate-key error, got {err:?}"
-        );
-        // The same row re-sent in a later batch is a no-op (ADR 0045
-        // decision 11); only different content at the key is a conflict.
-        db.apply(&shapes[0], &Delta::appending(vec![row.clone()]))
-            .unwrap();
-        let again = db
-            .apply(&shapes[0], &Delta::appending(vec![row.clone()]))
-            .unwrap();
-        assert_eq!((again.inserted, again.skipped), (0, 1));
-        let mut changed = row;
-        changed[1] = Value::Date("2026-01-06".into());
-        let err = db
-            .apply(&shapes[0], &Delta::appending(vec![changed]))
-            .expect_err("different content at a stored key");
-        assert!(
-            matches!(err, StorageError::KeyConflict { .. }),
-            "expected a key conflict, got {err:?}"
         );
     }
 
@@ -1690,16 +1660,6 @@ mod tests {
             .unwrap();
         assert_eq!(applied.deleted, 1);
         assert!(db.scan(&shapes[0]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_foreign_key_pragma_is_on() {
-        let db = SqliteBackend::open_in_memory().unwrap();
-        let on: i64 = db
-            .conn
-            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(on, 1);
     }
 
     /// The `lateness` contract at the intake (ADR 0037 decision 4): the

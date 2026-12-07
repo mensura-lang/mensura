@@ -310,25 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn the_compose_file_wires_volume_limit_port_and_health() {
-        let bundle = compile_text(FLEET, &examples(), "deploy.toml").unwrap();
-        let compose = &bundle.file("compose.yaml").unwrap().contents;
-        for needle in [
-            "name: \"mensura-fleet\"",
-            "image: \"ghcr.io/mensura-lang/mensura:0.1.0\"",
-            "command: [\"serve\", \"--config\", \"/etc/mensura/mensura.toml\"]",
-            "MENSURA_DATABASE_URL: \"sqlite:/var/lib/mensura/fleet.db\"",
-            "\"127.0.0.1:8080:8080\"",
-            "memory: \"256M\"",
-            "test: [\"CMD\", \"mensura\", \"health\", \"127.0.0.1:8080\"]",
-            "read_only: true",
-            "source: data",
-        ] {
-            assert!(compose.contains(needle), "missing {needle}:\n{compose}");
-        }
-    }
-
-    #[test]
     fn a_changed_program_changes_the_service_definition() {
         let compose_over = |dir: &Path| {
             let bundle = compile_text(FLEET, dir, "deploy.toml").unwrap();

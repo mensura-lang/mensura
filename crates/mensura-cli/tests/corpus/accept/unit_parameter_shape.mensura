@@ -1,0 +1,13 @@
+// Accepted: a store conforms to a `Unit`-parameter shape instantiated at its
+// own unit.  The parameter `U` is a type parameter, so its PascalCase name
+// is not a casing error.
+unit Person {
+  id: text
+}
+
+shape Tabular[U: Unit] { unit { U } }
+
+store persons : Tabular[Person] {
+  unit { Person }
+  attr { birthdate: date }
+}

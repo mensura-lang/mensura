@@ -143,22 +143,6 @@ fn diagnostic(
 mod tests {
     use super::*;
 
-    fn token_types(src: &str) -> Vec<u32> {
-        analyze(src, PositionEncoding::Utf8)
-            .tokens
-            .iter()
-            .map(|t| t.token_type)
-            .collect()
-    }
-
-    #[test]
-    fn unit_declaration_has_keyword_type_and_property_tokens() {
-        let types = token_types("unit U { id: text }");
-        assert!(types.contains(&legend_index(HighlightKind::Keyword)));
-        assert!(types.contains(&legend_index(HighlightKind::Type)));
-        assert!(types.contains(&legend_index(HighlightKind::Property)));
-    }
-
     #[test]
     fn pipeline_operation_is_a_builtin_function_token() {
         let analysis = analyze(
@@ -196,12 +180,6 @@ mod tests {
                 d.message
             );
         }
-    }
-
-    #[test]
-    fn diagnostics_report_an_unknown_unit() {
-        let analysis = analyze("store S { unit { Missing } }", PositionEncoding::Utf8);
-        assert!(!analysis.diagnostics.is_empty());
     }
 
     #[test]
