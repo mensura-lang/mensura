@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn clean_program_has_no_errors() {
-        let result = highlight("unit U { id: text }");
+        let result = highlight("unit U { id: text } store s { unit { U } }");
         assert!(result.errors.is_empty());
     }
 }

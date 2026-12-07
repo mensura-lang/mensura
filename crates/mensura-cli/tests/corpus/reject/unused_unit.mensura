@@ -1,0 +1,13 @@
+// Rejected at resolve: no store, registry, shape, or unit names `Sensor`,
+// so it identifies no stored data (issue #130).
+unit Machine {
+  id: text
+}
+
+unit Sensor {
+  serial: text
+}
+
+store machines {
+  unit { Machine }
+}

@@ -10,6 +10,10 @@ another.
 {{#include ../examples/unit-person.mensura}}
 ```
 
+A unit exists to identify the rows of stored data, so a unit that no
+[store](stores.md), registry, shape, or other unit names is an error.  Each
+example here comes with the smallest store that uses its units.
+
 The fields between the braces are the unit's **key**.  Two observations are
 observations of the same `Person` exactly when they agree on `id`.
 

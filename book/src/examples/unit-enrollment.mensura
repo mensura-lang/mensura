@@ -11,3 +11,19 @@ unit Enrollment {
   student: Person
   course: Course
 }
+
+store people {
+  unit { Person }
+}
+
+store courses {
+  unit { Course }
+}
+
+store enrollments {
+  unit { Enrollment }
+  domain {
+    student: people
+    course:  courses
+  }
+}

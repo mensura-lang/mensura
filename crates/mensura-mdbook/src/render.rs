@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_clean_block_becomes_highlighted_html() {
-        let md = "Intro\n\n```mensura\nunit U { id: text }\n```\n\nOutro";
+        let md = "Intro\n\n```mensura\nunit U { id: text } store s { unit { U } }\n```\n\nOutro";
         let out = rewrite_markdown(md).unwrap();
         // Surrounding prose is preserved.
         assert!(out.starts_with("Intro\n\n<pre class=\"mensura\">"));
