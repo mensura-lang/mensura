@@ -70,9 +70,7 @@ pub fn canonical(schema: &Schema) -> String {
 /// or removing the marker changes the fingerprint (ADR 0055 decision 5).
 fn render_type(ty: &ColumnType) -> String {
     match ty {
-        // The type's old name, kept: the rename to `text` changed no
-        // storage, so it must not change any deployment's fingerprint.
-        ColumnType::Text => "string".to_string(),
+        ColumnType::Text => "text".to_string(),
         ColumnType::Int => "int".to_string(),
         ColumnType::Real => "real".to_string(),
         ColumnType::Quantity(d) => format!("{d}[real]"),

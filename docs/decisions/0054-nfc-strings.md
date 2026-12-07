@@ -123,8 +123,9 @@ equality is canonical equivalence, has the closest semantics.
   literal, a lexical form, as in every language with a text type; it
   denotes a `text` value or an enum variant.
 - **Storage is unchanged.**  The column was `TEXT` already.  A schema
-  fingerprint renders the type as `string`, its old name, so the rename
-  changes no deployment's fingerprint and trips no schema guard.
+  fingerprint renders the type as `text`, so a store created under the
+  old name fails the schema guard once; nothing was deployed when the
+  rename landed.
 - **Earlier ADRs keep `string`.**  They record what was decided when
   they were written; read `string` in them as `text`.
 
