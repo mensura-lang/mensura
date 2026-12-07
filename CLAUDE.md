@@ -143,14 +143,6 @@ rejected with "not yet supported" diagnostics.  Worked examples live in
   three on every pull request (`cargo fmt --all -- --check`, the tests, and
   clippy with warnings denied), so a commit that skips any of them will
   fail CI.
-- **A test pins a spec rule, not the implementation.**  Before adding one,
-  check that the corpus, `docs/examples`, a golden file, or an existing test
-  does not already cover it, and test each behaviour once, at the layer that
-  owns it.  A new rejection case goes as a row in the module's `(src,
-  needle)` table, asserting a key substring of the diagnostic, not as a new
-  function.  An accepted program that only needs to resolve goes in
-  `crates/mensura-cli/tests/corpus/accept/`.  Do not assert exact DDL,
-  `Debug` output, full error sentences, or internal bookkeeping.  Make sure
-  the test fails for the reason its name gives, not for some other error.
-  The same holds for `formal/`: add a lemma only when a proof uses it or it
-  states a result a decision or checker rule relies on.
+- **Tests pin spec rules, once, at the layer that owns them.**  New
+  rejections are rows in the module's `(src, needle)` table; accept-only
+  programs go in the corpus.  No exact-text or `Debug` assertions.
