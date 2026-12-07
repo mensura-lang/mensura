@@ -2,3 +2,7 @@ unit Course {
   name: text
   year: int
 }
+
+store courses {
+  unit { Course }
+}

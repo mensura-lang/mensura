@@ -59,6 +59,11 @@ A unit declaration introduces nothing besides identity.  It does not
 declare attributes, mutability, audit policy, or how observations
 enter the system.  Those concerns belong on stores.
 
+A unit must be used: a store or registry's `unit { U }` clause, a
+shape's unit clause, or a unit-reference field of a unit, store, or
+shape names it.  A unit nothing names is an error at its name, since
+it identifies no stored data and its field types would go unchecked.
+
 ## Cardinality
 
 For any unit `U` and any tuple of key values `k`, a **`singletons`**

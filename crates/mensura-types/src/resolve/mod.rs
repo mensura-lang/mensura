@@ -74,6 +74,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
     check_value_names(program, &decls, &mut errors);
     let env = value_environment(&decls, &mut errors);
     let tables = check_table_names(&decls, &mut errors);
+    check_unused_units(&decls, &mut errors);
 
     // Pass 1.5 (ADR 0032): flatten each unit's key depth-first, detecting
     // key-reference cycles.  The flattened form drives store columns,
@@ -439,6 +440,49 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
 struct TableNames<'a> {
     view_names: HashSet<&'a str>,
     part_sources: HashMap<String, &'a str>,
+}
+
+/// A unit that nothing names is an error (issue #130): a unit declares the
+/// observations of stored data, so one no store, registry, or shape uses
+/// is dead code or a mistake, and its field types would go unchecked.
+/// A reference from another unit's field counts as a use.
+fn check_unused_units<'a>(decls: &Declarations<'a>, errors: &mut Vec<ResolveError>) {
+    fn named(ty: &TypeExpr) -> Option<&str> {
+        match &ty.kind {
+            mensura_syntax::TypeKind::Named(id) => Some(id.name.as_str()),
+            _ => None,
+        }
+    }
+    let unit_fields = decls.units.values().flat_map(|u| &u.fields);
+    let store_fields = decls.stores.iter().flat_map(|s| &s.attrs);
+    let shape_fields = decls.shapes.values().flat_map(|sh| &sh.attrs);
+    let mut used: HashSet<&'a str> = unit_fields
+        .chain(store_fields.chain(shape_fields).map(|a| &a.field))
+        .filter_map(|f| named(&f.ty))
+        .collect();
+    used.extend(decls.stores.iter().map(|s| s.unit.name.as_str()));
+    used.extend(
+        decls
+            .shapes
+            .values()
+            .filter_map(|sh| sh.unit.as_ref().map(|u| u.name.as_str())),
+    );
+    let mut unused: Vec<&UnitDecl> = decls
+        .units
+        .values()
+        .filter(|u| !used.contains(u.name.name.as_str()))
+        .copied()
+        .collect();
+    unused.sort_by_key(|u| u.name.span.start);
+    for u in unused {
+        errors.push(ResolveError::new(
+            format!(
+                "unit `{}` is never used: no store, registry, shape, or unit names it",
+                u.name.name
+            ),
+            u.name.span,
+        ));
+    }
 }
 
 /// Stores and views share one table namespace at the storage level
@@ -1451,6 +1495,34 @@ mod tests {
         let errs = errors(src);
         assert!(errs.iter().any(|e| e.message.contains("tabulates `Person`")
             && e.message.contains("tabulates `Course`")));
+    }
+
+    #[test]
+    fn unused_unit_is_rejected() {
+        // Issue #130: nothing names `U`, so its bad field type would
+        // otherwise go unchecked.
+        let errs = errors("unit U { id: frobnicate }");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("unit `U` is never used")),
+            "{errs:?}"
+        );
+        // Each kind of use counts: a store's unit, a shape's unit, and a
+        // unit-reference field.
+        for src in [
+            "unit U { id: text } store s { unit { U } }",
+            "unit U { id: text } shape S { unit { U } attr { x: int } }",
+            "unit U { id: text } unit V { u: U } store s { unit { V } domain { u: t } }
+             store t { unit { U } }",
+        ] {
+            assert!(resolve_str(src).is_ok(), "{src}: {:?}", resolve_str(src));
+        }
+        let errs = errors("unit U { id: text } unit V { u: U }");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("unit `V` is never used")),
+            "{errs:?}"
+        );
     }
 
     #[test]

@@ -1,3 +1,7 @@
 unit Person {
   id: text
 }
+
+store people {
+  unit { Person }
+}
