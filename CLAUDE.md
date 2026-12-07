@@ -152,5 +152,5 @@ rejected with "not yet supported" diagnostics.  Worked examples live in
   `crates/mensura-cli/tests/corpus/accept/`.  Do not assert exact DDL,
   `Debug` output, full error sentences, or internal bookkeeping.  Make sure
   the test fails for the reason its name gives, not for some other error.
-  The same holds for `formal/`: add a lemma only when a proof or a checker
-  rule uses it.
+  The same holds for `formal/`: add a lemma only when a proof uses it or it
+  states a result a decision or checker rule relies on.
