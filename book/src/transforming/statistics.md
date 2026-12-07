@@ -40,10 +40,12 @@ report.  `stats.kurt_pop` and `stats.kurt_samp` are the same pair for
 kurtosis, and both are *excess* kurtosis: zero for a normal distribution.
 `stats.corr` is Pearson's correlation, where the two conventions cancel.
 
-A statistic that does not exist comes out as `NaN`, the same answer `real`
-division gives for zero over zero: the sample variance of a single value,
-the sample skewness of fewer than three, the sample kurtosis of fewer than
-four, or a correlation with a column that never varies.
+A statistic that does not exist stops the run with an evaluation error,
+the same answer `real` division gives for zero over zero: the sample
+variance of a single value, the sample skewness of fewer than three, the
+sample kurtosis of fewer than four, or a correlation with a column that
+never varies.  A `real` is always finite, so there is no `NaN` to hide
+in a column.
 
 ## Median and quantiles
 

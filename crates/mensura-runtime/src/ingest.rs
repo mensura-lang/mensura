@@ -292,8 +292,7 @@ fn encode_value(value: &Value) -> serde_json::Value {
         }
         Value::OrderedEnum(e) => Json::String(e.text().to_string()),
         Value::Int(n) => Json::from(*n),
-        // JSON has no NaN or infinity; a non-finite magnitude encodes as
-        // `null`, which is the honest rendering of a value JSON cannot say.
+        // A `real` is always finite (issue #134), so JSON can say every one.
         Value::Real(x) => Json::from(*x),
         Value::Bool(b) => Json::Bool(*b),
         Value::Missing => Json::Null,

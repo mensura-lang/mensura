@@ -20,6 +20,7 @@ pub mod table;
 pub mod temporal;
 pub mod units;
 
+pub use consts::non_finite_reason;
 pub use expr_check::{Context, Optionality, Ty, TypeError, type_expr};
 pub use mensura_syntax::StoreKind;
 pub use model::{
