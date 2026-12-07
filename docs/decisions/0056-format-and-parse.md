@@ -3,13 +3,14 @@
 ## Status
 
 Proposed.  Touches `06-expressions.md`, `09-typing-reference.md`,
-`04-grammar.md` (exponents in real literals), the lexer
-(`mensura-syntax`), `expr_check`, the ingestion decoder and the temporal
-validators (`mensura-runtime`), and `docs/toolkit/05-ingestion.md`.
-Settles the text half that `docs/decisions/0053-cast.md` decision 3
-left to this ADR.  Amends `docs/decisions/0034-typed-ingestion.md`
-decision 3 on one point (decision 7 below).  No `formal/` work beyond
-the round-trip property, which tests pin.
+`04-grammar.md` (exponents in real literals, record types), the lexer
+and parser (`mensura-syntax`), `expr_check`, the ingestion decoder and
+the temporal validators (`mensura-runtime`), and
+`docs/toolkit/05-ingestion.md`.  Settles the text half that
+`docs/decisions/0053-cast.md` decision 3 left to this ADR.  Amends
+`docs/decisions/0034-typed-ingestion.md` decision 3 on one point
+(decision 8 below).  No `formal/` work beyond the round-trip laws,
+which tests pin.
 
 ## Context
 
@@ -38,140 +39,202 @@ Precedents: C++20 `std::format` and the P1729 `std::scan` proposal (one
 spec language for both directions, templates checked at compile time,
 scanned types as type arguments); Python f-strings and the `parse`
 package; `printf`/`scanf` and `strftime`/`strptime` (symmetric but
-untyped); SQL `to_char`/`to_date`; Rust `format!` (one direction).
+untyped, and lenient in different ways on each side); SQL
+`to_char`/`to_date`; Rust `x.to_string()` beside `s.parse::<T>()`.
 
 ## Decision
 
-### 1.  `format "template" a b ...` returns `text`
+### 1.  A template denotes a language of texts
 
-The template is a string literal, checked at compile time; the number
-and types of the arguments follow from its placeholders.  `format` never
-fails.  Optional arguments lift as for every operator (ADR 0039), so a
-`real?` argument gives a `text?`.  No lexer change.
+A template is a string literal, checked at compile time.  Its
+placeholders are either **one anonymous placeholder**, `{}` or
+`{:spec}`, or **only named placeholders**, `{.f}` or `{.f:spec}`, never
+both: the same either-or as `( )`, which holds a collection or a record.
+`{{` and `}}` are literal braces; literal text is NFC.
 
-### 2.  `parse[T] "template" s` returns `T?`
+The template's type `T` is the placeholder's type in the anonymous form,
+and the record type of its fields in the named form.  The template
+denotes a **language** `L(t)`: the set of texts it matches, fixed by the
+literal text and each placeholder's spec (decisions 4 and 5).  Nothing
+outside the language is read, and nothing is guessed.
 
-The bracket lists the placeholder types, which are what the text holds,
-not the result type, so the `?` is never written: `parse[date] "{}" s`
-is a `date?`.  `parse[int?]` is rejected, since an absent value is a
-failed parse.  (Contrast `cast`, whose bracket is the result type.)  A
-missing `s` gives a missing result.
+The same templates are valid in both directions.  A template is
+rejected when:
+
+- two placeholders are adjacent, with no literal text between them;
+- a named field occurs twice;
+- a `text` or enum placeholder is followed by another placeholder
+  rather than literal text or the end;
+- a spec does not fit its placeholder's type;
+- an `instant` pattern has no `%z` (decision 5).
+
+### 2.  `format` and `parse` are mirrors
+
+```
+format t   : T -> text
+parse[T] t : text -> T?
+```
+
+- **The type.**  `format` learns `T` from its argument, as any
+  application is typed at its call site; `parse` cannot, so its bracket
+  names it.  This is ADR 0053's rule: the bracket carries only what the
+  arguments cannot.  The bracket must agree with the template: the
+  placeholder's type in the anonymous form, a record type with exactly
+  the template's fields in the named form.  An optional type in the
+  bracket is rejected (`parse[int?]`, `parse[(.price: real?)]`):
+  optionality comes from failure and from the input, never from the
+  bracket.
+- **Success.**  `format t v` is always a text of `L(t)`.  `parse t s` is
+  present exactly when `s` is in `L(t)`.
+- **Missing input.**  Both lift (ADR 0039): `format` of a missing value,
+  or of a record with any field missing, is a missing text; `parse` of a
+  missing text is missing.
+- **The record form.**  `format t r` reads the template's fields from
+  `r`, which may carry others (`format "{.city}" r` for a whole row).
+  `parse[R] t s` returns a record with the fields of `R`, each optional,
+  and all present or all missing together.  It spreads straight into a
+  row: `(...r, ...parse[R] t r.label)`.
 
 A failed parse is a missing value, not an evaluation error: the data can
-cause it, which is the failure rule of issue #112.
+cause it, which is the failure rule of issue #112.  A missing result
+does not say whether the input was missing or malformed; a pipeline
+that cares tests the input, and the CSV loader, which sees the cell,
+reports a present cell outside the language as a load error.
 
-The whole of `s` must match.  Literal text in the template matches
-exactly, after NFC.  A `text` or enum placeholder must be followed by
-literal text or end the template; it extends to the first occurrence of
-that literal, without backtracking.  Two adjacent placeholders with no
-literal between them are a compile error.
+### 3.  Record types
 
-### 3.  `"{}"` is the canonical form, and it is the scalar grammar
+The type grammar gains a record type, `(.f: T, ...)`, the type of the
+record `(.f = v, ...)`.  Field order carries no meaning, as for record
+values (ADR 0043).  `(` followed by `.` is an LL(1) decision against
+the parenthesized dimension of `tl_factor`.  This ADR accepts the form
+only in `parse`'s bracket; any other position is rejected until it is
+needed there.
 
-Each type has one canonical text.  `format "{}"` writes it and
-`parse[T] "{}"` reads it:
+### 4.  `"{}"` is the scalar grammar
 
-| Type | Canonical text |
-|---|---|
-| `int` | `-?[0-9]+`; `format` writes no leading zeros |
-| `real` | `-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?`; `format` writes the shortest digits that read back to the same value, always with a `.` or an exponent |
-| `bool` | `true`, `false` |
-| `date` | `YYYY-MM-DD` |
-| `instant` | RFC 3339 with an explicit offset; `format` writes `YYYY-MM-DDTHH:MM:SS.sssZ` |
-| `text` | itself, NFC |
-| enum | the variant's spelling, NFC |
+The anonymous placeholder without a spec defines each type's language
+and the canonical text `format` writes:
 
-`NaN` and infinities are not reals and are never read.  `parse[real]`
-accepts an integer-spelled text (`"300"` reads as `300.0`): the bracket
-names the type, so the spelling need not carry it (decision 7).
+| Type | `L("{}")` | `format "{}"` writes |
+|---|---|---|
+| `int` | `0` or `-?[1-9][0-9]*` | the only member |
+| `real` | `-?(0\|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?` | the shortest digits that read back to the value: plain notation for magnitudes in `[1e-6, 1e21)` and zero, scientific outside; negative zero writes `0` |
+| `bool` | `true`, `false` | the only member |
+| `date` | `YYYY-MM-DD` | the only member |
+| `instant` | RFC 3339 with an explicit offset, at most milliseconds | `YYYY-MM-DDTHH:MM:SS.sssZ` |
+| `text` | every NFC text | itself |
+| enum | the variants' spellings | the variant |
+
+`NaN` and infinities are not reals and are in no language.
+`parse[real] "{}" "300"` is `300.0`: the bracket names the type, so the
+spelling need not carry it.
+
+`real` and `instant` are the two types whose language is larger than
+what `format` writes (`1.50`, `1e5`, and an offset other than `Z` are
+read; `format` writes `1.5`, `100000`, and `Z`).  The other types have
+one text per value.
 
 This grammar is implemented once and shared:
 
 - **The lexer** reads numeric literals with it, without the sign: in a
   program `-3` stays negation applied to `3`.  Real literals gain the
   exponent (`1.5e-3`, `1e5`), so a program can write every value a file
-  can.  An integer-spelled literal stays an `int` in a program: there the
-  spelling decides the type, and ADR 0014 still forbids widening.
-- **The ingestion decoder** reads every text-valued cell with it
-  (`parse[T] "{}"` for the column's type), and the planned CSV loader
-  likewise; a loader option for a column is a template, never a separate
-  mini-language.
-- **`parse` and `format`** are the same functions exposed in expressions.
+  can.  In a program the spelling still decides the type: `300` is an
+  `int`, and ADR 0014 still forbids widening.
+- **The ingestion decoder** reads every text-valued field with it, and
+  the planned CSV loader reads every cell with it; a loader option for a
+  column is a template, never a separate option language.
+- **`parse` and `format`** are the same functions, exposed in
+  expressions.
 - **Command-line arguments** that carry values (`mensura floor`) use it.
 
 If `date` or `instant` ever gain literals, they use it too.
 
-### 4.  One small spec language, shared by both directions
+### 5.  One small spec language
 
-A placeholder is `{}` or `{:spec}`; `{{` and `}}` write literal braces.
+Each spec narrows or reshapes its type's language, and `parse` accepts
+exactly that language: a spec constrains reading as much as writing.
 
-| Type | Spec |
+| Type | Spec | Language |
+|---|---|---|
+| `int` | `{:0N}` | exactly `N` digits, zero-padded, after the sign |
+| `int`, `real` | `{:+}` | the sign always written: `+` or `-` |
+| `int`, `real` | `{:N}` | padded with spaces on the left to at least `N` characters |
+| `real` | `{:.Nf}` | fixed, exactly `N` decimals |
+| `real` | `{:.Ne}` | scientific, exactly `N` decimals, exponent `e[+-]D+` |
+| `date`, `instant` | a pattern | the directives below, and literal text |
+| `text`, enum, `bool` | none | |
+
+Pattern directives:
+
+| Directive | Text |
 |---|---|
-| `int` | width, zero padding, sign (`{:05}`, `{:+}`) |
-| `real` | `.Nf` (fixed), `.Ne` (scientific), width, sign |
-| `date`, `instant` | a pattern of `%Y %m %d %H %M %S`, `%L` (milliseconds), `%z` (offset), `%b` and `%B` (English month names) |
-| `text`, enum, `bool` | none |
+| `%Y` | four-digit year |
+| `%m`, `%d`, `%H`, `%M`, `%S` | exactly two digits |
+| `%-m`, `%-d`, `%-H` | one or two digits, no padding |
+| `%L` | exactly three digits of milliseconds |
+| `%z` | `Z` or `+HH:MM`/`-HH:MM`; `format` writes `Z` |
+| `%b`, `%B` | `Jan` to `Dec`, `January` to `December`, exactly so capitalized |
 
-- **Month names** are English and locale-free: `%b` is `Jan` to `Dec`,
-  `%B` is `January` to `December`.  `format` writes them capitalized;
-  `parse` ignores ASCII case.  They are needed for files such as
-  `"Sep 17, 2017"`.
-- **In `parse`, numeric specs do not constrain the input** beyond the
-  type's grammar; leading zeros are read.  Day, month, hour, minute, and
-  second fields read one or two digits.
-- **An `instant` pattern must contain `%z`**: a timestamp without an
-  offset does not say which moment it is.  Reading one is left open
-  (see Open questions).
-- Everything else (fill characters, alignment, digit grouping, hex,
-  locale names, `%y`) is out until needed.  Thousands separators
-  (`"5,350,380"`) stay unsupported: three benchmark tasks need them and
-  all three use one file, which is not yet a second use.  A two-digit
-  year (`%y`) needs a century rule that guesses, and breaks the round
-  trip below; one benchmark file (`19-Jan-18`) is left unreadable by it.
+- Month names are English and fixed, never a locale.
+- An `instant` pattern must contain `%z`: a timestamp without an offset
+  does not say which moment it is.  Reading one is left open.
+- A `date` pattern must determine the date: `%Y`, a month, and a day.
+- Out until needed: fill characters, alignment, digit grouping, hex,
+  locale names, case-insensitive month names, and `%y`.  Thousands
+  separators (`"5,350,380"`) stay unsupported: three benchmark tasks
+  need them, all on one file, which is not yet a second use.  A
+  two-digit year needs a century rule that guesses, so one benchmark
+  file (`19-Jan-18`) stays unreadable.
 
-### 5.  The round trip
+### 6.  The round trip
 
-For every value `v` and template `t`:
+For every template `t`:
 
-- `format t (parse t (format t v)) = format t v`: reading what was
-  written and writing it again changes nothing.
-- `parse t (format t v) = v` whenever `t` is lossless, which is every
-  spec except `.Nf` and `.Ne` with fewer digits than the value needs,
-  and `%L` absent from an instant pattern.  The canonical `"{}"` is
-  always lossless.
+- `format t (parse t s) = s` for every `s` that `format t` can write.
+  For a text of `L(t)` that `format` does not write (`1.50`), it is the
+  canonical text (`1.5`).
+- `parse t (format t v) = v` for every `v` when `t` is lossless; for
+  the record form, `v` restricted to the template's fields, when those
+  are all present or all missing (the records `parse` produces).  The
+  lossy specs are `.Nf` and `.Ne` (they round) and an `instant` pattern
+  without `%L` (it truncates to the second).  `"{}"` is always lossless.
 
-Property tests pin both; a `formal/` lemma is welcome but not required.
+A record with some template fields missing formats to a missing text,
+and parses back with every field missing: that is the lifting rule, and
+the one place the record form loses information.
 
-### 6.  Never locale-dependent; dimensions rejected; NFC out
+Property tests pin both laws; a `formal/` lemma is welcome but not
+required.
+
+### 7.  Never locale-dependent; dimensions rejected; NFC out
 
 - No setting, environment variable, or operating system locale changes
   any result.
 - A dimensioned value in a placeholder is rejected with a hint: divide
   by the unit and write the unit's text in the template
   (`format "{} km" (d / si.km)`).
-- Every string `format` returns is NFC (ADR 0054 decision 3).
+- Every text `format` returns is NFC (ADR 0054 decision 3).
 
-### 7.  The decoder reads an integer-spelled value into a `real` column
+### 8.  The decoder reads an integer-spelled value into a `real` column
 
 ADR 0034's decoder rejects JSON `300` for a `real` column, on the
-grounds that the domains stay apart.  In data, though, the schema
-already names the type, so the spelling decides nothing; rejecting it
-refuses most real files, whose writers drop the `.0`.  The decoder now
-reads it as the exact real, like `parse[real] "{}"`.  Integers beyond
-2^53 that do not convert exactly are rejected.  Nothing changes in
-programs.
+grounds that the domains stay apart.  In data the schema already names
+the type, so the spelling decides nothing; rejecting it refuses most
+real files, whose writers drop the `.0`.  The decoder now reads it as
+the exact real, as `parse[real] "{}"` reads `"300"`.  An integer that
+no real represents exactly is rejected.  Nothing changes in programs.
 
 ## Staging
 
+The design above is settled for both forms; only the implementation is
+staged.
+
 - **Step 1.**  Extract the scalar grammar into one function and route
-  the lexer and the decoder through it (exponents, the decoder change of
-  decision 7).  Then `format`, and `parse` with one placeholder, typed
-  `T?` under today's optionality rules.  Step 1 is what the CSV loader
-  needs.
-- **Step 2.**  `parse` with several placeholders, returning an optional
-  tuple `(T1, ..., Tn)?`.  Needs optional tuples or records and a way to
-  take them apart (beside `let (a, b)` from `split`), which is its own
-  design.
+  the lexer and the decoder through it (exponents, decision 8).  Then
+  `format` and `parse` with the anonymous placeholder.  This is what the
+  CSV loader needs.
+- **Step 2.**  The named form and record types.
 
 ## Sugar and naming
 
@@ -184,18 +247,23 @@ programs.
 
 ## Consequences
 
-- Batch I/O decodes each CSV cell with `parse[T]` and the column's
-  template, `"{}"` by default.  Missing values have no literal form, so
-  the list of spellings read as missing stays a loader option.
-- The corpus gains reject cases for an optional bracket type, adjacent
-  placeholders, a spec that does not fit its type, a dimensioned
-  argument, and an instant pattern without `%z`.
+- Batch I/O reads each CSV cell with the column's template, `"{}"` by
+  default.  Missing values have no text in any language, so the list of
+  spellings read as missing stays a loader option, applied before
+  `parse`.
+- The corpus gains reject cases for each invalid template of decision
+  1, an optional type in the bracket, a bracket that disagrees with the
+  template, a dimensioned argument, and a record type outside `parse`'s
+  bracket.
 - The book's expressions chapter documents `format` and `parse`, and the
-  ingestion page documents the canonical forms.
+  ingestion page documents the canonical texts.
 
 ## Open questions
 
 - Timestamps without an offset, common in exported files: a zone
   argument, as the `instant` to `date` conversion of #112 takes, or a
   civil date-time type.
-- Whether `%y` with an explicit century argument is worth adding.
+- Whether `%y` with an explicit century is worth adding.
+- An optional record type, `R?`, would state that the fields are
+  present together; if optional records arrive for another reason,
+  `parse`'s named form should return one.
