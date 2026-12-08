@@ -44,7 +44,7 @@ both rows.
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
-| 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0056 (proposed) |
+| 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0057 (proposed) |
 | 0035 | A coarsening `demote` clears completeness | Accepted |
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
