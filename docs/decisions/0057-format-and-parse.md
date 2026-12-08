@@ -7,7 +7,8 @@ Proposed.  Touches `06-expressions.md`, `09-typing-reference.md`,
 and parser (`mensura-syntax`), `expr_check`, the ingestion decoder and
 the temporal validators (`mensura-runtime`), and
 `docs/toolkit/05-ingestion.md`.  Settles the text half that
-`docs/decisions/0053-cast.md` decision 3 left to this ADR.  Amends
+`docs/decisions/0053-cast.md` decision 3 left to this ADR.  Depends on
+`docs/decisions/0056-failure-marker.md`: a failed `parse` is a `!`.  Amends
 `docs/decisions/0034-typed-ingestion.md` decision 3 on one point
 (decision 8 below).  No `formal/` work beyond the round-trip laws,
 which tests pin.
@@ -72,7 +73,7 @@ rejected when:
 
 ```
 format t   : T -> text
-parse[T] t : text -> T?
+parse[T] t : text -> T!
 ```
 
 - **The type.**  `format` learns `T` from its argument, as any
@@ -82,23 +83,24 @@ parse[T] t : text -> T?
   placeholder's type in the anonymous form, a record type with exactly
   the template's fields in the named form.  An optional type in the
   bracket is rejected (`parse[int?]`, `parse[(.price: real?)]`):
-  optionality comes from failure and from the input, never from the
-  bracket.
-- **Success.**  `format t v` is always a text of `L(t)`.  `parse t s` is
-  present exactly when `s` is in `L(t)`.
-- **Missing input.**  Both lift (ADR 0039): `format` of a missing value,
-  or of a record with any field missing, is a missing text; `parse` of a
-  missing text is missing.
+  optionality comes from the input, never from the bracket.
+- **Success and failure.**  `format t v` is always a text of `L(t)`;
+  `format` never fails.  `parse t s` is the value when `s` is in `L(t)`
+  and failed otherwise (ADR 0056 decision 6).
+- **Lifting.**  The scalar forms lift over both markers (ADR 0039,
+  ADR 0056 decision 2): `format` of a missing value is a missing text
+  and of a failed value a failed text; `parse` of a `text?` is a `T?!`,
+  missing exactly when the input is.
 - **The record form.**  `format t r` reads the template's fields from
-  `r`, which may carry others (`format "{.city}" r` for a whole row).
-  `parse[R] t s` returns a record with the fields of `R`, each optional,
-  and all present or all missing together.  It spreads straight into a
-  row: `(...r, ...parse[R] t r.label)`.
+  `r`, which may carry others (`format "{.city}" r` for a whole row),
+  and lifts: the text is failed if any template field is, otherwise
+  missing if any is.  `parse[R] t s` takes a total `text` and returns
+  `R!`, a record with the fields of `R`, all total, or a failure.  An
+  optional text is parsed field by field with the scalar form.
 
-A failed parse is a missing value, not an evaluation error: the data can
-cause it, which is the failure rule of issue #112.  A missing result
-does not say whether the input was missing or malformed; a pipeline
-that cares tests the input, and the CSV loader, which sees the cell,
+A failed parse is a failed value, never a missing one and never an
+evaluation error: the data can cause it, and an absent input stays
+distinct from a malformed one.  The CSV loader, which sees the cell,
 reports a present cell outside the language as a load error.
 
 ### 3.  Record types
@@ -125,7 +127,10 @@ and the canonical text `format` writes:
 | `text` | every NFC text | itself |
 | enum | the variants' spellings | the variant |
 
-`NaN` and infinities are not reals and are in no language.
+`NaN` and infinities are not reals and are in no language.  A `real`
+text is in the language only if its value rounds to a finite `real`:
+`1e400` is a lex error as a literal and a failure in `parse`.  A text
+that underflows rounds, as any real literal does.
 `parse[real] "{}" "300"` is `300.0`: the bracket names the type, so the
 spelling need not carry it.
 
@@ -194,15 +199,13 @@ For every template `t`:
 - `format t (parse t s) = s` for every `s` that `format t` can write.
   For a text of `L(t)` that `format` does not write (`1.50`), it is the
   canonical text (`1.5`).
-- `parse t (format t v) = v` for every `v` when `t` is lossless; for
-  the record form, `v` restricted to the template's fields, when those
-  are all present or all missing (the records `parse` produces).  The
+- `parse t (format t v) = v` for every total `v` when `t` is lossless;
+  for the record form, `v` restricted to the template's fields.  The
   lossy specs are `.Nf` and `.Ne` (they round) and an `instant` pattern
   without `%L` (it truncates to the second).  `"{}"` is always lossless.
 
-A record with some template fields missing formats to a missing text,
-and parses back with every field missing: that is the lifting rule, and
-the one place the record form loses information.
+Both laws are stated on total values; lifting carries a missing or
+failed side through unchanged.
 
 Property tests pin both laws; a `formal/` lemma is welcome but not
 required.
@@ -264,6 +267,9 @@ staged.
   argument, as the `instant` to `date` conversion of #112 takes, or a
   civil date-time type.
 - Whether `%y` with an explicit century is worth adding.
-- An optional record type, `R?`, would state that the fields are
-  present together; if optional records arrive for another reason,
-  `parse`'s named form should return one.
+- An optional record type, `R?`, would let `parse`'s named form take a
+  `text?` and return `R?!`, lifting the total-input restriction
+  compatibly.
+- How a failed record is used: spreading an `R!` into a row, field
+  access on it, and discharging it with `!!`, which ADR 0056 defines on
+  scalar types only.  This gates step 2, not step 1.
