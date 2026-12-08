@@ -93,7 +93,7 @@ options.  A quantity field also accepts the header decision 6 writes.
   error.
 - A cell whose text is one of the `missing` spellings is missing.
   Quoting does not change this.  Nothing is trimmed.
-- Any other cell is read by `parse[T]` with the field's template,
+- Any other cell is read by `parse[T!]` with the field's template,
   `"{}"` by default.  A cell outside the template's language is a load
   error.  Text and enum cells are NFC-normalized first (ADR 0054).
 - A `D[real]` cell is a `real` holding the base-unit magnitude, as in
@@ -151,7 +151,8 @@ Each view is written as CSV:
   its base unit in brackets, `power [kg m^2 s^-3]`, spelled as
   diagnostics spell a dimension.
 - **Rows.**  Sorted by key, then by the remaining columns.  `int`,
-  `date`, and `instant` sort by value, an ordered enum by position
+  `real`, `date`, and `instant` sort by value, `bool` with `false`
+  first, an ordered enum by position
   (ADR 0055), `text` and a plain enum by code point; missing sorts
   first.
 - **Cells.**  `format "{}"` of the value; a quantity as its base-unit
