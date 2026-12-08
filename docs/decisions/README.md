@@ -1,6 +1,7 @@
 # Decision index
 
-One line per ADR.  The ADR is authoritative; this is a map.  The status
+One short line per ADR, its main point only.  The ADR is authoritative;
+this is a map.  The status
 column also names what amended or superseded a decision, so a reader
 knows which ADR to open instead.  ADR 0025 is the translation reference
 for names used before it (`index` to `key`, `map` to `flat_map`,
@@ -59,12 +60,12 @@ both rows.
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
 | 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted; `supported` refined by 0050 |
-| 0049 | The bridged demonstration: press program, floor by data clock, `dense` through a reference; amends 0038 | Accepted |
-| 0050 | Named `partition`s with an explicit flow between parts; a view is in a part (`view f in P.p`, or inferred from its rows), confined to it with no rows outside it; two parts in the first slice, more by nesting | Accepted |
+| 0049 | The bridged demonstration: floor by data clock, `dense` through a reference | Accepted |
+| 0050 | Named `partition`s with a flow between parts; a view is in a part | Accepted |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
-| 0052 | `#` counts the fiber only; `#b.x` is rejected; `bag.count_known b.x` counts present values; amends 0031 | Accepted |
-| 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted; the exact cast is `int!` per 0056 (proposed) |
-| 0054 | Strings are NFC: the ingestion decoder and the lexer normalize every string and enum spelling and reject unassigned code points; produced strings stay NFC; Unicode version pinned by the toolchain; no migration of older stores; amended in place: the type is `text` (Σ*/≡ with NFC representatives), `string` retired with a hint | Accepted; amended in place |
-| 0055 | `enum E ordered { ... }` makes an enum orderable by declaration order; the runtime compares by position, not text; reordering is a schema change | Accepted |
-| 0056 | Failure is a second marker: `T!` beside `T?`, lifted with failure winning, discharged by `!!`, tested by `is invalid`, never stored; `/`, fractional `^`, the exact cast, and `parse` produce it unless a non-zero or non-negative fact rules it out; `missing` and `invalid` are the literals of the two states; amends 0039 and 0053 | Proposed |
-| 0057 | `format t : T -> text` and `parse[T] t : text -> T!` are mirrors over one template language, read strictly, a failed `parse` being a `!` (0056); one anonymous `{}` or named `{.f}` placeholders (a record, with record types in `parse`'s bracket, a total text in and `R!` out); `"{}"` is the scalar grammar shared by the lexer, the ingestion decoder, and the CLI; real literals gain exponents; the decoder reads an integer-spelled value into a `real` column; amends 0034 | Proposed |
+| 0052 | `#` counts the fiber only; `bag.count_known` counts present values | Accepted |
+| 0053 | `cast[T] x`: one closed conversion table for numbers and time; retires `to_real` | Accepted; the exact cast is `int!` per 0056 (proposed) |
+| 0054 | Text is NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
+| 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
+| 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Proposed |
+| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Proposed |
