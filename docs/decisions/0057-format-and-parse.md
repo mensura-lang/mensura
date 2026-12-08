@@ -97,6 +97,13 @@ parse[T] t : text -> T!
   missing if any is.  `parse[R] t s` takes a total `text` and returns
   `R!`, a record with the fields of `R`, all total, or a failure.  An
   optional text is parsed field by field with the scalar form.
+- **Using an `R!`.**  Projection and spread lift like any function
+  (ADR 0056 decision 2): `p.price` is a `real!`, and `...p` contributes
+  every field as `T!`, so the result spreads into a row,
+  `(...r, ...parse[R] t r.label)`.  Each field is discharged with the
+  scalar `!!`, or the row is routed away with `is invalid`.  The types
+  do not record that the fields fail together; the values do.  `!!` is
+  not extended to records.
 
 A failed parse is a failed value, never a missing one and never an
 evaluation error: the data can cause it, and an absent input stays
@@ -270,6 +277,5 @@ staged.
 - An optional record type, `R?`, would let `parse`'s named form take a
   `text?` and return `R?!`, lifting the total-input restriction
   compatibly.
-- How a failed record is used: spreading an `R!` into a row, field
-  access on it, and discharging it with `!!`, which ADR 0056 defines on
-  scalar types only.  This gates step 2, not step 1.
+- A record `!!` (`p !! (.price = 0.0, .qty = 0)`) as later sugar, if
+  discharging field by field proves noisy.
