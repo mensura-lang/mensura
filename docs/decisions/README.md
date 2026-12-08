@@ -66,3 +66,4 @@ both rows.
 | 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted |
 | 0054 | Strings are NFC: the ingestion decoder and the lexer normalize every string and enum spelling and reject unassigned code points; produced strings stay NFC; Unicode version pinned by the toolchain; no migration of older stores; amended in place: the type is `text` (Σ*/≡ with NFC representatives), `string` retired with a hint | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` makes an enum orderable by declaration order; the runtime compares by position, not text; reordering is a schema change | Accepted |
+| 0058 | Batch load and export: `mensura run --data`/`--load` as a pure function from a program, bindings, and CSV files to exported views; the loader checks data against the declarations; floors declared, never inferred | Proposed |
