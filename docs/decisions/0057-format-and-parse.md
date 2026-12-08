@@ -258,8 +258,9 @@ ADR 0034's decoder rejects JSON `300` for a `real` column, on the
 grounds that the domains stay apart.  In data the schema already names
 the type, so the spelling decides nothing; rejecting it refuses most
 real files, whose writers drop the `.0`.  The decoder now reads it as
-the exact real, as `parse[real!] "{}"` reads `"300"`.  An integer that
-no real represents exactly is rejected.  Nothing changes in programs.
+`parse[real!] "{}"` reads `"300"`: the nearest real.  An integer too
+large to be exact rounds, as `0.1` does; the spelling changes nothing.
+Nothing changes in programs.
 
 ## Staging
 
