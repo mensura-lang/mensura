@@ -400,7 +400,7 @@ impl<'a> Evaluator<'a> {
                 // sound because a builtin is a pure function of its
                 // arguments.
                 if let Some(builtin) = builtin_head(head) {
-                    return self.eta_expand_builtin(e, builtin, args.len());
+                    return self.eta_expand_builtin(e, builtin, args.len(), locals);
                 }
                 let mut f = self.eval_expr(head, locals)?;
                 for arg in args {
@@ -423,11 +423,19 @@ impl<'a> Evaluator<'a> {
     /// machinery ADR 0030 already built.  The fresh parameter name carries a
     /// `__` marker that no UAX#31 identifier from source can collide with, so
     /// the expansion cannot capture a name the module wrote.
+    ///
+    /// The applied arguments stay unevaluated in the body, so the closure
+    /// captures the locals they may name: in
+    /// ``let count_if { |p| fold `+` (|v| if p v then 1 else 0) }``, the
+    /// expansion of the body under `count_if (|v| v)` must still know what
+    /// `p` is.  Only the outermost closure carries them; the inner curried
+    /// slots are lambdas in its body and see them lexically.
     fn eta_expand_builtin(
         &mut self,
         spine: &Expr,
         builtin: Builtin,
         applied: usize,
+        locals: &[(String, ConstValue)],
     ) -> Option<ConstValue> {
         let arity = builtin.arity();
         if applied > arity {
@@ -497,7 +505,13 @@ impl<'a> Evaluator<'a> {
                 env: Vec::new(),
             }));
         }
-        Some(value)
+        let ConstValue::Closure(outermost) = value else {
+            unreachable!("just constructed a closure");
+        };
+        Some(ConstValue::Closure(Arc::new(Closure {
+            env: locals.to_vec(),
+            ..(*outermost).clone()
+        })))
     }
 
     /// Apply one argument to a const function (ADR 0030, Decision 3): the

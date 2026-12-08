@@ -1,0 +1,46 @@
+// Accepted: a top-level binding written as a partial application of a
+// curried closure keeps the argument it captured (ADR 0030).  Each closure
+// below calls its parameter inside the lambda it hands to a reduction
+// primitive, so the binding that fixes that parameter is point free: its
+// value is the primitive partially applied, and the captured function must
+// still be known when the view applies it to a bag.  The point-free and
+// eta-expanded spellings type the same.
+let count_if { |p| fold `+` (|v| if p v then 1 else 0) }
+let count_true { count_if (|v| v) }
+let count_true_eta { |b| count_if (|v| v) b }
+
+let map_with { |g| map (|v| g v) }
+let doubled { map_with (|v| v * 2) }
+
+let running_by { |g| scan `+` (|r| g r.size) (|r| r.seq) }
+let running_doubled { running_by (|v| v * 2) }
+
+unit Machine {
+  id: text
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    seq: int
+    size: int
+    ok: bool
+  }
+}
+
+view counted {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+      .n = count_true b.ok,
+      .n_eta = count_true_eta b.ok,
+      .total = fold `+` (|v| v) (doubled b.size)
+    )
+}
+
+view running {
+  readings
+    |> assume { arranged }
+    |> assume { complete }
+    |> map_bags |k, b| (.running = running_doubled b)
+}
