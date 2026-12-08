@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Depends on step 1 of `0056-format-and-parse.md` (the shared
+Proposed.  Depends on step 1 of `0057-format-and-parse.md` (the shared
 scalar grammar and one-placeholder `parse`).  Touches the CLI (`run`),
 `mensura-runtime` (a new `batch` module), `docs/toolkit/05-ingestion.md`,
 and `docs/toolkit/04-processing-layer.md`; adds a toolkit page on batch
@@ -206,7 +206,7 @@ Tests pin three:
 ## Alternatives considered
 
 1. **A separate loader option language** (date formats, decimal marks).
-   Rejected by `0056-format-and-parse.md`: a column option is a
+   Rejected by `0057-format-and-parse.md`: a column option is a
    template.
 2. **A `load` statement in the language.**  Rejected for the reason of
    ADR 0034 decision 1: intake is not program text.
