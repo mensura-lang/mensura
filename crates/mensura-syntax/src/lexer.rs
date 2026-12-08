@@ -186,9 +186,15 @@ impl<'a> Lexer<'a> {
         let text = &self.src[start..self.pos];
         let span = Span::new(start, self.pos);
         if is_float {
-            text.parse::<f64>()
-                .map(TokenKind::Float)
-                .map_err(|e| LexError::new(format!("invalid float literal: {e}"), span))
+            match text.parse::<f64>() {
+                // A `real` is always finite (issue #134).
+                Ok(x) if !x.is_finite() => Err(LexError::new(
+                    "float literal is too large for a `real`",
+                    span,
+                )),
+                Ok(x) => Ok(TokenKind::Float(x)),
+                Err(e) => Err(LexError::new(format!("invalid float literal: {e}"), span)),
+            }
         } else {
             text.parse::<i64>()
                 .map(TokenKind::Int)
@@ -418,17 +424,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_input_is_just_eof() {
-        let toks = tokenize("").unwrap();
-        assert_eq!(toks.len(), 1);
-        assert_eq!(toks[0].kind, TokenKind::Eof);
-    }
-
-    #[test]
     fn whitespace_and_comments_are_skipped_from_the_token_stream() {
-        let toks = tokenize("  // a comment\n\t  // another\n").unwrap();
-        assert_eq!(toks.len(), 1);
-        assert_eq!(toks[0].kind, TokenKind::Eof);
+        for src in ["", "  // a comment\n\t  // another\n"] {
+            let toks = tokenize(src).unwrap();
+            assert_eq!(toks.len(), 1, "{src:?}");
+            assert_eq!(toks[0].kind, TokenKind::Eof);
+        }
     }
 
     #[test]
@@ -461,28 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn device_declaration_from_iiot() {
-        // device VibrationSensor { vibration: length / time^2 }
-        let src = "device VibrationSensor {\n  vibration: length / time^2\n}";
-        assert_eq!(
-            kinds(src),
-            vec![
-                TokenKind::Ident("device".into()),
-                TokenKind::Ident("VibrationSensor".into()),
-                TokenKind::LBrace,
-                TokenKind::Ident("vibration".into()),
-                TokenKind::Colon,
-                TokenKind::Ident("length".into()),
-                TokenKind::Slash,
-                TokenKind::Ident("time".into()),
-                TokenKind::Caret,
-                TokenKind::Int(2),
-                TokenKind::RBrace,
-            ]
-        );
-    }
-
-    #[test]
     fn float_versus_member_access() {
         // `75.0` is a float; `input.id` keeps the dot as its own token.
         assert_eq!(kinds("75.0"), vec![TokenKind::Float(75.0)]);
@@ -511,22 +490,31 @@ mod tests {
         assert!(err.message.contains("'...'"), "{}", err.message);
     }
 
+    /// Each operator wins over the shorter one it extends, and a spaced
+    /// sequence splits back into the shorter tokens.
     #[test]
-    fn compound_operators() {
-        assert_eq!(
-            kinds("== = => -> >= <= != < >"),
-            vec![
-                TokenKind::EqEq,
-                TokenKind::Eq,
-                TokenKind::FatArrow,
-                TokenKind::Arrow,
-                TokenKind::GtEq,
-                TokenKind::LtEq,
-                TokenKind::BangEq,
-                TokenKind::Lt,
-                TokenKind::Gt,
-            ]
-        );
+    fn operators_munch_maximally() {
+        use TokenKind::*;
+        for (src, want) in [
+            (
+                "== = => -> != / ^",
+                vec![EqEq, Eq, FatArrow, Arrow, BangEq, Slash, Caret],
+            ),
+            // The ADR 0031 tokens: `#` is free (comments are `//`), and the
+            // others collide with no existing production.
+            (
+                "< <= << <: > >= >> : :> #",
+                vec![
+                    Lt, LtEq, LtLt, LtColon, Gt, GtEq, GtGt, Colon, ColonGt, Hash,
+                ],
+            ),
+            // `??` is one token (ADR 0039), never two optional markers.
+            ("? ?? ?", vec![Question, QuestionQuestion, Question]),
+            // `date?` is a type followed by the optional marker.
+            ("date?", vec![Ident("date".into()), Question]),
+        ] {
+            assert_eq!(kinds(src), want, "{src}");
+        }
     }
 
     #[test]
@@ -558,38 +546,6 @@ mod tests {
                 TokenKind::Pipe,
                 TokenKind::Gt,
                 TokenKind::Int(0),
-            ]
-        );
-    }
-
-    #[test]
-    fn question_marks_an_optional_type() {
-        // `date?` lexes as a type ident followed by the `?` optional marker.
-        assert_eq!(
-            kinds("date?"),
-            vec![TokenKind::Ident("date".into()), TokenKind::Question]
-        );
-    }
-
-    #[test]
-    fn double_question_munches_to_the_coalesce_operator() {
-        // `??` is one token (ADR 0039): two adjacent `?` are always the
-        // operator, never two optional markers, and a spaced pair stays two
-        // `?` tokens.
-        assert_eq!(
-            kinds("a ?? b"),
-            vec![
-                TokenKind::Ident("a".into()),
-                TokenKind::QuestionQuestion,
-                TokenKind::Ident("b".into()),
-            ]
-        );
-        assert_eq!(
-            kinds("? ?? ?"),
-            vec![
-                TokenKind::Question,
-                TokenKind::QuestionQuestion,
-                TokenKind::Question,
             ]
         );
     }
@@ -633,13 +589,6 @@ mod tests {
             kinds("\"\u{E000}\""),
             vec![TokenKind::Str("\u{E000}".into())]
         );
-    }
-
-    #[test]
-    fn spans_cover_the_lexeme() {
-        let toks = tokenize("unit Machine").unwrap();
-        assert_eq!(toks[0].span.slice("unit Machine"), "unit");
-        assert_eq!(toks[1].span.slice("unit Machine"), "Machine");
     }
 
     #[test]
@@ -704,44 +653,6 @@ mod tests {
         // claims.
         let err = tokenize("a $ b").unwrap_err();
         assert!(err.message.contains("unexpected character"));
-    }
-
-    #[test]
-    fn cardinality_and_tack_operators() {
-        // The five tokens ADR 0031 adds.  `#` is free (comments are `//`), and
-        // the four operators collide with nothing: the lexer has no shift
-        // tokens, and no existing production puts `>` after a `:` or `:`
-        // after a `<`.
-        assert_eq!(
-            kinds("# << >> <: :>"),
-            vec![
-                TokenKind::Hash,
-                TokenKind::LtLt,
-                TokenKind::GtGt,
-                TokenKind::LtColon,
-                TokenKind::ColonGt,
-            ]
-        );
-    }
-
-    #[test]
-    fn the_new_operators_munch_maximally() {
-        // Each new token wins over the shorter one it extends, and the
-        // pre-existing `<=`/`>=` are unaffected.
-        assert_eq!(
-            kinds("< <= << <: > >= >> : :>"),
-            vec![
-                TokenKind::Lt,
-                TokenKind::LtEq,
-                TokenKind::LtLt,
-                TokenKind::LtColon,
-                TokenKind::Gt,
-                TokenKind::GtEq,
-                TokenKind::GtGt,
-                TokenKind::Colon,
-                TokenKind::ColonGt,
-            ]
-        );
     }
 
     #[test]

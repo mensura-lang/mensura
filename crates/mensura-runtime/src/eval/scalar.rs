@@ -409,6 +409,16 @@ fn rank_literal_against(lit: Value, other: &Value) -> Value {
     }
 }
 
+/// A real result, which is always finite: what IEEE would make `NaN` or an
+/// infinity is an evaluation error instead (issue #134).
+fn finite(op: BinOp, x: f64, y: f64, result: f64) -> Result<Value, EvalError> {
+    if result.is_finite() {
+        Ok(Value::Real(result))
+    } else {
+        err(mensura_types::non_finite_reason(op, x, y, result))
+    }
+}
+
 /// Arithmetic on matching numeric domains (no coercion, ADR 0014); `/` is
 /// real-only and `^` on ints requires a non-negative exponent.
 pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalError> {
@@ -430,19 +440,24 @@ pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalErr
                 None => err("integer overflow in arithmetic"),
             }
         }
-        (Value::Real(x), Value::Real(y)) => Ok(Value::Real(match op {
-            BinOp::Add => x + y,
-            BinOp::Sub => x - y,
-            BinOp::Mul => x * y,
-            BinOp::Div => x / y,
-            BinOp::Pow => x.powf(y),
-            _ => unreachable!(),
-        })),
+        (Value::Real(x), Value::Real(y)) => finite(
+            op,
+            x,
+            y,
+            match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => x / y,
+                BinOp::Pow => x.powf(y),
+                _ => unreachable!(),
+            },
+        ),
         // A dimensioned base raised to an integer-literal exponent
         // (`r.x ^ 2`, ADR 0026): the only place the checker admits a mixed
         // `real`/`int` pair.
         (Value::Real(x), Value::Int(y)) if op == BinOp::Pow => match i32::try_from(y) {
-            Ok(exp) => Ok(Value::Real(x.powi(exp))),
+            Ok(exp) => finite(op, x, y as f64, x.powi(exp)),
             Err(_) => err("`^` exponent out of range"),
         },
         // The torsor difference (ADR 0036 decision 4): `instant - instant`

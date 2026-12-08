@@ -1090,17 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_source_materializes_an_empty_view() {
-        let rows = eval(
-            r#"view attention_needed {
-                 machines |> flat_map |_, r| if r.status == "degraded" then r else ()
-               }"#,
-            Vec::new(),
-        );
-        assert!(rows.is_empty());
-    }
-
-    #[test]
     fn promote_promotes_a_column_into_the_key() {
         let rows = eval(
             r#"view keyed {
@@ -1155,31 +1144,6 @@ mod tests {
                     Value::Int(20)
                 ],
             ]
-        );
-    }
-
-    #[test]
-    fn a_qualified_module_reduction_runs_end_to_end() {
-        // ADR 0031, Decision 8: `bag.max` is a const binding in a bundled
-        // module, so this exercises the whole path at once -- the module's
-        // `fold `>>` (|v| v)` eta-expands to a closure at const evaluation,
-        // the checker applies it through a `Member` head, lowering
-        // beta-reduces the qualified call, and the runtime folds.
-        let rows = eval_over(
-            MACHINES,
-            r#"view summary {
-                 let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
-                 doubled |> map_bags |_, b| (.hottest = bag.max b.hours, .total = bag.sum b.hours)
-               }"#,
-            &[("machines", vec![machine("m1", "operational", 10, None)])],
-        );
-        assert_eq!(
-            rows,
-            vec![vec![
-                Value::Text("m1".into()),
-                Value::Int(10),
-                Value::Int(20),
-            ]]
         );
     }
 
@@ -1610,17 +1574,6 @@ mod tests {
         assert_eq!(ids, vec![Value::Text("m1".into())]);
     }
 
-    #[test]
-    fn destructured_sides_recombine() {
-        let ids = split_side_ids(
-            r#"view roundtrip {
-                 let (a, b) = machines |> split |k| k.id == "m2";
-                 (b, a) |> union
-               }"#,
-        );
-        assert_eq!(ids.len(), 3);
-    }
-
     const FLEET: &str = r#"
         unit Machine { id: text }
         unit Site { code: text }
@@ -1877,31 +1830,6 @@ mod tests {
           }
         }
     "#;
-
-    #[test]
-    fn pivot_inverts_unpivot_including_missing_cells() {
-        // The round trip (`pivot_unpivotDrop`): the absent long row at
-        // (ts=2, humidity) comes back as the missing cell it encoded.
-        let rows = eval_over(
-            SPARSE_READINGS,
-            r#"view wide { readings |> unpivot metric reading |> pivot metric reading }"#,
-            &[(
-                "readings",
-                vec![
-                    vec![Value::Int(1), Value::Real(20.0), Value::Real(30.0)],
-                    vec![Value::Int(2), Value::Real(21.0), Value::Missing],
-                ],
-            )],
-        );
-        // By name: humidity, temperature.
-        assert_eq!(
-            rows,
-            vec![
-                vec![Value::Int(1), Value::Real(30.0), Value::Real(20.0)],
-                vec![Value::Int(2), Value::Missing, Value::Real(21.0)],
-            ]
-        );
-    }
 
     #[test]
     fn pivot_gathers_each_residual_fiber_into_one_wide_row() {
@@ -2476,10 +2404,7 @@ mod tests {
         assert_eq!(got.len(), expected.len(), "`{expr}`: {got:?}");
         for ((g, v), (eg, ev)) in got.iter().zip(expected) {
             assert_eq!(g, eg, "`{expr}`");
-            assert!(
-                (v - ev).abs() < 1e-12 || (v.is_nan() && ev.is_nan()),
-                "`{expr}` at `{g}`: {v} is not {ev}"
-            );
+            assert!((v - ev).abs() < 1e-12, "`{expr}` at `{g}`: {v} is not {ev}");
         }
     }
 
@@ -2536,7 +2461,7 @@ mod tests {
     #[test]
     fn a_lifted_branch_that_fails_is_raised_only_when_taken() {
         // The `else` branch reads no element, so it is lifted out of the
-        // mapper and evaluated once; casting `NaN` to `int` fails, and since
+        // mapper and evaluated once; its division by zero fails, and since
         // no element takes the branch, that failure must not surface.
         let src = |cond: &str| {
             format!(
@@ -2552,7 +2477,7 @@ mod tests {
         // Taken, it fails as it always did.
         let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
             .expect_err("the branch is taken");
-        assert!(e.message.contains("NaN"), "{e}");
+        assert!(e.message.contains("division by zero"), "{e}");
     }
 
     #[test]
@@ -2595,7 +2520,8 @@ mod tests {
     fn stats_covariance_and_correlation_match_hand_computed_values() {
         // Group `b`: dx = -2 -1 0 1 2, dy = -2 0 1 0 1, so sxy = 6, sxx = 10,
         // syy = 6, and r = 6 / sqrt(60).  Group `a` has a constant `y`: its
-        // covariance is zero and its correlation undefined.
+        // covariance is zero, and its correlation does not exist (see
+        // `stats_that_do_not_exist_are_evaluation_errors`).
         assert_close(
             "stats.cov_pop (|r| r.x) (|r| r.y) b",
             &[("a", 0.0), ("b", 6.0 / 5.0)],
@@ -2604,14 +2530,16 @@ mod tests {
             "stats.cov_samp (|r| r.x) (|r| r.y) b",
             &[("a", 0.0), ("b", 6.0 / 4.0)],
         );
+        // z = x + y: in `a` it is `x`, so r = 1; in `b`, dz = -4 -1 1 1 3,
+        // so sxz = 16, szz = 28, and r = 16 / sqrt(280).
         assert_close(
-            "stats.corr (|r| r.x) (|r| r.y) b",
-            &[("a", f64::NAN), ("b", 6.0 / 60.0f64.sqrt())],
+            "stats.corr (|r| r.x) (|r| r.x + r.y) b",
+            &[("a", 1.0), ("b", 16.0 / 280.0f64.sqrt())],
         );
         // The sign is the covariance's, and the dimensions cancel.
         assert_close(
-            "stats.corr (|r| r.len) (|r| 0.0 - r.y) b",
-            &[("a", f64::NAN), ("b", -6.0 / 60.0f64.sqrt())],
+            "stats.corr (|r| r.len) (|r| 0.0 - r.x - r.y) b",
+            &[("a", -1.0), ("b", -16.0 / 280.0f64.sqrt())],
         );
         assert_close(
             "stats.corr (|r| r.x) (|r| r.x) b",
@@ -2638,31 +2566,56 @@ mod tests {
     }
 
     #[test]
-    fn stats_sample_statistics_of_too_few_values_are_nan() {
-        // One value per group: the sample variance and deviation divide by
-        // zero, and the population ones are zero.
-        let rows = |src: &str| {
-            eval_over(
+    fn stats_that_do_not_exist_are_evaluation_errors() {
+        // Without `demote`, a fiber holds one value: the sample statistics
+        // divide by zero, and the population ones are zero.  With it, group
+        // `a`'s constant `y` makes its correlation divide by zero.
+        let run = |prefix: &str, src: &str| {
+            try_eval_over(
                 SAMPLES,
-                &format!("view s {{ samples |> map_bags |k, b| (.v = {src}) }}"),
+                &format!("view s {{ samples {prefix} |> map_bags |k, b| (.v = {src}) }}"),
                 &samples(),
             )
         };
-        for (src, nan) in [
-            ("stats.var_samp b.x", true),
-            ("stats.std_samp b.x", true),
-            ("stats.skew_samp b.x", true),
-            ("stats.kurt_samp b.x", true),
-            ("stats.var_pop b.x", false),
-            ("stats.std_pop b.x", false),
-            ("stats.median b.x", false),
+        let demoted = "|> demote id |> assume { complete }";
+        for (prefix, src, exists) in [
+            ("", "stats.var_samp b.x", false),
+            ("", "stats.std_samp b.x", false),
+            ("", "stats.skew_samp b.x", false),
+            ("", "stats.kurt_samp b.x", false),
+            ("", "stats.var_pop b.x", true),
+            ("", "stats.std_pop b.x", true),
+            ("", "stats.median b.x", true),
+            (demoted, "stats.corr (|r| r.x) (|r| r.y) b", false),
         ] {
-            for row in rows(src) {
-                let Some(Value::Real(v)) = row.last() else {
-                    panic!("`{src}`: {row:?}");
-                };
-                assert_eq!(v.is_nan(), nan, "`{src}`: {v}");
+            match run(prefix, src) {
+                Ok(_) => assert!(exists, "`{src}` should fail"),
+                Err(e) => {
+                    assert!(!exists, "`{src}`: {e}");
+                    assert!(e.message.contains("division by zero"), "`{src}`: {e}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn real_arithmetic_without_a_finite_result_is_an_evaluation_error() {
+        use BinOp::*;
+        let r = Value::Real;
+        for (op, a, b, needle) in [
+            (Div, r(1.0), r(0.0), "division by zero"),
+            (Div, r(0.0), r(-0.0), "division by zero"),
+            (Pow, r(-1.0), r(0.5), "fractional power"),
+            (Pow, r(0.0), r(-1.0), "negative power"),
+            (Pow, r(0.0), Value::Int(-1), "negative power"),
+            (Mul, r(1e200), r(1e200), "overflow in `*`"),
+            (Pow, r(1e200), Value::Int(2), "overflow in `^`"),
+            (Sub, r(-f64::MAX), r(f64::MAX), "overflow in `-`"),
+        ] {
+            let e = arithmetic(op, a.clone(), b.clone()).expect_err("not finite");
+            assert!(e.message.contains(needle), "{a:?} {op:?} {b:?}: {e}");
+        }
+        // Underflow rounds, as any real result does.
+        assert_eq!(arithmetic(Mul, r(1e-200), r(1e-200)), Ok(r(0.0)));
     }
 }

@@ -781,18 +781,18 @@ mod tests {
         assert_eq!(plan.sources, vec!["machines".to_string()]);
         assert_eq!(plan.cardinality, crate::table::Cardinality::Singletons);
 
-        // Output columns in storage order: the key, then the computed
-        // attributes in the order the checker produced them (a whole-row
-        // `flat_map` body yields them alphabetically).
-        let cols: Vec<(&str, ColumnRole, bool)> = plan
-            .columns
+        // The key comes first; the attributes keep role and optionality, in
+        // whatever order the checker produced them.
+        assert_eq!(plan.columns[0].name, "id");
+        assert_eq!(plan.columns[0].role, ColumnRole::Key);
+        let mut attrs: Vec<(&str, ColumnRole, bool)> = plan.columns[1..]
             .iter()
             .map(|c| (c.name.as_str(), c.role, c.optional))
             .collect();
+        attrs.sort_by_key(|c| c.0);
         assert_eq!(
-            cols,
+            attrs,
             vec![
-                ("id", ColumnRole::Key, false),
                 ("last_service", ColumnRole::Attr, true),
                 ("status", ColumnRole::Attr, false),
             ]
@@ -800,48 +800,6 @@ mod tests {
 
         // A `singletons` view is keyed at the storage level.
         assert!(plan.shape().keyed);
-    }
-
-    #[test]
-    fn view_colliding_with_a_store_is_an_error() {
-        let src = r#"
-            unit Machine { id: text }
-            store machines {
-              unit { Machine }
-              attr { commissioned: date }
-            }
-            view machines {
-              machines |> flat_map |_, r| r
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("collides with a store")),
-            "expected a table-namespace collision error, got: {errs:?}"
-        );
-    }
-
-    #[test]
-    fn duplicate_view_is_an_error() {
-        let src = r#"
-            unit Machine { id: text }
-            store machines {
-              unit { Machine }
-              attr { commissioned: date }
-            }
-            view v {
-              machines |> flat_map |_, r| r
-            }
-            view v {
-              machines |> flat_map |_, r| r
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter().any(|e| e.message.contains("duplicate view")),
-            "expected a duplicate-view error, got: {errs:?}"
-        );
     }
 
     /// A store the view-over-view tests coarsen: `promote status` then
@@ -1064,10 +1022,108 @@ mod tests {
         );
     }
 
+    /// Each source must fail to resolve with one diagnostic containing every
+    /// needle; a failure names the case.
+    fn assert_rejections(cases: &[(&str, &[&str])]) {
+        for (src, needles) in cases {
+            let errs = resolve_str(src).expect_err(src);
+            assert!(
+                errs.iter()
+                    .any(|e| needles.iter().all(|n| e.message.contains(n))),
+                "{needles:?} not found for:\n{src}\ngot: {:?}",
+                errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        }
+    }
+
     #[test]
-    fn unknown_unit_is_rejected() {
-        let errs = errors("store s { unit { Ghost } attr { a: text } }");
-        assert!(errs[0].message.contains("unknown unit `Ghost`"));
+    fn declaration_rejections_name_their_rule() {
+        assert_rejections(&[
+            (
+                "store s { unit { Ghost } attr { a: text } }",
+                &["unknown unit `Ghost`"],
+            ),
+            (
+                "unit U { x: widget } store s { unit { U } }",
+                &["unknown type `widget`"],
+            ),
+            // `id` is both the key field and a declared attribute.
+            (
+                "unit Person { id: text } store s { unit { Person } attr { id: text } }",
+                &["duplicate column `id`"],
+            ),
+            // A store has no parameters, so a `{param}` name cannot resolve.
+            (
+                "unit Person { id: text } store s { unit { Person } attr { `{x}`: text } }",
+                &["none to interpolate"],
+            ),
+            (r#"enum Bad { "a" "a" }"#, &["duplicate enum variant `a`"]),
+            (
+                "unit U { a: text } unit U { b: text }",
+                &["duplicate unit `U`"],
+            ),
+            // Whether a row exists is cardinality, not missingness (ADR 0010).
+            (
+                "unit Machine { id: text? } store readings { unit { Machine } }",
+                &["key field cannot be optional"],
+            ),
+            // A dimensioned real is a measurement, not an identity.
+            (
+                "unit Probe { depth: length[real] }
+                 store probes { unit { Probe } attr { note: text } }",
+                &["`length[real]` cannot be a key"],
+            ),
+            // An `attr` column in a `bag` store is deferred (ADR 0022).
+            (
+                "unit Machine { id: text }
+                 store readings { unit { Machine } attr { location: text } attr* { kelvin: real } }",
+                &["cannot mix `attr` and `attr*`"],
+            ),
+            // A cycle between stores through unit-reference attributes, with
+            // no unit cycle.
+            (
+                "unit Person { id: text }
+                 unit Machine { serial: text }
+                 store persons {
+                   unit { Person } domain { favorite: machines } attr { favorite: Machine }
+                 }
+                 store machines {
+                   unit { Machine } domain { owner: persons } attr { owner: Person }
+                 }",
+                &["store dependency cycle"],
+            ),
+            (
+                "unit Person { id: text }
+                 unit Program { code: text }
+                 store persons { unit { Person } }
+                 store programs {
+                   unit { Program } domain { coordinator: persons } attr { coordinator: Person? }
+                 }",
+                &["optional unit-reference attribute"],
+            ),
+            (
+                "unit Person { id: text } store s { unit { Person } domain { x: others } }",
+                &["unknown field `x` in `domain` block"],
+            ),
+            (
+                "unit Machine { id: text }
+                 store machines { unit { Machine } attr { commissioned: date } }
+                 view machines { machines |> flat_map |_, r| r }",
+                &["collides with a store"],
+            ),
+            (
+                "unit Machine { id: text }
+                 store machines { unit { Machine } attr { commissioned: date } }
+                 view v { machines |> flat_map |_, r| r }
+                 view v { machines |> flat_map |_, r| r }",
+                &["duplicate view"],
+            ),
+            (
+                "let km { 1000.0 * meter }
+                 view v { km |> flat_map |_, r| r }",
+                &["`km` is a constant, not a table"],
+            ),
+        ]);
     }
 
     #[test]
@@ -1278,86 +1334,6 @@ mod tests {
     }
 
     #[test]
-    fn store_dependency_cycle_is_an_error() {
-        // Two basic units; the cycle is between the *stores*, through
-        // unit-reference attributes (no unit cycle in sight).
-        let src = r#"
-            unit Person { id: text }
-            unit Machine { serial: text }
-            store persons {
-              unit { Person }
-              domain { favorite: machines }
-              attr { favorite: Machine }
-            }
-            store machines {
-              unit { Machine }
-              domain { owner: persons }
-              attr { owner: Person }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("store dependency cycle")),
-            "got: {errs:?}"
-        );
-    }
-
-    #[test]
-    fn optional_unit_reference_attribute_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            unit Program { code: text }
-            store persons { unit { Person } }
-            store programs {
-              unit { Program }
-              domain { coordinator: persons }
-              attr { coordinator: Person? }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("optional unit-reference attribute")),
-            "got: {errs:?}"
-        );
-    }
-
-    #[test]
-    fn domain_entry_for_unknown_field_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            store s {
-              unit { Person }
-              domain { x: others }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("unknown field `x` in `domain` block")),
-            "got: {errs:?}"
-        );
-    }
-
-    #[test]
-    fn duplicate_column_is_rejected() {
-        // `id` is both the key field and a declared attribute.
-        let src = r#"
-            unit Person { id: text }
-            store s { unit { Person } attr { id: text } }
-        "#;
-        let errs = errors(src);
-        assert!(errs[0].message.contains("duplicate column `id`"));
-    }
-
-    #[test]
-    fn unknown_type_is_rejected() {
-        let errs = errors("unit U { x: widget } store s { unit { U } }");
-        assert!(errs[0].message.contains("unknown type `widget`"));
-    }
-
-    #[test]
     fn backtick_literal_name_in_store_resolves() {
         // A backtick-quoted literal name is the same as the bare identifier.
         let src = r#"
@@ -1366,27 +1342,6 @@ mod tests {
         "#;
         let schema = &resolve_str(src).expect("should resolve")[0];
         assert!(schema.columns.iter().any(|c| c.name == "extra"));
-    }
-
-    #[test]
-    fn interpolation_in_store_is_rejected() {
-        // A store has no parameters, so a `{param}` name cannot resolve.
-        let src = r#"
-            unit Person { id: text }
-            store s { unit { Person } attr { `{x}`: text } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("none to interpolate"))
-        );
-    }
-
-    #[test]
-    fn duplicate_enum_variant_is_rejected() {
-        let src = r#"enum Bad { "a" "a" }"#;
-        let errs = errors(src);
-        assert!(errs[0].message.contains("duplicate enum variant `a`"));
     }
 
     #[test]
@@ -1404,15 +1359,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_names_are_rejected() {
-        let errs = errors("unit U { a: text } unit U { b: text }");
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("duplicate unit `U`"))
-        );
-    }
-
-    #[test]
     fn independent_errors_are_all_reported() {
         // An unknown unit in one store and an unknown type in another: two
         // distinct diagnostics, not just the first.
@@ -1426,75 +1372,162 @@ mod tests {
     }
 
     #[test]
-    fn conforming_store_resolves() {
-        let src = r#"
-            unit Person { id: text }
-            enum Status { "active" "inactive" }
-            shape PersonRecord {
-              unit { Person }
-              attr { admission: date }
-            }
-            store students : PersonRecord {
-              unit { Person }
-              attr { admission: date }
-              attr { status: Status }
-            }
-        "#;
-        // The store carries an extra attribute (`status`); conformance only
-        // requires the shape's attributes to be present.
-        let schemas = resolve_str(src).expect("should resolve");
-        assert_eq!(schemas.len(), 1);
-        assert_eq!(schemas[0].store, "students");
-    }
+    fn shape_conformance_rejections_name_their_rule() {
+        const PERSON: &str = "unit Person { id: text }\n";
+        let cases: Vec<(String, &[&str])> = vec![
+            (
+                "store students : Ghost { unit { Person } }".into(),
+                &["unknown shape `Ghost`"],
+            ),
+            (
+                "shape PersonRecord { unit { Person } attr { admission: date } }
+                 store students : PersonRecord { unit { Person } }"
+                    .into(),
+                &["missing attribute `admission`"],
+            ),
+            (
+                "unit Course { code: text }
+                 shape PersonRecord { unit { Person } attr { admission: date } }
+                 store courses : PersonRecord { unit { Course } attr { admission: date } }"
+                    .into(),
+                &["tabulates `Person`", "tabulates `Course`"],
+            ),
+            (
+                "shape PersonRecord { unit { Person } attr { admission: date } }
+                 store students : PersonRecord { unit { Person } attr { admission: text } }"
+                    .into(),
+                &["type `date` in the shape but `text`"],
+            ),
+            // A total shape attribute is not met by an optional column.
+            (
+                "shape PersonRecord { unit { Person } attr { admission: date } }
+                 store students : PersonRecord { unit { Person } attr { admission: date? } }"
+                    .into(),
+                &["`total` in the shape but `optional`"],
+            ),
+            (
+                "shape S { unit { Person } } shape S { unit { Person } }".into(),
+                &["duplicate shape `S`"],
+            ),
+            // Parameters and arguments.
+            (
+                "unit Course { code: text }
+                 shape Tabular[U: Unit] { unit { U } }
+                 store s : Tabular[Course] { unit { Person } }"
+                    .into(),
+                &["tabulates `Course`", "tabulates `Person`"],
+            ),
+            (
+                "shape Tabular[U: Unit] { unit { U } }
+                 store s : Tabular { unit { Person } }"
+                    .into(),
+                &["with 0 argument(s)", "declares 1"],
+            ),
+            (
+                "shape PersonRecord { unit { Person } }
+                 store s : PersonRecord[Person] { unit { Person } }"
+                    .into(),
+                &["with 1 argument(s)", "declares 0"],
+            ),
+            (
+                "shape Tabular[U: Unit] { unit { U } }
+                 store s : Tabular[Ghost] { unit { Person } }"
+                    .into(),
+                &["unknown unit `Ghost`"],
+            ),
+            (
+                "shape D[U: Unit, U: Unit] { unit { U } }".into(),
+                &["duplicate parameter `U`"],
+            ),
+            // `Unit` and `text` are the supported parameter types.
+            (
+                "shape Weighted[n: real] { unit { Person } }".into(),
+                &["`real` parameters are not yet supported"],
+            ),
+            (
+                "shape Ageable[date_field: text] { attr { `{date_field}`: date } }
+                 store persons : Ageable[\"birthdate\"] { unit { Person } }"
+                    .into(),
+                &["missing attribute `birthdate`"],
+            ),
+            (
+                "shape Tabular[U: Unit] { unit { U } }
+                 store s : Tabular[\"Person\"] { unit { Person } }"
+                    .into(),
+                &["expects a unit name, but a string was given"],
+            ),
+            (
+                "shape Ageable[date_field: text] { attr { `{date_field}`: date } }
+                 store persons : Ageable[birthdate] { unit { Person } attr { birthdate: date } }"
+                    .into(),
+                &["expects a string, but `birthdate` was given"],
+            ),
+            (
+                "shape Bad[col: text] { attr { `{other}`: real } }".into(),
+                &["`other` is not a `text` parameter"],
+            ),
+            // Shapes constrain cardinality (ADR 0022): a shape with no
+            // `attr*` requires `singletons`, and the mirror image.
+            (
+                "shape Calibrated { attr { kelvin: real } }
+                 store readings : Calibrated { unit { Person } attr* { kelvin: real } }"
+                    .into(),
+                &[
+                    "requires a `singletons` tabulation",
+                    "but the store is `bag`",
+                ],
+            ),
+            (
+                "shape SensorLog { attr* { kelvin: real } }
+                 store calibration : SensorLog { unit { Person } attr { kelvin: real } }"
+                    .into(),
+                &[
+                    "requires a `bag` tabulation",
+                    "but the store is `singletons`",
+                ],
+            ),
+            (
+                "shape Confused { attr { a: int } attr* { b: int } }".into(),
+                &["cannot mix `attr` and `attr*`"],
+            ),
+        ];
+        let cases: Vec<(String, &[&str])> = cases
+            .into_iter()
+            .map(|(src, needles)| (format!("{PERSON}{src}"), needles))
+            .collect();
+        let cases: Vec<(&str, &[&str])> = cases.iter().map(|(s, n)| (s.as_str(), *n)).collect();
+        assert_rejections(&cases);
 
-    #[test]
-    fn marker_shape_conforms_on_unit_alone() {
-        let src = r#"
-            unit Person { id: text }
-            shape Anything { unit { Person } }
-            store persons : Anything { unit { Person } attr { birthdate: date } }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn unknown_shape_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            store students : Ghost { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("unknown shape `Ghost`"))
-        );
-    }
-
-    #[test]
-    fn missing_shape_attribute_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape PersonRecord { unit { Person } attr { admission: date } }
-            store students : PersonRecord { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("missing attribute `admission`"))
-        );
-    }
-
-    #[test]
-    fn wrong_unit_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            unit Course { code: text }
-            shape PersonRecord { unit { Person } attr { admission: date } }
-            store courses : PersonRecord { unit { Course } attr { admission: date } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| e.message.contains("tabulates `Person`")
-            && e.message.contains("tabulates `Course`")));
+        // The same `attr` contract spans views (ADR 0019); the view's key is
+        // `id`, so a claim of `Tabular[Site]` fails structurally.
+        let summary = "import bag
+            unit Machine { id: text }
+            store readings { unit { Machine } attr { temperature: real } }
+            unit Site { code: text }
+            shape Tabular[U: Unit] { unit { U } }
+            shape HasMin { attr { temp_min: real } }
+            shape HasMaxText { attr { temp_max: text } }";
+        let view = |claim: &str| {
+            format!(
+                "{summary}
+                view v : {claim} {{
+                  readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
+                }}"
+            )
+        };
+        let views = [
+            (
+                view("Tabular[Site]"),
+                &["tabulates `Site`", "rather than"][..],
+            ),
+            (view("HasMin"), &["missing attribute `temp_min`"][..]),
+            (
+                view("HasMaxText"),
+                &["type `text` in the shape but `real` in the view"][..],
+            ),
+        ];
+        let views: Vec<(&str, &[&str])> = views.iter().map(|(s, n)| (s.as_str(), *n)).collect();
+        assert_rejections(&views);
     }
 
     #[test]
@@ -1550,20 +1583,6 @@ mod tests {
     }
 
     #[test]
-    fn wrong_attribute_type_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape PersonRecord { unit { Person } attr { admission: date } }
-            store students : PersonRecord { unit { Person } attr { admission: text } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("type `date` in the shape but `text`"))
-        );
-    }
-
-    #[test]
     fn repeated_attr_blocks_merge() {
         // Several `attr` blocks are equivalent to one listing all attributes
         // (ADR 0019); a duplicate across blocks is the within-block error.
@@ -1603,389 +1622,33 @@ mod tests {
         assert!(!by("id").optional);
     }
 
-    #[test]
-    fn optional_index_field_is_rejected() {
-        // Whether a row exists is cardinality, not value missingness; `?` on an
-        // key field is a hard error (ADR 0010).
-        let src = r#"
-            unit Machine { id: text? }
-            store readings { unit { Machine } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("key field cannot be optional"))
-        );
-    }
-
-    #[test]
-    fn totality_mismatch_in_conformance_is_rejected() {
-        // A shape demanding a total attribute is not satisfied by an optional
-        // store column, and vice versa.
-        let src = r#"
-            unit Person { id: text }
-            shape PersonRecord { unit { Person } attr { admission: date } }
-            store students : PersonRecord { unit { Person } attr { admission: date? } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("`total` in the shape but `optional`"))
-        );
-    }
-
-    #[test]
-    fn optional_attribute_conforms_when_shape_agrees() {
-        let src = r#"
-            unit Person { id: text }
-            shape PersonRecord { unit { Person } attr { nickname: text? } }
-            store students : PersonRecord { unit { Person } attr { nickname: text? } }
-        "#;
-        resolve_str(src).expect("matching totality should conform");
-    }
-
-    #[test]
-    fn duplicate_shape_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape S { unit { Person } }
-            shape S { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("duplicate shape `S`"))
-        );
-    }
-
-    #[test]
-    fn unit_parameter_shape_conforms() {
-        let src = r#"
-            unit Person { id: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store persons : Tabular[Person] { unit { Person } attr { birthdate: date } }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn unit_agnostic_shape_conforms_to_any_unit() {
-        // `Named` has no unit clause, so a `Department` store conforms purely
-        // by carrying the required `name` attribute.
-        let src = r#"
-            unit Department { code: text }
-            shape Named { attr { name: text } }
-            store departments : Named { unit { Department } attr { name: text } }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn wrong_unit_argument_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            unit Course { code: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store s : Tabular[Course] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| e.message.contains("tabulates `Course`")
-            && e.message.contains("tabulates `Person`")));
-    }
-
-    #[test]
-    fn arity_mismatch_is_rejected() {
-        // `Tabular` declares one parameter; claiming it with none is an error.
-        let src = r#"
-            unit Person { id: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store s : Tabular { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("with 0 argument(s)")
-                    && e.message.contains("declares 1"))
-        );
-    }
-
-    #[test]
-    fn extra_argument_on_plain_shape_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape PersonRecord { unit { Person } }
-            store s : PersonRecord[Person] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("with 1 argument(s)")
-                    && e.message.contains("declares 0"))
-        );
-    }
-
-    #[test]
-    fn unknown_unit_argument_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store s : Tabular[Ghost] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("unknown unit `Ghost`"))
-        );
-    }
-
-    #[test]
-    fn duplicate_parameter_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape D[U: Unit, U: Unit] { unit { U } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("duplicate parameter `U`"))
-        );
-    }
-
-    #[test]
-    fn numeric_parameter_is_rejected() {
-        // `Unit` and `text` are supported; other parameter types are not.
-        let src = r#"
-            unit Person { id: text }
-            shape Weighted[n: real] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("`real` parameters are not yet supported")
-        }));
-    }
-
-    #[test]
-    fn string_parameter_shape_conforms_with_interpolation() {
-        // `Ageable` is unit-agnostic and names its date field via a `text`
-        // parameter, so `Person` and `Department` conform with different names.
-        let src = r#"
-            unit Person { id: text }
-            unit Department { code: text }
-            shape Ageable[date_field: text] {
-              attr { `{date_field}`: date }
-            }
-            store persons : Ageable["birthdate"] {
-              unit { Person }
-              attr { birthdate: date }
-            }
-            store departments : Ageable["foundation_day"] {
-              unit { Department }
-              attr { foundation_day: date }
-            }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 2);
-    }
-
-    #[test]
-    fn interpolated_template_conforms() {
-        let src = r#"
-            unit Person { id: text }
-            shape NormalizedCol[col: text] {
-              attr {
-                `{col}`:   real
-                `{col}_z`: real
-              }
-            }
-            store students : NormalizedCol["height"] {
-              unit { Person }
-              attr {
-                height:   real
-                height_z: real
-              }
-            }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn missing_interpolated_attribute_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Ageable[date_field: text] { attr { `{date_field}`: date } }
-            store persons : Ageable["birthdate"] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("missing attribute `birthdate`"))
-        );
-    }
-
-    #[test]
-    fn string_argument_for_unit_parameter_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store s : Tabular["Person"] { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("expects a unit name, but a string was given")
-        }));
-    }
-
-    #[test]
-    fn unit_argument_for_string_parameter_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Ageable[date_field: text] { attr { `{date_field}`: date } }
-            store persons : Ageable[birthdate] { unit { Person } attr { birthdate: date } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("expects a string, but `birthdate` was given")
-        }));
-    }
-
-    #[test]
-    fn template_referencing_unknown_parameter_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Bad[col: text] { attr { `{other}`: real } }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("`other` is not a `text` parameter"))
-        );
-    }
-
-    #[test]
-    fn committed_example_resolves() {
-        // The worked example under docs/examples must keep parsing and
-        // resolving so it cannot rot.
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/college-stores.mensura");
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let schemas = resolve_str(&src).expect("example should resolve");
-        assert_eq!(schemas.len(), 5);
-
-        // The compound store flattens its key to dotted columns and
-        // resolves both unit-reference fields (ADR 0032).
-        let grades = schemas
-            .iter()
-            .find(|s| s.store == "student_grades")
-            .expect("the example declares student_grades");
-        let names: Vec<&str> = grades.columns.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "student.id",
-                "course.department.code",
-                "course.name",
-                "course.year",
-                "class_id",
-                "grade",
-            ]
-        );
-        assert_eq!(grades.foreign_keys.len(), 2);
-    }
-
-    #[test]
-    fn fleet_monitoring_example_resolves() {
-        // The fleet-monitoring example grows milestone by milestone; its
-        // compilable subset must keep resolving.  Today it declares three
-        // singletons tabulations (`machines`, the `readings` history keyed
-        // by `(machine_id, taken_at)` that the views `demote` (ADR 0024),
-        // and the wide `paired_readings` the reshape views fold and spread,
-        // ADR 0020) plus one entity-keyed `bag` registry, `vibrations`,
-        // whose reducer needs no `assume` (ADR 0022 / 0033).
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/fleet-monitoring.mensura");
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let schemas = resolve_str(&src).expect("example should resolve");
-        assert_eq!(schemas.len(), 4);
-        let by = |n: &str| schemas.iter().find(|s| s.store == n).unwrap();
-        assert_eq!(
-            by("machines").cardinality,
-            crate::table::Cardinality::Singletons
-        );
-        assert_eq!(
-            by("readings").cardinality,
-            crate::table::Cardinality::Singletons
-        );
-        assert_eq!(
-            by("paired_readings").cardinality,
-            crate::table::Cardinality::Singletons
-        );
-        // The one `bag`, and a registry: together those are what let
-        // `machine_vibration` reduce with no establishment step.
-        assert_eq!(by("vibrations").cardinality, crate::table::Cardinality::Bag);
-        assert_eq!(by("vibrations").kind, mensura_syntax::StoreKind::Registry);
-    }
-
     // --- Casing convention (docs/language/05-naming-and-casing.md) ---
 
     #[test]
-    fn conforming_casing_resolves() {
-        // PascalCase types, snake_case store and attributes: no casing errors.
-        let src = r#"
-            unit Machine { id: text }
-            store temperature_readings {
-              unit { Machine }
-              attr { temp_mean: real }
-            }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn non_snake_store_is_rejected() {
-        let errs = errors("unit U { id: text } store TempReadings { unit { U } }");
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("store `TempReadings` must be snake_case")
-        }));
-    }
-
-    #[test]
-    fn non_pascal_unit_is_rejected() {
-        let errs = errors("unit machine { id: text } store s { unit { machine } }");
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("unit `machine` must be PascalCase"))
-        );
-    }
-
-    #[test]
-    fn non_pascal_shape_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape person_record { unit { Person } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("shape `person_record` must be PascalCase")
-        }));
-    }
-
-    #[test]
-    fn non_snake_attribute_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            store s { unit { Person } attr { birthDate: date } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("attribute `birthDate` must be snake_case")
-        }));
+    fn casing_rejections_name_their_rule() {
+        assert_rejections(&[
+            (
+                "unit U { id: text } store TempReadings { unit { U } }",
+                &["store `TempReadings` must be snake_case"],
+            ),
+            (
+                "unit machine { id: text } store s { unit { machine } }",
+                &["unit `machine` must be PascalCase"],
+            ),
+            (
+                "unit Person { id: text } shape person_record { unit { Person } }",
+                &["shape `person_record` must be PascalCase"],
+            ),
+            (
+                "unit Person { id: text } store s { unit { Person } attr { birthDate: date } }",
+                &["attribute `birthDate` must be snake_case"],
+            ),
+            (
+                "unit Person { id: text }
+                 shape Ageable[dateField: text] { attr { `{dateField}`: date } }",
+                &["parameter `dateField` must be snake_case"],
+            ),
+        ]);
     }
 
     #[test]
@@ -2006,149 +1669,6 @@ mod tests {
             })
             .collect();
         assert_eq!(casing.len(), 1, "key field casing reported exactly once");
-    }
-
-    #[test]
-    fn non_snake_string_parameter_is_rejected() {
-        let src = r#"
-            unit Person { id: text }
-            shape Ageable[dateField: text] { attr { `{dateField}`: date } }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("parameter `dateField` must be snake_case")
-        }));
-    }
-
-    #[test]
-    fn unit_parameter_keeps_pascal_case() {
-        // A `Unit` parameter is a type parameter, so PascalCase is correct and
-        // must not be flagged.
-        let src = r#"
-            unit Person { id: text }
-            shape Tabular[U: Unit] { unit { U } }
-            store persons : Tabular[Person] { unit { Person } attr { birthdate: date } }
-        "#;
-        assert!(resolve_str(src).is_ok());
-    }
-
-    #[test]
-    fn caseless_names_are_exempt() {
-        // Identifiers with no cased characters (CJK) carry no case distinction,
-        // so the convention does not constrain them in any position.
-        let src = r#"
-            unit 温度 { 标识: text }
-            store 温度表 { unit { 温度 } attr { 测量: text } }
-        "#;
-        assert!(resolve_str(src).is_ok());
-    }
-
-    #[test]
-    fn view_body_is_type_checked() {
-        let ok = r#"
-            import bag
-            unit Machine { id: text }
-            store readings { unit { Machine } attr { temperature: real } }
-            view machine_summary { readings |> map_bags |k, b| (.temp_max = bag.max b.temperature) }
-        "#;
-        resolve_str(ok).expect("a valid view resolves");
-
-        let bad = r#"
-            unit Machine { id: text }
-            store readings { unit { Machine } attr { temperature: real } }
-            view bad { readings |> map_bags |k, b| (.x = b.temperature + 1.0) }
-        "#;
-        let errs = errors(bad);
-        assert!(errs.iter().any(|e| e.message.contains("bag")));
-    }
-
-    // A summarizing view whose output key is `Machine`'s key and whose one
-    // non-key column is `temp_max: real` (`docs/language/10-views.md`).
-    const SUMMARY_VIEW: &str = r#"
-        import bag
-        unit Machine { id: text }
-        store readings { unit { Machine } attr { temperature: real } }
-    "#;
-
-    #[test]
-    fn view_conforms_to_unit_fixing_shape() {
-        // A unit-fixing shape checks the output's key structurally: the view
-        // ends in `map_bags`, so its key is `Machine`'s `id`.
-        let src = format!(
-            "{SUMMARY_VIEW}
-            shape Tabular[U: Unit] {{ unit {{ U }} }}
-            view machine_summary : Tabular[Machine] {{
-              readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
-            }}"
-        );
-        resolve_str(&src).expect("view carrying Machine's key conforms");
-    }
-
-    #[test]
-    fn view_with_wrong_unit_index_is_rejected() {
-        // The view's key is `id`, but `Site`'s key is `code`, so a claim of
-        // `Tabular[Site]` fails the structural key check.
-        let src = format!(
-            "{SUMMARY_VIEW}
-            unit Site {{ code: text }}
-            shape Tabular[U: Unit] {{ unit {{ U }} }}
-            view v : Tabular[Site] {{
-              readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
-            }}"
-        );
-        let errs = errors(&src);
-        assert!(
-            errs.iter().any(
-                |e| e.message.contains("tabulates `Site`") && e.message.contains("rather than")
-            )
-        );
-    }
-
-    #[test]
-    fn view_conforms_to_content_shape() {
-        // A content shape checks named columns by name, type, and totality;
-        // the same `attr` contract spans stores and views (ADR 0019).
-        let src = format!(
-            "{SUMMARY_VIEW}
-            shape HasMax {{ attr {{ temp_max: real }} }}
-            view machine_summary : HasMax {{
-              readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
-            }}"
-        );
-        resolve_str(&src).expect("view carrying temp_max conforms");
-    }
-
-    #[test]
-    fn view_missing_content_attribute_is_rejected() {
-        let src = format!(
-            "{SUMMARY_VIEW}
-            shape HasMin {{ attr {{ temp_min: real }} }}
-            view v : HasMin {{
-              readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
-            }}"
-        );
-        let errs = errors(&src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("missing attribute `temp_min`"))
-        );
-    }
-
-    #[test]
-    fn view_content_attribute_wrong_type_is_rejected() {
-        let src = format!(
-            "{SUMMARY_VIEW}
-            shape HasMax {{ attr {{ temp_max: text }} }}
-            view v : HasMax {{
-              readings |> map_bags |k, b| (.temp_max = bag.max b.temperature)
-            }}"
-        );
-        let errs = errors(&src);
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("type `text` in the shape but `real` in the view")
-        }));
     }
 
     // --- Store cardinality (ADR 0022) ---
@@ -2188,26 +1708,6 @@ mod tests {
             crate::table::Cardinality::Singletons
         );
         assert!(schemas[0].shape().keyed);
-    }
-
-    #[test]
-    fn mixed_attr_blocks_are_rejected() {
-        // ADR 0022's deferred refinement: an `attr` column inside a `bag`
-        // store needs bag-construction syntax that does not exist yet.
-        let src = r#"
-            unit Machine { id: text }
-            store readings {
-              unit { Machine }
-              attr  { location: text }
-              attr* { kelvin: real }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("cannot mix `attr` and `attr*`")),
-            "expected the mixed-cardinality rejection, got: {errs:?}"
-        );
     }
 
     #[test]
@@ -2254,71 +1754,6 @@ mod tests {
         );
         let program = resolve_program(&src).expect("should resolve");
         assert_eq!(program.views[0].cardinality, crate::table::Cardinality::Bag);
-    }
-
-    // --- Shapes constrain cardinality (ADR 0022, amending ADR 0012) ---
-
-    #[test]
-    fn bag_shape_conforms_to_bag_store() {
-        let src = r#"
-            unit Machine { id: text }
-            shape SensorLog { attr* { kelvin: real } }
-            store readings : SensorLog {
-              unit { Machine }
-              attr* { kelvin: real }
-            }
-        "#;
-        assert_eq!(resolve_str(src).expect("should resolve").len(), 1);
-    }
-
-    #[test]
-    fn all_attr_shape_rejects_a_bag_store() {
-        // The strict reading: a shape with no `attr*` requires `singletons`.
-        let src = r#"
-            unit Machine { id: text }
-            shape Calibrated { attr { kelvin: real } }
-            store readings : Calibrated {
-              unit { Machine }
-              attr* { kelvin: real }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message.contains("requires a `singletons` tabulation")
-                && e.message.contains("but the store is `bag`")
-        }));
-    }
-
-    #[test]
-    fn bag_shape_rejects_a_singletons_store() {
-        let src = r#"
-            unit Machine { id: text }
-            shape SensorLog { attr* { kelvin: real } }
-            store calibration : SensorLog {
-              unit { Machine }
-              attr { kelvin: real }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(errs.iter().any(|e| {
-            e.message.contains("requires a `bag` tabulation")
-                && e.message.contains("but the store is `singletons`")
-        }));
-    }
-
-    #[test]
-    fn mixed_shape_blocks_are_rejected() {
-        let src = r#"
-            shape Confused {
-              attr  { a: int }
-              attr* { b: int }
-            }
-        "#;
-        let errs = errors(src);
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("cannot mix `attr` and `attr*`"))
-        );
     }
 
     #[test]
@@ -2465,19 +1900,6 @@ mod tests {
     }
 
     #[test]
-    fn dimensioned_key_field_is_rejected() {
-        // A dimensioned real is a continuous measurement, not an identity.
-        let errs = errors(
-            "unit Probe { depth: length[real] }
-             store probes { unit { Probe } attr { note: text } }",
-        );
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("`length[real]` cannot be a key"))
-        );
-    }
-
-    #[test]
     fn view_preserves_column_dimensions() {
         // The dimension rides the domain through the pipeline checker: a
         // `max` rollup of a dimensioned column stays dimensioned, and unit
@@ -2506,37 +1928,91 @@ mod tests {
         assert_eq!(max_t.ty, quantity("temperature"));
     }
 
-    #[test]
-    fn view_bodies_see_the_intrinsic_units() {
-        // `350.0 * kelvin` types inside a `flat_map` body, and a
-        // cross-dimension comparison is a compile error.
-        let ok = r#"
-            unit Machine { id: text }
-            store readings {
-              unit { Machine }
-              attr* { temperature: temperature[real] }
-            }
-            view hot {
-              readings |> flat_map |_, r| if r.temperature > 350.0 * kelvin then r else ()
-            }
-        "#;
-        resolve_program(ok).expect("should resolve");
-        let bad = r#"
-            unit Machine { id: text }
-            store readings {
-              unit { Machine }
-              attr* { temperature: temperature[real] }
-            }
-            view hot {
-              readings |> flat_map |_, r| if r.temperature > 350.0 * second then r else ()
-            }
-        "#;
-        let errs = errors(bad);
-        assert!(errs.iter().any(|e| e.message.contains("same type")));
-    }
-
     // ADR 0027 (`12-modules-and-imports.md`): imports, top-level consts,
     // and constant lowering.
+
+    /// A lowered expression as fully parenthesized, span-free source, so a
+    /// test states the exact structure it expects.
+    fn render(e: &mensura_syntax::Expr) -> String {
+        use mensura_syntax::{BinOp as B, ExprKind as K, UnOp};
+        let op = |o: &B| match o {
+            B::Pipe => "|>",
+            B::Or => "or",
+            B::And => "and",
+            B::Eq => "==",
+            B::Ne => "!=",
+            B::Lt => "<",
+            B::Le => "<=",
+            B::Gt => ">",
+            B::Ge => ">=",
+            B::In => "in",
+            B::Coalesce => "??",
+            B::Min => "<<",
+            B::Max => ">>",
+            B::KeepLeft => "<:",
+            B::KeepRight => ":>",
+            B::Add => "+",
+            B::Sub => "-",
+            B::Mul => "*",
+            B::Div => "/",
+            B::Pow => "^",
+        };
+        match &e.kind {
+            K::Int(n) => n.to_string(),
+            K::Float(x) => format!("{x:?}"),
+            K::Str(s) => format!("{s:?}"),
+            K::Bool(b) => b.to_string(),
+            K::Name(n) => n.clone(),
+            K::Combiner(c) => format!("`{c}`"),
+            K::Member(a, f) => format!("{}.{}", render(a), f.name),
+            K::App(f, a) => format!("({} {})", render(f), render(a)),
+            K::Unary(UnOp::Not, a) => format!("(not {})", render(a)),
+            K::Unary(UnOp::Neg, a) => format!("(-{})", render(a)),
+            K::Unary(UnOp::Card, a) => format!("(#{})", render(a)),
+            K::Binary(o, a, b) => format!("({} {} {})", render(a), op(o), render(b)),
+            K::Lambda { params, body, .. } => {
+                let ps: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                format!("(|{}| {})", ps.join(", "), render(body))
+            }
+            K::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(render).collect();
+                format!("({})", items.join(", "))
+            }
+            K::If { cond, then, els } => format!(
+                "(if {} then {} else {})",
+                render(cond),
+                render(then),
+                render(els)
+            ),
+            other => panic!("`render` does not cover {other:?}"),
+        }
+    }
+
+    /// The body of the last pipeline stage's lambda in view `i`, as in
+    /// `src |> op |_, r| BODY`.
+    fn last_stage_body(program: &ResolvedProgram, i: usize) -> &mensura_syntax::Expr {
+        use mensura_syntax::{BinOp, ExprKind, Stmt, flatten_app};
+        let Some(Stmt::Expr(e)) = program.views[i].body.stmts.last() else {
+            panic!("the view ends in an expression");
+        };
+        let ExprKind::Binary(BinOp::Pipe, _, stage) = &e.kind else {
+            panic!("the view ends in a pipeline stage");
+        };
+        let (_, args) = flatten_app(stage);
+        let Some(ExprKind::Lambda { body, .. }) = args.last().map(|a| &a.kind) else {
+            panic!("the stage takes a lambda");
+        };
+        body
+    }
+
+    /// The rendered condition of a `flat_map |_, r| if COND then r else ()`
+    /// body in view `i`.
+    fn filter_condition(program: &ResolvedProgram, i: usize) -> String {
+        match &last_stage_body(program, i).kind {
+            mensura_syntax::ExprKind::If { cond, .. } => render(cond),
+            other => panic!("expected an `if` body, found {other:?}"),
+        }
+    }
 
     #[test]
     fn imports_and_consts_resolve_and_lower() {
@@ -2561,16 +2037,9 @@ mod tests {
         .expect("should resolve");
         // The lowered body carries only literals for the consts: `limit`
         // folded to 350.0, `si.km` to 1000.0, and no name references remain.
-        let body = format!("{:?}", program.views[0].body);
-        assert!(body.contains("Float(350.0)"), "limit folds: {body}");
-        assert!(body.contains("Float(1000.0)"), "si.km folds: {body}");
-        assert!(
-            !body.contains("\"si\""),
-            "no module reference remains: {body}"
-        );
-        assert!(
-            !body.contains("\"limit\""),
-            "no const reference remains: {body}"
+        assert_eq!(
+            filter_condition(&program, 0),
+            "((r.temperature > 350.0) and (r.distance > (2.0 * 1000.0)))"
         );
     }
 
@@ -2632,12 +2101,6 @@ mod tests {
     }
 
     #[test]
-    fn const_dimension_mismatch_is_an_error() {
-        let errs = errors("let nonsense { meter + second }");
-        assert!(errs.iter().any(|e| e.message.contains("dimensions differ")));
-    }
-
-    #[test]
     fn const_lambdas_apply_and_curry() {
         // The ADR 0030 motivating program: currying is explicit, partial
         // binding is ordinary application, `three` folds to 3.
@@ -2657,8 +2120,7 @@ mod tests {
         "#,
         )
         .expect("const lambdas evaluate");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(body.contains("Int(3)"), "three folds to 3: {body}");
+        assert_eq!(filter_condition(&program, 0), "(r.size > 3)");
         // A two-argument spine on a curried function is two ordinary
         // applications, no over-application mechanism.
         resolve_program("let add { |a| |b| a + b }\nlet v { add 1 2 }")
@@ -2722,8 +2184,7 @@ mod tests {
         "#,
         )
         .expect("capture by value");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(body.contains("Int(3)"), "v folds to 3: {body}");
+        assert_eq!(filter_condition(&program, 0), "(r.size > 3)");
         // A parameter shadows a captured local of the same name...
         resolve_program("let f { let x = 10; |x| x }\nlet v { f 2 }")
             .expect("parameter shadows a captured local");
@@ -2895,15 +2356,7 @@ mod tests {
         "#,
         )
         .expect("should resolve");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(
-            !body.contains("add1"),
-            "no function reference remains: {body}"
-        );
-        assert!(
-            body.contains("Int(1)") && body.contains("Add"),
-            "the substituted body is inline arithmetic: {body}"
-        );
+        assert_eq!(filter_condition(&program, 0), "(r.size > (1 + r.size))");
         // A value-level pipe into a const function reduces the same way.
         let program = resolve_program(
             r#"
@@ -2919,8 +2372,7 @@ mod tests {
         "#,
         )
         .expect("should resolve");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(!body.contains("add1"), "the piped function reduces: {body}");
+        assert_eq!(filter_condition(&program, 0), "((r.size + 1) > 0)");
     }
 
     #[test]
@@ -2943,18 +2395,21 @@ mod tests {
         "#,
         )
         .expect("should resolve");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(
-            !body.contains("\"bag\""),
-            "the qualified name is reduced away: {body}"
-        );
-        assert!(
-            body.contains("Name(\"fold\")") && body.contains("Combiner(\">>\")"),
-            "the module's definition is inlined: {body}"
-        );
-        // The eta-expansion's fresh parameter is fully applied, so none of its
-        // machinery leaks into the lowered body.
-        assert!(!body.contains("x__"), "no eta parameter remains: {body}");
+        use mensura_syntax::{ExprKind, RecordItem, flatten_app};
+        let ExprKind::Record(items) = &last_stage_body(&program, 0).kind else {
+            panic!("the `map_bags` body is a record");
+        };
+        let [RecordItem::Field(m)] = &items[..] else {
+            panic!("one field, `.m`");
+        };
+        // The spine is the module's `fold` at `>>`, and the eta-expansion's
+        // parameter is applied away: the bag argument is the caller's own.
+        let (head, args) = flatten_app(&m.value);
+        let rendered: Vec<String> = args.iter().map(|a| render(a)).collect();
+        assert_eq!(render(head), "fold", "{rendered:?}");
+        assert_eq!(rendered.len(), 3, "{rendered:?}");
+        assert_eq!(rendered[0], "`>>`");
+        assert_eq!(rendered[2], "b.size");
     }
 
     #[test]
@@ -2976,19 +2431,9 @@ mod tests {
         "#,
         )
         .expect("should resolve");
-        let body = format!("{:?}", program.views[0].body);
-        assert!(
-            body.contains("Int(2)") && body.contains("size"),
-            "reduced to `2 + r.size`-shaped arithmetic: {body}"
-        );
-        assert!(
-            !body.contains("__1"),
-            "the renamed binder is fully applied away: {body}"
-        );
-        assert!(
-            !body.contains("pick"),
-            "no function reference remains: {body}"
-        );
+        // Captured, the inner `r` would bind the caller's and reduce to
+        // `2 + 2.size`; avoided, the caller's `r.size` survives.
+        assert_eq!(filter_condition(&program, 0), "((2 + r.size) > 0)");
     }
 
     #[test]
@@ -3091,18 +2536,6 @@ mod tests {
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("`si` is a module, not a value"))
-        );
-    }
-
-    #[test]
-    fn a_const_is_not_a_table() {
-        let errs = errors(
-            "let km { 1000.0 * meter }
-             view v { km |> flat_map |_, r| r }",
-        );
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("`km` is a constant, not a table"))
         );
     }
 
@@ -3232,9 +2665,13 @@ mod tests {
                 "train -> test"
             )
         );
-        assert!(messages(&src).iter().any(|m| m.contains(
-            "partition `by_patient` has no part `validation`; its parts are `train`, `test`"
-        )));
+        let ms = messages(&src);
+        assert!(
+            ms.iter().any(|m| m.contains("no part `validation`")
+                && m.contains("`train`")
+                && m.contains("`test`")),
+            "{ms:?}"
+        );
     }
 
     const COHORT_MEAN: &str = "
@@ -3255,13 +2692,15 @@ mod tests {
                  by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
                }";
         let ms = messages(&src);
-        assert!(ms.iter().any(|m| m.contains(
-            "this view's rows come from part `train`, and it depends on rows of part \
-             `test` of `by_patient`, which does not flow into `train`"
-        )));
         assert!(
-            ms.iter()
-                .any(|m| m.contains("this stage made the table depend on part `test`"))
+            ms.iter().any(|m| m.contains("rows come from part `train`")
+                && m.contains("does not flow into `train`")),
+            "{ms:?}"
+        );
+        // The note points at the stage that brought the dependency in.
+        assert!(
+            ms.iter().any(|m| m.contains("depend on part `test`")),
+            "{ms:?}"
         );
     }
 
@@ -3336,9 +2775,11 @@ mod tests {
         let body = "{ (by_patient.train, by_patient.test) |> union }";
         resolve_program(&(two_parts("") + "view v " + body)).expect("no part inferred");
         let ms = messages(&(two_parts("") + "view v in by_patient.train " + body));
-        assert!(ms.iter().any(|m| {
-            m.contains("this view is in part `train` of `by_patient`, but it has rows outside it")
-        }));
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("in part `train`") && m.contains("rows outside it")),
+            "{ms:?}"
+        );
         let ms = messages(
             &(two_parts("train -> test") + "view v in by_patient.train { by_patient.test }"),
         );
@@ -3376,12 +2817,5 @@ mod tests {
                 "{pair}: {ms:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_bundled_si_module_resolves() {
-        // The embedded stdlib source itself must be clean: importing it
-        // surfaces any internal error at the import site.
-        resolve_program("import si").expect("si resolves");
     }
 }

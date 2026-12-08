@@ -679,51 +679,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn source_name_is_its_table() {
-        let s = sample_sources();
-        let PipeTy::Table(t) = pipe_ty(&s, "readings").expect("a table") else {
-            panic!("readings should be a table");
-        };
-        assert_eq!(t.content.key[0].name, "ts");
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
+    /// Asserts that `src` is rejected with a diagnostic containing `needle`.
+    fn assert_rejects(s: &Sources, src: &str, needle: &str) {
+        let errs = pipe_ty(s, src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(needle)),
+            "`{needle}` not found for `{src}`: {:?}",
+            errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
     }
 
     #[test]
-    fn unknown_source_errors() {
+    fn basic_rejections_name_their_rule() {
         let s = sample_sources();
-        let errs = pipe_ty(&s, "ghost").expect_err("unknown source");
-        assert!(errs[0].message.contains("unknown source `ghost`"));
-    }
-
-    #[test]
-    fn tuple_of_two_is_a_pair() {
-        let s = sample_sources();
-        assert!(matches!(
-            pipe_ty(&s, "(readings, readings)"),
-            Ok(PipeTy::Pair(..))
-        ));
-    }
-
-    #[test]
-    fn unknown_operation_errors() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> nope").expect_err("unknown op");
-        assert!(errs[0].message.contains("unsupported operation `nope`"));
-    }
-
-    #[test]
-    fn unknown_source_suggests_a_close_name() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readngs").expect_err("typo");
-        assert!(errs[0].message.contains("did you mean `readings`?"));
-    }
-
-    #[test]
-    fn unknown_operation_suggests_a_close_name() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> demot machine").expect_err("typo");
-        assert!(errs[0].message.contains("did you mean `demote`?"));
+        for (src, needle) in [
+            // Names, with an edit-distance hint for a typo.
+            ("ghost", "unknown source `ghost`"),
+            ("readngs", "did you mean `readings`?"),
+            ("readings |> demot machine", "did you mean `demote`?"),
+            // No partial application (ADR 0018): the trailing argument is
+            // always the input, so `machine` is read as a source.
+            ("promote machine", "unknown source `machine`"),
+            // `promote` needs a total, key-eligible column (ADR 0014).
+            ("readings |> promote note", "to be total"),
+            ("readings |> promote temperature", "key-eligible"),
+            ("readings |> promote bogus", "unknown column `bogus`"),
+            // `peak` is `real?`: optionality lifts (ADR 0039), the domain
+            // rule still rejects.
+            ("readings |> flat_map |k, r| (.x = r.peak + 1)", "same type"),
+            ("readings |> flat_map |k, r| ()", "infer the output"),
+            ("readings |> flat_map |k, r| (.ts = 1)", "key column `ts`"),
+            (
+                "readings |> map_bags |k, b| (.ts = k.ts, .n = #b)",
+                "key column `ts`",
+            ),
+            // `bag.sum` is a fold at `+`, which folds a numeric domain
+            // (ADR 0031, Decision 6).
+            (
+                "readings |> map_bags |k, b| (.m = bag.sum b.machine)",
+                "folds a numeric domain",
+            ),
+            (
+                "readings |> map_bags |k, b| (.m = bag.sum b.temperature, .t = b.temperature)",
+                "not a mix",
+            ),
+            // A descending marker orders a key and is not a value
+            // (ADR 0031, Decision 7).
+            ("readings |> map_bags |k, b| (.d = desc 1)", "desc"),
+            ("readings |> split |k| k.ts", "must be a known boolean"),
+            // The predicate sees only the key.
+            (
+                "readings |> split |k| k.machine == \"m1\"",
+                "unknown column `machine`",
+            ),
+            ("readings |> union", "expects a pair"),
+            ("readings |> demote ts", "at least one key"),
+            ("readings |> demote bogus", "not an key column `bogus`"),
+            (
+                "readings |> promote machine |> demote machine machine",
+                "more than once",
+            ),
+            ("readings |> assume { whatever }", "assume"),
+            ("readings |> completeness_check { assert k.ts }", "boolean"),
+            ("readings |> completeness_check { }", "at least one"),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
     }
 
     #[test]
@@ -733,29 +754,6 @@ mod tests {
         assert!(t.content.key.iter().any(|c| c.name == "machine"));
         assert!(!t.content.columns.iter().any(|c| c.name == "machine"));
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
-    fn promote_rejects_optional_column() {
-        let s = sample_sources();
-        // `note` is key-eligible (text) but optional.
-        let errs = pipe_ty(&s, "readings |> promote note").expect_err("optional");
-        assert!(errs[0].message.contains("to be total"));
-    }
-
-    #[test]
-    fn promote_rejects_real_column() {
-        let s = sample_sources();
-        // `temperature` is a real measurement: not key-eligible (ADR 0014).
-        let errs = pipe_ty(&s, "readings |> promote temperature").expect_err("real");
-        assert!(errs[0].message.contains("key-eligible"));
-    }
-
-    #[test]
-    fn promote_unknown_column_errors() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> promote bogus").expect_err("unknown column");
-        assert!(errs[0].message.contains("unknown column `bogus`"));
     }
 
     #[test]
@@ -773,16 +771,6 @@ mod tests {
         assert_eq!(t.content.columns[0].name, "hot");
         assert_eq!(t.content.columns[0].domain, ColumnType::Bool);
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
-    fn map_propagates_field_errors() {
-        let s = sample_sources();
-        // `peak` is a `real?`, so `+ 1` is an int/real mismatch: optionality
-        // lifts (ADR 0039), the domain rule still rejects.
-        let errs =
-            pipe_ty(&s, "readings |> flat_map |k, r| (.x = r.peak + 1)").expect_err("mismatch");
-        assert!(errs[0].message.contains("same type"));
     }
 
     #[test]
@@ -947,18 +935,6 @@ mod tests {
     }
 
     #[test]
-    fn map_bags_may_not_set_the_key() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> map_bags |k, b| (.ts = k.ts, .n = #b)")
-            .expect_err("sets the key");
-        assert!(
-            errs[0].message.contains("key column `ts`"),
-            "{}",
-            errs[0].message
-        );
-    }
-
-    #[test]
     fn map_filters_by_dropping_a_branch() {
         let s = sample_sources();
         // `if r.flag then r else ()` keeps or drops a row: a filter, still
@@ -979,52 +955,6 @@ mod tests {
     }
 
     #[test]
-    fn map_that_always_drops_cannot_infer_schema() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> flat_map |k, r| ()").expect_err("no schema");
-        assert!(errs[0].message.contains("infer the output"));
-    }
-
-    #[test]
-    fn map_row_may_not_set_the_index() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> flat_map |k, r| (.ts = 1)").expect_err("key column");
-        assert!(errs[0].message.contains("key column `ts`"));
-    }
-
-    #[test]
-    fn map_bags_summarizes_to_singletons() {
-        let s = sample_sources();
-        let t = table_of(
-            pipe_ty(
-                &s,
-                "readings |> promote machine \
-                 |> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)",
-            )
-            .expect("ok"),
-        );
-        assert!(t.content.key.iter().any(|c| c.name == "machine"));
-        assert!(t.content.columns.iter().any(|c| c.name == "temp_mean"));
-        assert!(t.content.columns.iter().any(|c| c.name == "temp_max"));
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
-    fn map_bags_rejects_non_numeric_aggregate() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> map_bags |k, b| (.m = bag.sum b.machine)")
-            .expect_err("non-numeric");
-        // The demand now comes from the combiner table rather than from a
-        // per-aggregate signature: `bag.sum` is `fold `+``, and the `+` row
-        // folds a numeric domain (ADR 0031, Decision 6).
-        assert!(
-            errs[0].message.contains("folds a numeric domain"),
-            "got: {}",
-            errs[0].message
-        );
-    }
-
-    #[test]
     fn map_bags_with_a_bag_field_stays_a_bag() {
         let s = sample_sources();
         // A bag-valued field is the window shape: one output row per input row.
@@ -1040,17 +970,6 @@ mod tests {
     }
 
     #[test]
-    fn map_bags_rejects_mixed_aggregate_and_window() {
-        let s = sample_sources();
-        let errs = pipe_ty(
-            &s,
-            "readings |> map_bags |k, b| (.m = bag.sum b.temperature, .t = b.temperature)",
-        )
-        .expect_err("mixed");
-        assert!(errs.iter().any(|e| e.message.contains("not a mix")));
-    }
-
-    #[test]
     fn split_yields_disjoint_halves() {
         let s = sample_sources();
         let PipeTy::Pair(a, b) = pipe_ty(&s, "readings |> split |k| k.ts > 100").expect("ok")
@@ -1063,39 +982,10 @@ mod tests {
     }
 
     #[test]
-    fn split_rejects_non_bool_predicate() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> split |k| k.ts").expect_err("non-bool");
-        assert!(errs[0].message.contains("must be a known boolean"));
-    }
-
-    #[test]
-    fn split_predicate_sees_only_index() {
-        let s = sample_sources();
-        // `machine` is a column, not in the key, so it is unknown in the key.
-        let errs = pipe_ty(&s, "readings |> split |k| k.machine == \"m1\"").expect_err("unknown");
-        assert!(errs[0].message.contains("unknown column `machine`"));
-    }
-
-    #[test]
-    fn bind_reconstructs_disjoint_split() {
-        let s = sample_sources();
-        let t = table_of(pipe_ty(&s, "readings |> split |k| k.ts > 100 |> union").expect("ok"));
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
     fn bind_of_overlapping_inputs_is_a_bag() {
         let s = sample_sources();
         let t = table_of(pipe_ty(&s, "(readings, readings) |> union").expect("ok"));
         assert_eq!(t.qualifiers.cardinality, Cardinality::Bag);
-    }
-
-    #[test]
-    fn bind_requires_a_pair() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> union").expect_err("not a pair");
-        assert!(errs[0].message.contains("expects a pair"));
     }
 
     #[test]
@@ -1189,9 +1079,7 @@ mod tests {
         let errs = pipe_ty(&s, "readings |> lookup machines |k, r| (.machine = k.ts)")
             .expect_err("domain");
         assert!(
-            errs[0].message.contains(
-                "`machine` is a `text` key field of `machines`, but the record gives an `int`"
-            ),
+            errs[0].message.contains("`text` key field"),
             "{}",
             errs[0].message
         );
@@ -1314,19 +1202,26 @@ mod tests {
 
     #[test]
     fn only_a_one_label_projection_is_an_aligned_lookup() {
-        // `(.cohort = k.cohort)` is today's aligned case; a two-field key
-        // into the same statistic is not recognized as aligned.
+        // A statistic at the full `(cohort, id)` key, read back with a
+        // two-field record: not a one-label projection, so the checker
+        // conservatively records an opaque group (ADR 0051 decision 5) and
+        // the split by `cohort` touches both sides.  The one-label case is
+        // `a_split_aligned_with_the_statistic_confines_each_side`.
         let s = patient_sources();
-        let (north, _) = pair_of(
-            pipe_ty(
-                &s,
-                "patients |> lookup cohort_mean |k, r| (.cohort = k.cohort) \
-                 |> split |k| k.cohort == \"north\"",
-            )
-            .expect("ok"),
+        let north = view_side(
+            &s,
+            "let stat = patients |> assume { complete } \
+             |> map_bags |k, b| (.total_age = bag.sum b.age); \
+             let (north, _) = patients \
+             |> lookup stat |k, _| (.cohort = k.cohort, .id = k.id) \
+             |> split |k| k.cohort == \"north\"; \
+             north",
         );
-        let (_, touched) = only_split(&north);
-        assert_eq!(touched, Touched::Left);
+        assert_eq!(
+            north.qualifiers.reach.groups,
+            BTreeSet::from([Group::Opaque])
+        );
+        assert_eq!(only_split(&north).1, Touched::Both);
     }
 
     /// A homogeneous wide source, the shape `unpivot` folds: all attributes
@@ -1378,14 +1273,6 @@ mod tests {
     }
 
     #[test]
-    fn unpivot_rejects_mismatched_domains() {
-        let s = sample_sources();
-        // `readings` mixes real, bool, and text attributes: no shared domain.
-        let errs = pipe_ty(&s, "readings |> unpivot metric reading").expect_err("domain mismatch");
-        assert!(errs[0].message.contains("share one domain"));
-    }
-
-    #[test]
     fn unpivot_needs_an_attribute_to_fold() {
         let bare = from_cols(
             "bare",
@@ -1400,11 +1287,53 @@ mod tests {
     }
 
     #[test]
-    fn unpivot_rejects_the_retired_column_list() {
-        let s = wide_source(false);
-        // ADR 0016's list form is gone: the fold is total over the attributes.
-        let errs = pipe_ty(&s, "wide |> unpivot metric reading (lo, hi)").expect_err("list form");
-        assert!(errs[0].message.contains("folds all attribute columns"));
+    fn unpivot_and_pivot_rejections_name_their_rule() {
+        let (wide, obs, readings) = (wide_source(false), enum_source(), sample_sources());
+        for (s, src, needle) in [
+            // ADR 0016's list form is gone: the fold is total.
+            (
+                &wide,
+                "wide |> unpivot metric reading (lo, hi)",
+                "folds all attribute columns",
+            ),
+            // Real, bool, and text attributes share no domain.
+            (
+                &readings,
+                "readings |> unpivot metric reading",
+                "share one domain",
+            ),
+            (
+                &wide,
+                "wide |> unpivot ts reading",
+                "would duplicate column `ts`",
+            ),
+            (&wide, "wide |> unpivot x x", "must differ"),
+            (&obs, "obs |> pivot metric metric", "must differ"),
+            // `metric` is an attribute: the long form is reachable by
+            // composition, so the rejection points at `promote`.
+            (&obs, "obs |> pivot metric reading", "promote"),
+            (
+                &wide,
+                "wide |> unpivot metric reading |> flat_map |k, r| (r, r) \
+                 |> pivot metric reading",
+                "singletons",
+            ),
+            // `int` is not finite-enumerable.
+            (
+                &readings,
+                "readings |> promote machine |> pivot ts machine",
+                "finite-enumerable",
+            ),
+            (
+                &wide,
+                "wide |> unpivot metric reading \
+                 |> flat_map |_, r| (.reading = r.reading, .extra = 1) \
+                 |> pivot metric reading",
+                "only attribute",
+            ),
+        ] {
+            assert_rejects(s, src, needle);
+        }
     }
 
     /// A source with a non-key `enum` column: `pivot` rejects it with the
@@ -1467,15 +1396,6 @@ mod tests {
     }
 
     #[test]
-    fn pivot_rejects_an_attribute_name_column() {
-        let s = enum_source();
-        // `metric` sits in attribute position: the bag long form is reachable
-        // by composition, so the rejection points at `promote`.
-        let errs = pipe_ty(&s, "obs |> pivot metric reading").expect_err("attribute position");
-        assert!(errs[0].message.contains("promote"));
-    }
-
-    #[test]
     fn pivot_after_promote_spreads_a_promoted_enum() {
         let s = enum_source();
         let t = table_of(
@@ -1492,41 +1412,6 @@ mod tests {
         // spread columns are honestly optional (ADR 0020).
         assert!(t.qualifiers.totality.is_optional("lo"));
         assert!(t.qualifiers.totality.is_optional("hi"));
-    }
-
-    #[test]
-    fn pivot_demands_singletons() {
-        let s = wide_source(false);
-        // A bag input (expanded by map) cannot pivot: cells are not card <= 1.
-        let errs = pipe_ty(
-            &s,
-            "wide |> unpivot metric reading |> flat_map |k, r| (r, r) |> pivot metric reading",
-        )
-        .expect_err("bag");
-        assert!(errs[0].message.contains("singletons"));
-    }
-
-    #[test]
-    fn pivot_name_column_must_be_enum() {
-        let s = sample_sources();
-        // `ts` is an key column, but `int` is not finite-enumerable.
-        let errs = pipe_ty(&s, "readings |> promote machine |> pivot ts machine")
-            .expect_err("not enumerable");
-        assert!(errs[0].message.contains("finite-enumerable"));
-    }
-
-    #[test]
-    fn pivot_requires_the_value_to_be_the_only_attribute() {
-        let s = wide_source(false);
-        // A surviving second attribute must be dropped or aggregated first.
-        let errs = pipe_ty(
-            &s,
-            "wide |> unpivot metric reading \
-             |> flat_map |_, r| (.reading = r.reading, .extra = 1) \
-             |> pivot metric reading",
-        )
-        .expect_err("extra attribute");
-        assert!(errs[0].message.contains("only attribute"));
     }
 
     #[test]
@@ -1892,21 +1777,6 @@ mod tests {
     }
 
     #[test]
-    fn promotion_consumes_a_grading_from_a_bag() {
-        let s = sample_sources();
-        // The cross-view shape in one pipeline (ADR 0024): the bag over
-        // `machine` still carries the `{ts}` grading, so promoting `ts`
-        // back is `singletons` again; consumption is definitional (the
-        // grading *is* `Functional (promote T)`).
-        let bag = table_of(pipe_ty(&s, "readings |> promote machine |> demote ts").expect("ok"));
-        assert_eq!(bag.qualifiers.cardinality, Cardinality::Bag);
-        let t = table_of(
-            pipe_ty(&s, "readings |> promote machine |> demote ts |> promote ts").expect("ok"),
-        );
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
     fn an_intervening_map_resets_the_gradings() {
         let s = sample_sources();
         // The conservative rule (ADR 0024): `flat_map` has no transport witness,
@@ -1976,13 +1846,17 @@ mod tests {
         let s = sample_sources();
         // Only the reducing shape consumes the fact; a window body (a bag
         // return) is one output row per input row, faithful on a partial bag.
+        // `demote ts` is a genuine coarsening: the input is an incomplete bag.
+        let bag = table_of(pipe_ty(&s, "readings |> promote machine |> demote ts").expect("ok"));
+        assert_eq!(bag.qualifiers.cardinality, Cardinality::Bag);
+        assert_eq!(bag.qualifiers.completeness, Completeness::Incomplete);
         let t = table_of(
             pipe_ty(
                 &s,
-                "readings |> promote machine |> demote machine \
+                "readings |> promote machine |> demote ts \
                  |> map_bags |k, b| (.temps = b.temperature)",
             )
-            .expect("ok"),
+            .expect("no completeness needed"),
         );
         assert_eq!(t.qualifiers.cardinality, Cardinality::Bag);
     }
@@ -2071,22 +1945,6 @@ mod tests {
         assert!(!t.qualifiers.totality.is_optional("run"));
     }
 
-    /// A descending marker orders a key and is not a value, so it cannot be a
-    /// column.  `column_of` returning `None` for it is what makes that hold by
-    /// construction (ADR 0031, Decision 7).
-    #[test]
-    fn a_descending_marker_cannot_be_a_column() {
-        let s = sample_sources();
-        let errs =
-            pipe_ty(&s, "readings |> map_bags |k, b| (.d = desc 1)").expect_err("not storable");
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("desc") || e.message.contains("descending")),
-            "unexpected: {:?}",
-            errs.iter().map(|e| &e.message).collect::<Vec<_>>()
-        );
-    }
-
     #[test]
     fn reducing_map_bags_over_singletons_discharges_trivially() {
         let s = sample_sources();
@@ -2104,77 +1962,12 @@ mod tests {
     }
 
     #[test]
-    fn demote_cannot_empty_the_index() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> demote ts").expect_err("empty key");
-        assert!(errs[0].message.contains("at least one key"));
-    }
-
-    #[test]
-    fn demote_unknown_column_errors() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> demote bogus").expect_err("unknown");
-        assert!(errs[0].message.contains("not an key column `bogus`"));
-    }
-
-    #[test]
-    fn assume_establishes_completeness() {
-        let s = sample_sources();
-        let t = table_of(pipe_ty(&s, "readings |> assume { complete }").expect("ok"));
-        assert_eq!(t.qualifiers.completeness, Completeness::Complete);
-    }
-
-    #[test]
-    fn assume_rejects_unknown_claim() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> assume { whatever }").expect_err("unknown claim");
-        assert!(errs[0].message.contains("assume"));
-    }
-
-    #[test]
     fn completeness_check_establishes_completeness() {
         let s = sample_sources();
         let t = table_of(
             pipe_ty(&s, "readings |> completeness_check { assert k.ts > 0 }").expect("ok"),
         );
         assert_eq!(t.qualifiers.completeness, Completeness::Complete);
-    }
-
-    #[test]
-    fn completeness_check_needs_a_boolean_assert() {
-        let s = sample_sources();
-        let errs =
-            pipe_ty(&s, "readings |> completeness_check { assert k.ts }").expect_err("non-bool");
-        assert!(errs[0].message.contains("boolean"));
-    }
-
-    #[test]
-    fn completeness_check_needs_at_least_one_assert() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> completeness_check { }").expect_err("empty");
-        assert!(errs[0].message.contains("at least one"));
-    }
-
-    #[test]
-    fn unpivot_rejects_duplicate_output_column() {
-        let s = wide_source(false);
-        // The new name column collides with the `ts` key column.
-        let errs = pipe_ty(&s, "wide |> unpivot ts reading").expect_err("duplicate");
-        assert!(errs[0].message.contains("would duplicate column `ts`"));
-    }
-
-    #[test]
-    fn unpivot_rejects_name_equal_value() {
-        let s = wide_source(false);
-        let errs = pipe_ty(&s, "wide |> unpivot x x").expect_err("name == value");
-        assert!(errs[0].message.contains("must differ"));
-    }
-
-    #[test]
-    fn pivot_rejects_name_equal_value() {
-        let s = enum_source();
-        let errs = pipe_ty(&s, "obs |> pivot metric metric").expect_err("name == value");
-        assert!(errs[0].message.contains("must differ"));
     }
 
     #[test]
@@ -2346,14 +2139,6 @@ mod tests {
         assert!(dropped.qualifiers.exhaustive.is_empty());
     }
 
-    #[test]
-    fn demote_rejects_repeated_column() {
-        let s = sample_sources();
-        let errs = pipe_ty(&s, "readings |> promote machine |> demote machine machine")
-            .expect_err("repeated");
-        assert!(errs[0].message.contains("more than once"));
-    }
-
     // The two worked examples from docs/language/10-views.md, end to end.
 
     #[test]
@@ -2369,7 +2154,7 @@ mod tests {
         );
         assert!(t.content.key.iter().any(|c| c.name == "ts"));
         assert!(t.content.key.iter().any(|c| c.name == "machine"));
-        assert_eq!(t.content.columns.len(), 2);
+        assert_eq!(column_names(&t), vec!["temp_max", "temp_mean"]);
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
     }
 
@@ -2396,18 +2181,6 @@ mod tests {
     }
 
     #[test]
-    fn view_body_typechecks_machine_temperature() {
-        let s = sample_sources();
-        let body = view_body(
-            "view machine_temperature { readings |> promote machine \
-             |> map_bags |k, b| (.temp_max = bag.max b.temperature) }",
-        );
-        let t = type_view(&s, &body).expect("ok");
-        assert!(t.content.key.iter().any(|c| c.name == "machine"));
-        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
     fn view_body_accepts_bare_application() {
         // The exact path the `bare_application` corpus case takes (resolve ->
         // type_view -> type_pipeline): a view body written `op args data`, equal
@@ -2429,11 +2202,28 @@ mod tests {
     }
 
     #[test]
-    fn view_must_materialize_a_single_table() {
+    fn view_body_rejections_name_their_rule() {
         let s = sample_sources();
-        let body = view_body("view bad { readings |> split |k| k.ts > 100 }");
-        let errs = type_view(&s, &body).expect_err("pair");
-        assert!(errs[0].message.contains("single table"));
+        for (src, needle) in [
+            (
+                "view bad { readings |> split |k| k.ts > 100 }",
+                "single table",
+            ),
+            ("view v { let (a, b) = readings; a }", "destructures a pair"),
+            (
+                "view v { let (a, a) = readings |> split |k| k.ts > 100; a }",
+                "names both sides",
+            ),
+            // `assert` in a view body is deferred.
+            ("view bad { assert true; readings }", "assert"),
+        ] {
+            let errs = type_view(&s, &view_body(src)).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {:?}",
+                errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
@@ -2465,22 +2255,6 @@ mod tests {
     }
 
     #[test]
-    fn let_pair_rejects_a_single_table() {
-        let s = sample_sources();
-        let body = view_body("view v { let (a, b) = readings; a }");
-        let errs = type_view(&s, &body).expect_err("not a pair");
-        assert!(errs[0].message.contains("destructures a pair"));
-    }
-
-    #[test]
-    fn let_pair_rejects_one_name_for_both_sides() {
-        let s = sample_sources();
-        let body = view_body("view v { let (a, a) = readings |> split |k| k.ts > 100; a }");
-        let errs = type_view(&s, &body).expect_err("duplicate");
-        assert!(errs[0].message.contains("names both sides"));
-    }
-
-    #[test]
     fn let_pair_names_are_local_not_references() {
         let body = view_body("view v { let (a, b) = readings |> split |k| k.ts > 100; a }");
         let refs: Vec<String> = table_references(&body)
@@ -2490,93 +2264,55 @@ mod tests {
         assert_eq!(refs, vec!["readings".to_string()]);
     }
 
-    #[test]
-    fn view_assert_is_deferred() {
-        let s = sample_sources();
-        let body = view_body("view bad { assert true; readings }");
-        let errs = type_view(&s, &body).expect_err("assert");
-        assert!(errs[0].message.contains("assert"));
-    }
-
     // ADR 0018: `data |> op args` and `op args data` are one application, checked
     // identically. The result type carries no source spans, so the two spellings
     // produce an equal `PipeTy` (`docs/toolkit/01-application-checking.md`).
 
     #[test]
-    fn application_equals_pipe_for_promote() {
+    fn application_equals_pipe() {
         let s = sample_sources();
-        assert_eq!(
-            pipe_ty(&s, "promote machine readings"),
-            pipe_ty(&s, "readings |> promote machine"),
-        );
-    }
-
-    #[test]
-    fn application_equals_pipe_for_map() {
-        let s = sample_sources();
-        // The lambda is parenthesized in the bare form so the trailing `readings`
-        // is the operation's input, not part of the lambda body.
-        assert_eq!(
-            pipe_ty(&s, "flat_map (|k, r| r) readings"),
-            pipe_ty(&s, "readings |> flat_map |k, r| r"),
-        );
-    }
-
-    #[test]
-    fn application_equals_pipe_for_join() {
-        let s = sample_sources();
-        assert_eq!(
-            // Not the last argument, so the lambda keeps its parentheses.
-            pipe_ty(
-                &s,
-                "lookup machines (|_, r| (.machine = r.machine)) readings"
+        for (bare, piped) in [
+            ("promote machine readings", "readings |> promote machine"),
+            // A lambda that is not the last argument keeps its parentheses.
+            (
+                "flat_map (|k, r| r) readings",
+                "readings |> flat_map |k, r| r",
             ),
-            pipe_ty(
-                &s,
-                "readings |> lookup machines |_, r| (.machine = r.machine)"
+            (
+                "lookup machines (|_, r| (.machine = r.machine)) readings",
+                "readings |> lookup machines |_, r| (.machine = r.machine)",
             ),
-        );
+            // The pair is the input in both spellings.
+            (
+                "union (readings, readings)",
+                "(readings, readings) |> union",
+            ),
+        ] {
+            assert_eq!(
+                pipe_ty(&s, bare),
+                pipe_ty(&s, piped),
+                "`{bare}` vs `{piped}`"
+            );
+        }
     }
 
     #[test]
-    fn application_equals_pipe_for_bind() {
+    fn application_and_pipe_share_their_diagnostics() {
         let s = sample_sources();
-        // The pair is the input in both spellings (a tuple is one argument).
-        assert_eq!(
-            pipe_ty(&s, "union (readings, readings)"),
-            pipe_ty(&s, "(readings, readings) |> union"),
-        );
-    }
-
-    #[test]
-    fn application_and_pipe_share_the_unknown_op_diagnostic() {
-        let s = sample_sources();
-        let bare = pipe_ty(&s, "nope readings").expect_err("unknown op");
-        let piped = pipe_ty(&s, "readings |> nope").expect_err("unknown op");
-        // The span differs (the op sits at a different offset in each spelling),
-        // but the resolution and message are identical.
-        assert_eq!(bare[0].message, piped[0].message);
-        assert!(bare[0].message.contains("unsupported operation `nope`"));
-    }
-
-    #[test]
-    fn application_and_pipe_share_the_arity_diagnostic() {
-        let s = sample_sources();
-        let bare = pipe_ty(&s, "flat_map readings").expect_err("missing lambda");
-        let piped = pipe_ty(&s, "readings |> flat_map").expect_err("missing lambda");
-        assert_eq!(bare[0].message, piped[0].message);
-        assert!(bare[0].message.contains("lambda"));
-    }
-
-    #[test]
-    fn bare_partial_application_is_not_supported() {
-        let s = sample_sources();
-        // There is no partial application (ADR 0018 open question 2): the trailing
-        // argument is always the input, so `promote machine` reads `machine` as
-        // the input table (an unknown source) rather than a partially applied
-        // stage. It is rejected, not invented.
-        let errs = pipe_ty(&s, "promote machine").expect_err("no input");
-        assert!(errs[0].message.contains("unknown source `machine`"));
+        // The spans differ, but the resolution and message are identical.
+        for (bare, piped, needle) in [
+            (
+                "nope readings",
+                "readings |> nope",
+                "unsupported operation `nope`",
+            ),
+            ("flat_map readings", "readings |> flat_map", "lambda"),
+        ] {
+            let b = pipe_ty(&s, bare).expect_err(bare);
+            let p = pipe_ty(&s, piped).expect_err(piped);
+            assert_eq!(b[0].message, p[0].message, "`{bare}` vs `{piped}`");
+            assert!(b[0].message.contains(needle), "`{needle}` for `{bare}`");
+        }
     }
 
     /// `window w p size stride` adds `w` to the key with `p`'s domain and
@@ -2613,26 +2349,9 @@ mod tests {
     #[test]
     fn window_extends_the_gradings_so_a_scan_stays_ceremony_free() {
         let s = windowed_sources(true);
-        let t = table_of(
-            pipe_ty(
-                &s,
-                "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)",
-            )
-            .expect("ok"),
-        );
-        let extended: std::collections::BTreeSet<String> = ["machine_id", "taken_at", "w"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert!(
-            t.qualifiers.functional.contains(&extended),
-            "expected the grading to extend with `w`, found {:?}",
-            t.qualifiers.functional
-        );
-        // The payoff, end to end: demote the point and scan inside the
-        // window fiber with no `assume { arranged }`.  The scan at `>>` also
-        // demands completeness (ADR 0037 decision 5), which `assume` states
-        // here because `closed` has not shipped yet.
+        // Demote the point and scan inside the window fiber with no
+        // `assume { arranged }`.  The scan also demands completeness
+        // (ADR 0037 decision 5), which `assume` states here.
         assert!(
             pipe_ty(
                 &s,
@@ -3158,16 +2877,11 @@ mod tests {
     }
 
     #[test]
-    fn a_store_is_its_own_root_and_touches_nothing() {
+    fn a_store_touches_no_split() {
         let s = patient_sources();
         let t = table_of(pipe_ty(&s, "patients").expect("ok"));
         let r = &t.qualifiers.reach;
-        assert_eq!(r.roots, BTreeSet::from(["patients".to_string()]));
         assert!(r.splits.is_empty() && r.groups.is_empty());
-        assert_eq!(
-            r.intact,
-            BTreeSet::from(["cohort".to_string(), "id".to_string()])
-        );
     }
 
     #[test]

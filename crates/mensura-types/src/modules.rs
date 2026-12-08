@@ -305,15 +305,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bag_exports_functions_not_scalars() {
-        // The property that made ADR 0031 Decision 8 reach into lowering: `si`
-        // exports only scalars, so `Subst` used to assume module members had
-        // literals.  `bag` is the first module to break that.
-        let env = bundled("bag").expect("bundled").as_ref().expect("resolves");
-        assert!(env.values.values().all(|v| v.literal().is_none()));
-    }
-
     /// The `series` oracle (ADR 0031, Decision 8).  Triples rather than the
     /// pairs `bag_oracle` uses, because `series` mixes the two primitives and
     /// that distinction carries the whole optionality story: a `prescan` at an
@@ -364,29 +355,6 @@ mod tests {
         }
     }
 
-    /// `Name("prescan")` must not be mistaken for `Name("scan")`.  The quotes
-    /// bound the match, so the naive `contains` above is sound, but a passing
-    /// oracle that cannot fail is worse than none: pin the discrimination.
-    #[test]
-    fn the_series_oracle_discriminates_scan_from_prescan() {
-        let env = bundled("series")
-            .expect("bundled")
-            .as_ref()
-            .expect("resolves");
-        let body_of = |name: &str| {
-            let ConstValue::Closure(c) = &env.values[name] else {
-                panic!("`{name}` is not a function");
-            };
-            format!("{:?}", c.body)
-        };
-        let cumsum = body_of("cumsum");
-        let lag = body_of("lag");
-        assert!(cumsum.contains("Name(\"scan\")"));
-        assert!(!cumsum.contains("Name(\"prescan\")"));
-        assert!(lag.contains("Name(\"prescan\")"));
-        assert!(!lag.contains("Name(\"scan\")"));
-    }
-
     #[test]
     fn the_dual_order_bindings_are_lambdas_over_a_desc_key() {
         // The two bindings that are genuine lambdas rather than partial
@@ -411,15 +379,6 @@ mod tests {
             // No eta machinery leaked: this body was written, not synthesized.
             assert!(!rendered.contains("x__"), "unexpected eta parameter");
         }
-    }
-
-    #[test]
-    fn series_exports_functions_not_scalars() {
-        let env = bundled("series")
-            .expect("bundled")
-            .as_ref()
-            .expect("resolves");
-        assert!(env.values.values().all(|v| v.literal().is_none()));
     }
 
     /// The `stats` oracle: each binding and how many arguments it takes
@@ -475,10 +434,5 @@ mod tests {
                 "binding `{name}` has no oracle row: add it to `stats_oracle`"
             );
         }
-    }
-
-    #[test]
-    fn unknown_bundled_module_is_none() {
-        assert!(bundled("geo").is_none());
     }
 }

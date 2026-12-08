@@ -98,17 +98,8 @@ fn parse_response(response: &[u8]) -> Result<Ready, ProbeError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_ready_report_parses() {
-        let ready = parse_response(
-            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n\
-              {\"ready\":true,\"namespace\":\"fleet\",\"position\":7}",
-        )
-        .unwrap();
-        assert_eq!(ready.namespace, "fleet");
-        assert_eq!(ready.position, 7);
-    }
-
+    // A ready report is parsed against a listening instance in
+    // `tests/http.rs`.
     #[test]
     fn anything_else_is_not_ready() {
         for response in [

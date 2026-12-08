@@ -49,7 +49,7 @@ both rows.
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
 | 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
-| 0039 | Operators lift over `T?`; `??` discharges late | Accepted |
+| 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries per 0056 (proposed) |
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
@@ -63,7 +63,8 @@ both rows.
 | 0050 | Named `partition`s with an explicit flow between parts; a view is in a part (`view f in P.p`, or inferred from its rows), confined to it with no rows outside it; two parts in the first slice, more by nesting | Accepted |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
 | 0052 | `#` counts the fiber only; `#b.x` is rejected; `bag.count_known b.x` counts present values; amends 0031 | Accepted |
-| 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted |
+| 0053 | `cast[T] x` and `cast[T, mode] x`: one closed conversion table for numbers and time, fallible casts typed `T?`, no dimensions or text; retires `to_real` | Accepted; the exact cast is `int!` per 0056 (proposed) |
 | 0054 | Strings are NFC: the ingestion decoder and the lexer normalize every string and enum spelling and reject unassigned code points; produced strings stay NFC; Unicode version pinned by the toolchain; no migration of older stores; amended in place: the type is `text` (Σ*/≡ with NFC representatives), `string` retired with a hint | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` makes an enum orderable by declaration order; the runtime compares by position, not text; reordering is a schema change | Accepted |
-| 0056 | `format t : T -> text` and `parse[T] t : text -> T?` are mirrors over one template language, read strictly; one anonymous `{}` or named `{.f}` placeholders (a record, with record types in `parse`'s bracket and a record of jointly missing optionals as its result); `"{}"` is the scalar grammar shared by the lexer, the ingestion decoder, and the CLI; real literals gain exponents; the decoder reads an integer-spelled value into a `real` column; amends 0034 | Proposed |
+| 0056 | Failure is a second marker: `T!` beside `T?`, lifted with failure winning, discharged by `!!`, tested by `is invalid`, never stored; `/`, fractional `^`, the exact cast, and `parse` produce it unless a non-zero or non-negative fact rules it out; `missing` and `invalid` are the literals of the two states; amends 0039 and 0053 | Proposed |
+| 0057 | `format t : T -> text` and `parse[T] t : text -> T?` are mirrors over one template language, read strictly; one anonymous `{}` or named `{.f}` placeholders (a record, with record types in `parse`'s bracket and a record of jointly missing optionals as its result); `"{}"` is the scalar grammar shared by the lexer, the ingestion decoder, and the CLI; real literals gain exponents; the decoder reads an integer-spelled value into a `real` column; amends 0034 | Proposed |

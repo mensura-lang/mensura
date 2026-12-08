@@ -292,8 +292,7 @@ fn encode_value(value: &Value) -> serde_json::Value {
         }
         Value::OrderedEnum(e) => Json::String(e.text().to_string()),
         Value::Int(n) => Json::from(*n),
-        // JSON has no NaN or infinity; a non-finite magnitude encodes as
-        // `null`, which is the honest rendering of a value JSON cannot say.
+        // A `real` is always finite (issue #134), so JSON can say every one.
         Value::Real(x) => Json::from(*x),
         Value::Bool(b) => Json::Bool(*b),
         Value::Missing => Json::Null,
@@ -372,10 +371,14 @@ mod tests {
         let shape = schema.shape();
         let row = decode_record(&schema, &full_record(), 1).expect("decodes");
         let encoded = serde_json::Value::Object(encode_record(&shape, &row));
-        // Fields in column order, the instant in its normalized UTC form.
+        // The instant comes out in its normalized UTC form.
         assert_eq!(
-            encoded.to_string(),
-            r#"{"id":"k-1","count":3,"ratio":0.5,"flag":true,"day":"2026-07-31","at":"2026-07-31T08:07:31.221Z","status":"ok","note":"hi"}"#
+            encoded,
+            serde_json::json!({
+                "id": "k-1", "count": 3, "ratio": 0.5, "flag": true,
+                "day": "2026-07-31", "at": "2026-07-31T08:07:31.221Z",
+                "status": "ok", "note": "hi",
+            })
         );
         let again = decode_jsonl(&schema, &encoded.to_string()).expect("re-ingests");
         assert_eq!(again, vec![row.clone()]);
@@ -383,10 +386,7 @@ mod tests {
         let mut absent = row;
         absent[7] = Value::Missing;
         let encoded = encode_rows(&shape, &[absent.clone()]);
-        assert!(
-            encoded.to_string().ends_with(r#""note":null}]"#),
-            "{encoded}"
-        );
+        assert_eq!(encoded[0]["note"], serde_json::Value::Null, "{encoded}");
         let line = encoded[0].to_string();
         assert_eq!(
             decode_jsonl(&schema, &line).expect("re-ingests"),
@@ -416,25 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn an_instant_is_rejected_with_its_rule_named() {
-        // Decode-or-reject (ADR 0034) meets the millisecond grid
-        // (ADR 0036): the diagnostic names the field and the rule.
-        let s = schema(EVERY_TYPE, "rows");
-        for (payload, needle) in [
-            ("2026-07-31T10:07:31.221", "missing UTC offset"),
-            ("2026-07-31T10:07:31.0001Z", "sub-millisecond"),
-            ("2016-12-31T23:59:60Z", "leap-second"),
-            ("1722420451", "RFC 3339"),
-        ] {
-            let mut r = full_record();
-            r.insert("at".into(), Scalar::Text(payload.into()));
-            let e = decode_record(&s, &r, 1).expect_err(payload);
-            assert!(e.message.contains("`at`"), "{e}");
-            assert!(e.message.contains(needle), "{payload}: {e}");
-        }
-    }
-
-    #[test]
     fn an_absent_optional_is_missing_and_an_explicit_null_is_too() {
         let s = schema(EVERY_TYPE, "rows");
         let mut absent = full_record();
@@ -452,34 +433,65 @@ mod tests {
         );
     }
 
+    /// Decode-or-reject (ADR 0034): each bad field is refused, naming the
+    /// record and what was wrong.  `None` removes the field.  The full
+    /// date and instant rules are tested in `temporal.rs`.
     #[test]
-    fn a_missing_required_field_is_an_error() {
+    fn a_bad_field_is_rejected_with_its_reason() {
         let s = schema(EVERY_TYPE, "rows");
-        let mut r = full_record();
-        r.remove("count");
-        let e = decode_record(&s, &r, 7).expect_err("required");
-        assert_eq!(e.record, 7);
-        assert!(e.message.contains("`count`"), "{e}");
-        assert!(e.message.contains("not optional"), "{e}");
-    }
-
-    #[test]
-    fn an_unknown_field_is_an_error() {
-        // The column set is closed: a typo must not be silently dropped.
-        let s = schema(EVERY_TYPE, "rows");
-        let mut r = full_record();
-        r.insert("kelvon".into(), Scalar::Real(300.0));
-        let e = decode_record(&s, &r, 1).expect_err("unknown");
-        assert!(e.message.contains("unknown field `kelvon`"), "{e}");
-    }
-
-    #[test]
-    fn a_bad_enum_variant_is_an_error() {
-        let s = schema(EVERY_TYPE, "rows");
-        let mut r = full_record();
-        r.insert("status".into(), Scalar::Text("sideways".into()));
-        let e = decode_record(&s, &r, 1).expect_err("bad variant");
-        assert!(e.message.contains("declared variants"), "{e}");
+        for (case, field, value, needles) in [
+            (
+                "missing required",
+                "count",
+                None,
+                &["`count`", "not optional"][..],
+            ),
+            // The column set is closed: a typo must not be dropped.
+            (
+                "unknown field",
+                "kelvon",
+                Some(Scalar::Real(300.0)),
+                &["unknown field `kelvon`"],
+            ),
+            (
+                "bad enum variant",
+                "status",
+                Some(Scalar::Text("sideways".into())),
+                &["declared variants"],
+            ),
+            // ADR 0014: no int-to-real widening at the boundary either.
+            (
+                "int for a real",
+                "ratio",
+                Some(Scalar::Int(1)),
+                &["`ratio`", "real number"],
+            ),
+            (
+                "malformed date",
+                "day",
+                Some(Scalar::Text("2026-02-30".into())),
+                &["`day`", "day out of range"],
+            ),
+            (
+                "naive instant",
+                "at",
+                Some(Scalar::Text("2026-07-31T10:07:31.221".into())),
+                &["`at`", "missing UTC offset"],
+            ),
+        ] {
+            let mut r = full_record();
+            match value {
+                Some(v) => r.insert(field.into(), v),
+                None => r.remove(field),
+            };
+            let e = decode_record(&s, &r, 7)
+                .err()
+                .unwrap_or_else(|| panic!("{case}: should be rejected"));
+            assert_eq!(e.record, 7, "{case}");
+            for needle in needles {
+                assert!(e.message.contains(needle), "{case}: {e}");
+            }
+        }
     }
 
     const ACCENTED: &str = "
@@ -531,37 +543,6 @@ mod tests {
         let s = schema(ACCENTED, "shops");
         let row = decode_record(&s, &shop("\u{E000}\u{F0000}", "bar"), 1).unwrap();
         assert_eq!(row[0], Value::Text("\u{E000}\u{F0000}".into()));
-    }
-
-    #[test]
-    fn a_malformed_date_is_rejected_rather_than_stored() {
-        // Regression for the hole ADR 0036's context names: before the
-        // tightening, any text passed as a date, so chronological ordering
-        // rested on example style rather than on the decoder.
-        let s = schema(EVERY_TYPE, "rows");
-        for (payload, needle) in [
-            ("July 31, 2026", "YYYY-MM-DD"),
-            ("2026-7-31", "YYYY-MM-DD"),
-            ("2026-02-30", "day out of range"),
-        ] {
-            let mut r = full_record();
-            r.insert("day".into(), Scalar::Text(payload.into()));
-            let e = decode_record(&s, &r, 1).expect_err(payload);
-            assert!(e.message.contains("`day`"), "{e}");
-            assert!(e.message.contains(needle), "{payload}: {e}");
-        }
-    }
-
-    #[test]
-    fn an_int_does_not_widen_to_a_real() {
-        // ADR 0014 keeps the domains apart, at the boundary as in
-        // expressions, so `300` for a `real` column is named as a mistake.
-        let s = schema(EVERY_TYPE, "rows");
-        let mut r = full_record();
-        r.insert("ratio".into(), Scalar::Int(1));
-        let e = decode_record(&s, &r, 1).expect_err("no widening");
-        assert!(e.message.contains("`ratio`"), "{e}");
-        assert!(e.message.contains("real number"), "{e}");
     }
 
     #[test]

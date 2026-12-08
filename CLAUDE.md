@@ -143,3 +143,8 @@ rejected with "not yet supported" diagnostics.  Worked examples live in
   three on every pull request (`cargo fmt --all -- --check`, the tests, and
   clippy with warnings denied), so a commit that skips any of them will
   fail CI.
+- **Tests pin spec rules, once, at the layer that owns them.**  New
+  rejections are rows in the module's `(src, needle)` table; accept-only
+  programs go in the corpus.  No exact-text or `Debug` assertions.
+- **Merge pull requests by squash**: `gh pr merge <number> --squash`, so
+  that `main` carries one commit per pull request.

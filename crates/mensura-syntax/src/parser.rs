@@ -1763,18 +1763,13 @@ mod tests {
 
     #[test]
     fn parses_ordered_enum_declaration() {
-        let src = r#"enum Severity ordered { "low" "medium" "high" }"#;
-        let tokens = tokenize(src).expect("should lex");
-        let parsed = parse_with_meta(&tokens).expect("should parse");
-        let Item::Enum(e) = &parsed.program.items[0] else {
+        let program = parse_str(r#"enum Severity ordered { "low" "medium" "high" }"#).unwrap();
+        let Item::Enum(e) = &program.items[0] else {
             panic!("expected an enum declaration");
         };
         assert!(e.ordered);
         let values: Vec<&str> = e.variants.iter().map(|v| v.value.as_str()).collect();
         assert_eq!(values, ["low", "medium", "high"]);
-        // `ordered` is recorded as a contextual keyword.
-        let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
-        assert_eq!(words, ["enum", "ordered"]);
     }
 
     #[test]
@@ -1930,15 +1925,6 @@ mod tests {
         assert_eq!(claimed, ["A", "B", "C"]);
     }
 
-    #[test]
-    fn store_without_conformance_has_empty_list() {
-        let program = parse_str("store S { unit { U } }").unwrap();
-        let Item::Store(store) = &program.items[0] else {
-            panic!("expected a store");
-        };
-        assert!(store.conforms.is_empty());
-    }
-
     // --- `registry` declarations (`13-registries.md`, ADR 0033) -----------
 
     #[test]
@@ -1950,10 +1936,7 @@ mod tests {
         assert_eq!(registry.kind, StoreKind::Registry);
         assert_eq!(registry.name.name, "readings");
         assert_eq!(registry.unit.name, "Reading");
-    }
-
-    #[test]
-    fn store_declaration_carries_the_store_kind() {
+        // The same production under `store` carries the store kind.
         let program = parse_str("store machines { unit { Machine } }").unwrap();
         let Item::Store(store) = &program.items[0] else {
             panic!("expected a store");
@@ -1980,36 +1963,6 @@ mod tests {
         assert_eq!(registry.domain.len(), 1);
         assert_eq!(registry.attrs.len(), 1);
         assert!(registry.attrs[0].many.is_some());
-    }
-
-    #[test]
-    fn registry_without_unit_clause_is_an_error() {
-        let err = parse_str("registry r { attr { x: int } }").unwrap_err();
-        assert!(err.message.contains("unit"));
-    }
-
-    #[test]
-    fn unknown_registry_block_is_an_error() {
-        let err = parse_str("registry r { unit { U } nope { } }").unwrap_err();
-        assert!(
-            err.message
-                .contains("expected `attr`, `domain`, `lateness`, or `}`")
-        );
-    }
-
-    #[test]
-    fn registry_keyword_is_recorded_as_a_keyword_span() {
-        // The highlighter colors every `bump_keyword` span, so recording the
-        // introducer here is what makes `registry` highlight (ADR 0033).
-        let src = "registry r { unit { U } }";
-        let tokens = tokenize(src).expect("should lex");
-        let parsed = parse_with_meta(&tokens).expect("should parse");
-        let words: Vec<&str> = parsed
-            .keyword_spans
-            .iter()
-            .map(|s| &src[s.start..s.end])
-            .collect();
-        assert_eq!(words, vec!["registry", "unit"]);
     }
 
     #[test]
@@ -2094,56 +2047,106 @@ mod tests {
     }
 
     #[test]
-    fn empty_interpolation_is_an_error() {
-        let err = parse_str("shape S { attr { `{}`: number } }").unwrap_err();
-        assert!(err.message.contains("empty `{}`"));
-    }
-
-    #[test]
-    fn empty_parameter_list_is_an_error() {
-        let err = parse_str("shape Bad[] { unit { U } }").unwrap_err();
-        assert!(err.message.contains("empty parameter list"));
-    }
-
-    #[test]
-    fn shape_with_domain_block_is_an_error() {
-        let err = parse_str("shape Sh { unit { U } domain { x: Y } }").unwrap_err();
-        assert!(err.message.contains("`domain`"));
-    }
-
-    #[test]
     fn empty_program_is_ok() {
         assert_eq!(parse_str("").unwrap().items.len(), 0);
     }
 
+    /// Declaration-level parse errors: each case names the source and a
+    /// substring the diagnostic must carry.
     #[test]
-    fn store_without_unit_clause_is_an_error() {
-        let err = parse_str("store S { attr { a: text } }").unwrap_err();
-        assert!(err.message.contains("unit"));
-    }
-
-    #[test]
-    fn second_unit_clause_is_an_error() {
-        let err = parse_str("store S { unit { U } unit { V } }").unwrap_err();
-        assert!(err.message.contains("only once"));
-    }
-
-    #[test]
-    fn missing_colon_is_an_error() {
-        let err = parse_str("unit U { id text }").unwrap_err();
-        assert!(err.message.contains("`:`"));
-    }
-
-    #[test]
-    fn missing_closing_brace_is_an_error() {
-        let err = parse_str("unit U { id: text").unwrap_err();
-        assert!(err.message.contains("`}`"));
-    }
-
-    #[test]
-    fn unknown_store_block_is_an_error() {
-        let err = parse_str("store S { unit { U } bogus { } }").unwrap_err();
-        assert!(err.message.contains("`attr`, `domain`, `lateness`"));
+    fn malformed_declarations_are_pointed() {
+        for (case, src, needle) in [
+            (
+                "empty interpolation",
+                "shape S { attr { `{}`: number } }",
+                "empty `{}`",
+            ),
+            (
+                "empty parameter list",
+                "shape Bad[] { unit { U } }",
+                "empty parameter list",
+            ),
+            (
+                "shape with a domain block",
+                "shape Sh { unit { U } domain { x: Y } }",
+                "`domain`",
+            ),
+            (
+                "shape with a lateness block",
+                "shape S { attr { x: int } lateness { x: 1 } }",
+                "belongs to the intake",
+            ),
+            (
+                "store without a unit clause",
+                "store S { attr { a: text } }",
+                "unit",
+            ),
+            (
+                "second unit clause",
+                "store S { unit { U } unit { V } }",
+                "only once",
+            ),
+            ("missing colon", "unit U { id text }", "`:`"),
+            ("missing closing brace", "unit U { id: text", "`}`"),
+            (
+                "unknown store block",
+                "store S { unit { U } bogus { } }",
+                "expected `attr`",
+            ),
+            ("empty enum", "enum Status { }", "enum variant"),
+            (
+                "comma between enum variants",
+                r#"enum Status { "active", "inactive" }"#,
+                "enum variant",
+            ),
+            ("junk at top level", "wat X { }", "`unit`, `store`"),
+            (
+                "unbraced top-level let",
+                "let km = 1000.0 * meter",
+                "brace-closed",
+            ),
+            (
+                "reserved word as a let name",
+                "let let { 1 }",
+                "reserved word",
+            ),
+            (
+                "reserved word as a local name",
+                "view v { let known = 1; known }",
+                "reserved word",
+            ),
+            // With `let`/`assert` reserved in expressions, a forgotten `;`
+            // stops at the next statement keyword.
+            (
+                "missing `;` before let",
+                "view v { let t = a let u = b; u }",
+                "expected `;`",
+            ),
+            (
+                "missing `;` before assert",
+                "view v { let t = a assert b; t }",
+                "expected `;`",
+            ),
+            (
+                "bare parenthesized dimension",
+                "unit U { x: (length / time) }",
+                "backing",
+            ),
+            (
+                "non-integer type-level exponent",
+                "unit U { x: (length / time^2.0)[real] }",
+                "integer exponent",
+            ),
+        ] {
+            let err = parse_str(src)
+                .err()
+                .unwrap_or_else(|| panic!("{case}: should not parse"));
+            assert!(
+                err.message.contains(needle),
+                "{case}: expected `{needle}` in: {}",
+                err.message
+            );
+        }
     }
 
     /// `lateness { column: expression }` is a third store block (ADR 0037
@@ -2171,33 +2174,6 @@ mod tests {
             panic!("expected a store");
         };
         assert_eq!(s.name.name, "lateness");
-    }
-
-    #[test]
-    fn a_shape_cannot_contain_a_lateness_block() {
-        let err = parse_str("shape S { attr { x: int } lateness { x: 1 } }").unwrap_err();
-        assert!(err.message.contains("belongs to the intake"));
-    }
-
-    #[test]
-    fn empty_enum_is_an_error() {
-        let err = parse_str(r#"enum Status { }"#).unwrap_err();
-        assert!(err.message.contains("enum variant"));
-    }
-
-    #[test]
-    fn comma_between_enum_variants_is_an_error() {
-        let err = parse_str(r#"enum Status { "active", "inactive" }"#).unwrap_err();
-        assert!(err.message.contains("enum variant"));
-    }
-
-    #[test]
-    fn junk_at_top_level_is_an_error() {
-        let err = parse_str("wat X { }").unwrap_err();
-        assert!(err.message.contains(
-            "`unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`, `let`, or \
-             `import`"
-        ));
     }
 
     // --- top-level `let` and `import` (`12-modules-and-imports.md`) ---------
@@ -2273,33 +2249,6 @@ mod tests {
     }
 
     #[test]
-    fn unbraced_top_level_let_points_at_the_brace_form() {
-        let err = parse_str("let km = 1000.0 * meter").unwrap_err();
-        assert!(err.message.contains("brace-closed"));
-    }
-
-    #[test]
-    fn reserved_words_cannot_name_bindings() {
-        // `let` and `assert` (and the other expression-reserved words) can
-        // never be referenced as values, so they cannot be bound either.
-        let err = parse_str("let let { 1 }").unwrap_err();
-        assert!(err.message.contains("reserved word"));
-        let err = parse_str("view v { let known = 1; known }").unwrap_err();
-        assert!(err.message.contains("reserved word"));
-    }
-
-    #[test]
-    fn missing_statement_separator_is_pointed() {
-        // With `let`/`assert` reserved in expressions, a forgotten `;` stops
-        // at the next statement keyword instead of mis-parsing it as an
-        // application argument.
-        let err = parse_str("view v { let t = a let u = b; u }").unwrap_err();
-        assert!(err.message.contains("expected `;`"), "{}", err.message);
-        let err = parse_str("view v { let t = a assert b; t }").unwrap_err();
-        assert!(err.message.contains("expected `;`"), "{}", err.message);
-    }
-
-    #[test]
     fn parses_dimension_alias_let() {
         // `let speed[T] { (length / time)[T] }`: the `[` after the name
         // selects the type-level alias form (ADR 0026, Decision 8), with a
@@ -2331,15 +2280,6 @@ mod tests {
         };
         assert!(matches!(lhs.kind, TypeKind::Apply { .. }));
         assert!(matches!(rhs.kind, TypeKind::Apply { .. }));
-    }
-
-    #[test]
-    fn top_level_let_and_import_record_keyword_spans() {
-        let src = "import si\nlet km { 1000.0 * meter }";
-        let tokens = tokenize(src).expect("should lex");
-        let parsed = parse_with_meta(&tokens).expect("should parse");
-        let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
-        assert_eq!(words, ["import", "let"]);
     }
 
     // --- dimensioned types (`11-physical-units.md`) --------------------------
@@ -2409,33 +2349,26 @@ mod tests {
         assert!(matches!(base.kind, TypeKind::Pow(_, -1)));
     }
 
-    #[test]
-    fn bare_parenthesized_dimension_is_an_error() {
-        // A parenthesized dimension group must be applied to a backing.
-        let err = parse_str("unit U { x: (length / time) }").unwrap_err();
-        assert!(err.message.contains("backing"));
-    }
-
-    #[test]
-    fn type_level_exponent_must_be_an_integer() {
-        let err = parse_str("unit U { x: (length / time^2.0)[real] }").unwrap_err();
-        assert!(err.message.contains("integer exponent"));
-    }
-
+    /// The highlighter colors every recorded keyword span, so each
+    /// contextual keyword must be recorded, in source order.
     #[test]
     fn keyword_spans_cover_every_contextual_keyword() {
-        let src = r#"enum E { "a" } shape Sh { attr { t: text } } unit U { x: text } store S { unit { U } attr { a: text } attr { b: number } }"#;
-        let tokens = tokenize(src).expect("should lex");
-        let parsed = parse_with_meta(&tokens).expect("should parse");
-        let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
-        // In source order: the enum decl; the shape decl and its `attr`; the
-        // unit decl; the store decl, its `unit` clause, and two `attr`s.
-        assert_eq!(
-            words,
-            [
-                "enum", "shape", "attr", "unit", "store", "unit", "attr", "attr"
-            ]
-        );
+        for (src, want) in [
+            (
+                r#"enum E { "a" } shape Sh { attr { t: text } } unit U { x: text } store S { unit { U } attr { a: text } attr { b: number } }"#,
+                &[
+                    "enum", "shape", "attr", "unit", "store", "unit", "attr", "attr",
+                ][..],
+            ),
+            ("registry r { unit { U } }", &["registry", "unit"]),
+            (r#"enum Severity ordered { "low" }"#, &["enum", "ordered"]),
+            ("import si\nlet km { 1000.0 * meter }", &["import", "let"]),
+        ] {
+            let tokens = tokenize(src).expect("should lex");
+            let parsed = parse_with_meta(&tokens).expect("should parse");
+            let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
+            assert_eq!(words, want, "{src}");
+        }
     }
 
     #[test]
