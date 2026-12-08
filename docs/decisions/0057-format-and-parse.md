@@ -3,12 +3,14 @@
 ## Status
 
 Proposed.  Touches `06-expressions.md`, `09-typing-reference.md`,
-`04-grammar.md` (exponents in real literals, record types), the lexer
-and parser (`mensura-syntax`), `expr_check`, the ingestion decoder and
-the temporal validators (`mensura-runtime`), and
+`04-grammar.md` (exponents in real literals, field entries in a
+bracket), the lexer and parser (`mensura-syntax`), `expr_check`, the
+ingestion decoder and the temporal validators (`mensura-runtime`), and
 `docs/toolkit/05-ingestion.md`.  Settles the text half that
-`docs/decisions/0053-cast.md` decision 3 left to this ADR.  Depends on
-`docs/decisions/0056-failure-marker.md`: a failed `parse` is a `!`.  Amends
+`docs/decisions/0053-cast.md` decision 3 left to this ADR, and extends
+its decision 7 (decision 3 below).  Depends on
+`docs/decisions/0056-failure-marker.md`, and amends its decision 6 on
+the record form of `parse` (decision 2 below).  Amends
 `docs/decisions/0034-typed-ingestion.md` decision 3 on one point
 (decision 8 below).  No `formal/` work beyond the round-trip laws,
 which tests pin.
@@ -54,10 +56,21 @@ both: the same either-or as `( )`, which holds a collection or a record.
 `{{` and `}}` are literal braces; literal text is NFC.
 
 The template's type `T` is the placeholder's type in the anonymous form,
-and the record type of its fields in the named form.  The template
-denotes a **language** `L(t)`: the set of texts it matches, fixed by the
-literal text and each placeholder's spec (decisions 4 and 5).  Nothing
-outside the language is read, and nothing is guessed.
+and a record of its fields in the named form.  The template denotes a
+**language** `L(t)`: the set of texts it matches, fixed by the literal
+text and each placeholder's spec (decisions 4 and 5).  Nothing outside
+the language is read, and nothing is guessed.
+
+Matching is one pass from left to right, with no backtracking:
+
+- literal text must occur exactly;
+- a `text` or enum placeholder takes the text up to the first
+  occurrence of the literal that follows it, or to the end;
+- any other placeholder takes the longest prefix of the remaining text
+  that is in its language.
+
+`L(t)` is the set of texts this pass consumes whole.  So `"{}e5"` does
+not match `1e5`: the `real` takes all of it.
 
 The same templates are valid in both directions.  A template is
 rejected when:
@@ -72,52 +85,65 @@ rejected when:
 ### 2.  `format` and `parse` are mirrors
 
 ```
-format t   : T -> text
-parse[T] t : text -> T!
+format t               : T -> text
+parse[T!] t            : text -> T!
+parse[.f: F!, ...] t   : text -> (.f: F!, ...)
 ```
 
-- **The type.**  `format` learns `T` from its argument, as any
-  application is typed at its call site; `parse` cannot, so its bracket
-  names it.  This is ADR 0053's rule: the bracket carries only what the
-  arguments cannot.  The bracket must agree with the template: the
-  placeholder's type in the anonymous form, a record type with exactly
-  the template's fields in the named form.  An optional type in the
-  bracket is rejected (`parse[int?]`, `parse[(.price: real?)]`):
-  optionality comes from the input, never from the bracket.
+- **The bracket is the result type**, as in `cast` (ADR 0053 decision
+  2).  `format` learns its type from its argument; `parse` cannot, so
+  its bracket names it: `T!` for the anonymous placeholder's type `T`,
+  or one entry `.f: F!` per named placeholder, in any order.  Every type
+  carries its `!`; omitting it is an error saying so.  A `?` is
+  rejected: optionality comes from the input, never from the bracket.
 - **Success and failure.**  `format t v` is always a text of `L(t)`;
-  `format` never fails.  `parse t s` is the value when `s` is in `L(t)`
-  and failed otherwise (ADR 0056 decision 6).
+  `format` never fails.  The scalar `parse t s` is the value when `s`
+  is in `L(t)` and failed otherwise (ADR 0056 decision 6).
 - **Lifting.**  The scalar forms lift over both markers (ADR 0039,
   ADR 0056 decision 2): `format` of a missing value is a missing text
   and of a failed value a failed text; `parse` of a `text?` is a `T?!`,
   missing exactly when the input is.
-- **The record form.**  `format t r` reads the template's fields from
-  `r`, which may carry others (`format "{.city}" r` for a whole row),
-  and lifts: the text is failed if any template field is, otherwise
-  missing if any is.  `parse[R] t s` takes a total `text` and returns
-  `R!`, a record with the fields of `R`, all total, or a failure.  An
+- **The record form of `format`.**  `format t r` reads the template's
+  fields from `r`, which may carry others (`format "{.city}" r` for a
+  whole row), and lifts: the text is failed if any template field is,
+  otherwise missing if any is.
+- **The record form of `parse`.**  It takes a total `text` and returns
+  a record whose every field may have failed.  No marker sits on the
+  record itself.  The pass of decision 1 stops at its first mismatch,
+  and a field is valid exactly when the pass succeeded through the
+  literal text that follows its placeholder, and through the end of
+  the text for the last placeholder.  Hence:
+  - every field is valid exactly when `s` is in `L(t)`;
+  - the invalid fields are a suffix in template order, so the last
+    placeholder's field tests the whole text;
+  - a literal confirms the field before it: `"{.price} USD x {.qty}"`
+    on `12 EUR x 3` fails both fields, and `"{.a} {.b}"` on
+    `1 2 and more` gives `a = 1` and fails `b`.
+
+  The result spreads into a row, `(...r, ...parse[...] t r.label)`, and
+  each field is discharged with `!!` or tested with `is invalid`.  An
   optional text is parsed field by field with the scalar form.
-- **Using an `R!`.**  Projection and spread lift like any function
-  (ADR 0056 decision 2): `p.price` is a `real!`, and `...p` contributes
-  every field as `T!`, so the result spreads into a row,
-  `(...r, ...parse[R] t r.label)`.  Each field is discharged with the
-  scalar `!!`, or the row is routed away with `is invalid`.  The types
-  do not record that the fields fail together; the values do.  `!!` is
-  not extended to records.
 
 A failed parse is a failed value, never a missing one and never an
 evaluation error: the data can cause it, and an absent input stays
 distinct from a malformed one.  The CSV loader, which sees the cell,
 reports a present cell outside the language as a load error.
 
-### 3.  Record types
+Fields that fail independently are a composition: capture the pieces
+as text, then parse each.
 
-The type grammar gains a record type, `(.f: T, ...)`, the type of the
-record `(.f = v, ...)`.  Field order carries no meaning, as for record
-values (ADR 0043).  `(` followed by `.` is an LL(1) decision against
-the parenthesized dimension of `tl_factor`.  This ADR accepts the form
-only in `parse`'s bracket; any other position is rejected until it is
-needed there.
+```mensura
+let p = parse[.price: text!, .qty: text!] "{.price} USD x {.qty}" r.label
+(.price = parse[real!] "{}" p.price, .qty = parse[int!] "{}" p.qty)
+```
+
+### 3.  Field entries in a bracket
+
+A bracket element is a type, a mode name, or a field entry `.f: T`.
+A leading `.` decides it, so the bracket stays LL(1), and the generic
+type-application node of ADR 0053 decision 7 carries the entries.  The
+resolver accepts field entries on `parse` only.  No record type enters
+the type grammar.
 
 ### 4.  `"{}"` is the scalar grammar
 
@@ -138,7 +164,7 @@ and the canonical text `format` writes:
 text is in the language only if its value rounds to a finite `real`:
 `1e400` is a lex error as a literal and a failure in `parse`.  A text
 that underflows rounds, as any real literal does.
-`parse[real] "{}" "300"` is `300.0`: the bracket names the type, so the
+`parse[real!] "{}" "300"` is `300.0`: the bracket names the type, so the
 spelling need not carry it.
 
 `real` and `instant` are the two types whose language is larger than
@@ -232,7 +258,7 @@ ADR 0034's decoder rejects JSON `300` for a `real` column, on the
 grounds that the domains stay apart.  In data the schema already names
 the type, so the spelling decides nothing; rejecting it refuses most
 real files, whose writers drop the `.0`.  The decoder now reads it as
-the exact real, as `parse[real] "{}"` reads `"300"`.  An integer that
+the exact real, as `parse[real!] "{}"` reads `"300"`.  An integer that
 no real represents exactly is rejected.  Nothing changes in programs.
 
 ## Staging
@@ -244,7 +270,7 @@ staged.
   the lexer and the decoder through it (exponents, decision 8).  Then
   `format` and `parse` with the anonymous placeholder.  This is what the
   CSV loader needs.
-- **Step 2.**  The named form and record types.
+- **Step 2.**  The named form and field entries in the bracket.
 
 ## Sugar and naming
 
@@ -262,11 +288,28 @@ staged.
   spellings read as missing stays a loader option, applied before
   `parse`.
 - The corpus gains reject cases for each invalid template of decision
-  1, an optional type in the bracket, a bracket that disagrees with the
-  template, a dimensioned argument, and a record type outside `parse`'s
-  bracket.
+  1, a `?` or a missing `!` in the bracket, a bracket that disagrees
+  with the template, a dimensioned argument, and a field entry in a
+  bracket other than `parse`'s.
 - The book's expressions chapter documents `format` and `parse`, and the
-  ingestion page documents the canonical texts.
+  ingestion page documents the canonical texts.  The `parse` page says
+  that the last field tests the whole text: a pipeline that reads only
+  an earlier field does not see a malformed tail.
+
+## Alternatives considered
+
+1. **A failed record, `R!`** (ADR 0056 decision 6 as merged).  Rejected:
+   it puts a marker on a record, which needs lifting rules for
+   projection and spread, and it discards a prefix that matched.
+2. **Fields failing independently.**  Rejected as a primitive: blaming
+   one field needs a second, untyped way to cut the text, which cuts
+   wrongly when a separator can occur inside a value (`-3-4`, dates,
+   `1e-5`).  It is the composition shown in decision 2.
+3. **A parenthesized record type in the bracket**, `parse[(.f: T)]`.
+   Rejected: it would add record types to the type grammar for this one
+   use.
+4. **`parse[T]` without the `!`.**  Rejected: the bracket is the result
+   type in `cast`, and one rule for both is easier to learn.
 
 ## Open questions
 
@@ -274,8 +317,6 @@ staged.
   argument, as the `instant` to `date` conversion of #112 takes, or a
   civil date-time type.
 - Whether `%y` with an explicit century is worth adding.
-- An optional record type, `R?`, would let `parse`'s named form take a
-  `text?` and return `R?!`, lifting the total-input restriction
-  compatibly.
-- A record `!!` (`p !! (.price = 0.0, .qty = 0)`) as later sugar, if
-  discharging field by field proves noisy.
+- A `text?` input to the record form of `parse`.  With the markers on
+  the fields it could return `F?!` fields, lifting the total-input
+  restriction compatibly.
