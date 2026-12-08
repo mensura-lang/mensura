@@ -146,3 +146,5 @@ rejected with "not yet supported" diagnostics.  Worked examples live in
 - **Tests pin spec rules, once, at the layer that owns them.**  New
   rejections are rows in the module's `(src, needle)` table; accept-only
   programs go in the corpus.  No exact-text or `Debug` assertions.
+- **Merge pull requests by squash**: `gh pr merge <number> --squash`, so
+  that `main` carries one commit per pull request.
