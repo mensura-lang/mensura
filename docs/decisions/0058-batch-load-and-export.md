@@ -231,6 +231,11 @@ Tests pin three:
 4. **Loading into a persistent database.**  Deferred.  It needs a rule
    for a second load into a registry, which a one-shot run never meets.
 
+5. **Trimming inside `parse`.**  Rejected: padded output would not read
+   back, a text would lose its outer whitespace, and the JSON decoder
+   would inherit both.  `parse` stays strict; the loader trims, and an
+   expression trims with the text module of issue #112.
+
 ## Open questions
 
 - Inferring a store declaration from a wide CSV header.
