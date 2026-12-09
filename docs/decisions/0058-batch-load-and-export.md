@@ -33,8 +33,9 @@ batch(program, bindings, files) -> outputs | errors
 
 - `program` is a resolved program; `bindings` is decision 2; `files`
   maps a file name to its bytes.
-- `outputs` maps each view's name to the bytes of its export (decision
-  6).  `errors` is a non-empty list of load or evaluation errors.
+- `outputs` maps the name of each view, and of each store as loaded,
+  to the bytes of its export (decision 6).  `errors` is a non-empty
+  list of load or evaluation errors.
 - The result depends on the three arguments only: no filesystem, no
   database, no clock, no environment, no locale.  Equal arguments give
   equal bytes.
@@ -55,6 +56,7 @@ field.  The file form is TOML:
 [options]
 delimiter = ","        # one character; the default
 missing   = [""]       # cell texts read as missing; the default
+trim      = true       # trim each cell; the default
 
 [[load]]
 store = "reading"
@@ -63,6 +65,7 @@ file  = "readings.csv"
 [load.columns]
 "machine.id" = "Machine"
 taken        = { header = "Date", template = "{:%d-%b-%Y}" }
+country      = { missing = [] }
 row          = { index = true }
 ```
 
@@ -70,7 +73,10 @@ row          = { index = true }
   component (ADR 0032).
 - A field absent from `columns` binds to the header of the same name.
 - `template` is a one-placeholder `parse` template for the field's
-  type.  There is no other per-column option.
+  type.
+- `missing` on a column replaces the file's spellings for that column,
+  so a `text` column can keep `NA`, or the empty text with
+  `missing = []`.  A column takes no other option.
 - `index = true` binds an `int` key field to the record's 1-based
   position in the file.  It states that a row is an entity.
 - Several `[[load]]` entries may name one file; each projects its own
@@ -78,8 +84,9 @@ row          = { index = true }
 - `[options]` may be repeated inside a `[[load]]` entry to override it
   for that file.
 - Every store and registry of the program has exactly one entry, and
-  every field of it is bound to a header that exists.  Anything else is
-  an error before any cell is read.
+  every field of it is bound to a header that exists, optional
+  attributes included: a misspelled header must not load as a column of
+  missing values.  Anything else is an error before any cell is read.
 
 **Default bindings.**  With no bindings file, a store `s` binds to
 `s.csv`, every field to the header of its name, under the default
@@ -91,8 +98,10 @@ options.  A quantity field also accepts the header decision 6 writes.
   quoting follow RFC 4180, with `\r\n`, `\n`, or a lone `\r` ending a
   record.  The first record is the header; a repeated header name is an
   error.
-- A cell whose text is one of the `missing` spellings is missing.
-  Quoting does not change this.  Nothing is trimmed.
+- A cell is trimmed of whitespace at both ends before anything else
+  reads it; `trim = false` in `[options]` turns this off.
+- A cell whose text is one of its column's `missing` spellings is
+  missing.  Quoting does not change this.
 - Any other cell is read by `parse[T!]` with the field's template,
   `"{}"` by default.  A cell outside the template's language is a load
   error.  Text and enum cells are NFC-normalized first (ADR 0054).
@@ -114,9 +123,9 @@ and reports:
 | a unit reference has no row in its `domain` target | error naming the key |
 
 Each error names the file, the record number, the header, and the cell
-text where one applies.  Every error of a run is counted; the first
-twenty per store are reported.  Any error fails the whole run: no view
-is evaluated.
+text where one applies.  `batch` returns every error; how many are
+printed is the shell's choice (decision 7).  Any error fails the whole
+run: no view is evaluated.
 
 A load into a registry is its entire intake, so its completeness by
 mechanism (ADR 0033) is a claim about the file.
@@ -143,7 +152,7 @@ stay open, exactly as in a served program.
 
 ### 6.  Export
 
-Each view is written as CSV:
+Each table is written as CSV:
 
 - **Columns.**  Key columns first, dotted, in key order; then
   attributes in the view's column order.
@@ -166,17 +175,19 @@ CSV cannot tell them apart; this is the one loss.
 ### 7.  The CLI shell
 
 ```
-mensura run <file> --data <dir>     [--out <dir>] [--show <view>]...
-mensura run <file> --load <toml>    [--out <dir>] [--show <view>]...
+mensura run <file> --data <dir>   [--out <dir>] [--show <name>]... [--max-errors <n>]
+mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors <n>]
 ```
 
 - `--data` uses the default bindings over `<dir>`.  `--load` reads a
   bindings file; its file names are relative to its own directory.  The
   two are exclusive.
-- `--out` writes `<view>.csv` for every view.
-- `--show` prints a view to standard output as an aligned table, from
-  the same rows and cell texts as the export.  Its layout is for people
-  and is not a stable format.
+- `--out` writes `<view>.csv` for every view.  Stores are not written.
+- `--show` prints a view, or a store as loaded, to standard output as
+  an aligned table, from the same rows and cell texts as the export.
+  Its layout is for people and is not a stable format.
+- `--max-errors` is how many load errors are printed per store, 20 by
+  default; the total is always printed.
 - Either flag with `--db` is rejected: a batch run is a function of its
   files, and a registry load claims the whole population.
 - With neither flag, `run` behaves as it does today.
@@ -200,6 +211,10 @@ Tests pin three:
 - A playground is `batch` compiled to WASM with editor panes as
   `files`.  It needs the SQLite-free backend and nothing else from this
   ADR.
+- A column whose cells may be malformed is declared `text` and parsed
+  in a view, where a bad cell is a `!` the program must handle
+  (ADR 0056).  Listing its stray spellings as `missing` would merge
+  malformed with absent.  The book page gives this advice.
 - `mensura ingest`, `serve`, and `deploy` are unchanged.
 - Load errors join the stable diagnostic codes when machine-readable
   diagnostics land.
