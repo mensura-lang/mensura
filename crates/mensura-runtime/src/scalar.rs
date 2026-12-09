@@ -1,0 +1,125 @@
+//! The canonical text of a scalar, by column type (ADR 0057 decision 4).
+//!
+//! One reader for every place a value arrives as text: a text-valued
+//! field of the ingestion decoder, a command-line argument, and the cells
+//! of the batch loader.  Numbers use the grammar the lexer uses
+//! (`mensura_syntax::scalar`); dates and instants use `temporal`.
+
+use mensura_syntax::scalar::{NumberError, parse_int, parse_real};
+use mensura_syntax::unicode;
+use mensura_types::ColumnType;
+
+use crate::temporal;
+use crate::value::Value;
+
+/// Read `text` as a value of `ty`, or say why it is not one.  The whole
+/// text must be the value: nothing is trimmed and nothing is guessed.
+pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
+    match ty {
+        ColumnType::Text => nfc(text).map(Value::Text),
+        ColumnType::Int => parse_int(text).map(Value::Int).map_err(|e| match e {
+            NumberError::Malformed => format!("`{text}` is not an integer"),
+            NumberError::OutOfRange => format!("`{text}` is too large for an `int`"),
+        }),
+        // The column names the type, so an integer spelling is a real here
+        // (ADR 0057 decision 8).  A quantity is its base-unit magnitude.
+        ColumnType::Real | ColumnType::Quantity(_) => {
+            parse_real(text).map(Value::Real).map_err(|e| match e {
+                NumberError::Malformed => format!("`{text}` is not a number"),
+                NumberError::OutOfRange => format!("`{text}` is too large for a `real`"),
+            })
+        }
+        ColumnType::Bool => match text {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err(format!("`{text}` is neither `true` nor `false`")),
+        },
+        // Exactly `YYYY-MM-DD` (ADR 0036 decision 7).
+        ColumnType::Date => temporal::validate_date(text).map(|()| Value::Date(text.to_string())),
+        // Validated on the millisecond grid and normalized to fixed-width
+        // UTC, so equality and lexicographic order downstream are sound
+        // (ADR 0036 decisions 6 and 7).
+        ColumnType::Instant => temporal::normalize_instant(text).map(Value::Instant),
+        // The declared variants are NFC (the lexer normalizes literals), so
+        // the text is normalized before it is matched against them.
+        ColumnType::Enum { variants, .. } => {
+            let s = nfc(text)?;
+            if variants.contains(&s) {
+                Ok(Value::Enum(s))
+            } else {
+                Err(format!("`{s}` is not one of the enum's declared variants"))
+            }
+        }
+    }
+}
+
+/// A text as the language holds it: free of code points unassigned in the
+/// pinned Unicode version, and in NFC (ADR 0054).  Normalizing is not an
+/// error: texts that differ only in normalization read as the same value.
+fn nfc(s: &str) -> Result<String, String> {
+    if let Some(c) = unicode::first_unassigned(s) {
+        let (major, minor, _) = unicode::UNICODE_VERSION;
+        return Err(format!(
+            "contains {}, a code point unassigned in Unicode {major}.{minor}",
+            unicode::code_point(c)
+        ));
+    }
+    Ok(unicode::to_nfc(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> ColumnType {
+        ColumnType::Enum {
+            name: "Status".into(),
+            variants: vec!["ok".into(), "caf\u{e9}".into()],
+            ordered: false,
+        }
+    }
+
+    #[test]
+    fn each_type_reads_its_canonical_text() {
+        for (ty, text, expected) in [
+            (ColumnType::Int, "-7", Value::Int(-7)),
+            (ColumnType::Real, "300", Value::Real(300.0)),
+            (ColumnType::Real, "1.5e-3", Value::Real(0.0015)),
+            (ColumnType::Bool, "true", Value::Bool(true)),
+            (
+                ColumnType::Date,
+                "2026-07-31",
+                Value::Date("2026-07-31".into()),
+            ),
+            (
+                ColumnType::Instant,
+                "2026-07-31T10:07:31.221+02:00",
+                Value::Instant("2026-07-31T08:07:31.221Z".into()),
+            ),
+            // A decomposed spelling reads as the composed variant.
+            (status(), "cafe\u{301}", Value::Enum("caf\u{e9}".into())),
+            (ColumnType::Text, " kept ", Value::Text(" kept ".into())),
+        ] {
+            assert_eq!(parse_scalar(&ty, text), Ok(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_outside_its_type_is_rejected_with_its_reason() {
+        for (ty, text, needle) in [
+            (ColumnType::Int, "3.0", "not an integer"),
+            (ColumnType::Int, " 3", "not an integer"),
+            (ColumnType::Int, "9223372036854775808", "too large"),
+            (ColumnType::Real, "1,5", "not a number"),
+            (ColumnType::Real, "1e400", "too large"),
+            (ColumnType::Bool, "True", "neither `true` nor `false`"),
+            (ColumnType::Date, "2026-02-30", "day out of range"),
+            (ColumnType::Instant, "2026-07-31T10:07:31", "UTC offset"),
+            (status(), "sideways", "declared variants"),
+            (ColumnType::Text, "a\u{378}b", "U+0378"),
+        ] {
+            let e = parse_scalar(&ty, text).expect_err(text);
+            assert!(e.contains(needle), "{text:?}: {e}");
+        }
+    }
+}

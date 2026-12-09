@@ -169,36 +169,35 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self) -> Result<TokenKind, LexError> {
+        use crate::scalar::{self, NumberKind};
+
+        // The shared number grammar, unsigned: a program writes the sign as
+        // negation (ADR 0057 decision 4).  A fraction or an exponent makes a
+        // float, but only when its digits follow: `1.0` and `1e5` are
+        // floats, and the dot in `input.id` stays a separate `Dot` token.
         let start = self.pos;
-        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-            self.bump();
-        }
-        // A fractional part makes it a float, but only if a digit follows the
-        // dot.  `1.0` is a float; the dot in `input.id` stays a separate
-        // `Dot` token.
-        let is_float = self.peek() == Some('.') && self.peek2().is_some_and(|c| c.is_ascii_digit());
-        if is_float {
-            self.bump(); // '.'
+        let (len, kind) = scalar::scan_number(&self.src[start..])
+            .expect("lex_number is entered on an ASCII digit");
+        self.pos += len;
+        if self.peek().is_some_and(|c| c.is_ascii_digit()) {
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();
             }
+            return Err(LexError::new(
+                "a number literal has no leading zero",
+                Span::new(start, self.pos),
+            ));
         }
         let text = &self.src[start..self.pos];
         let span = Span::new(start, self.pos);
-        if is_float {
-            match text.parse::<f64>() {
-                // A `real` is always finite (issue #134).
-                Ok(x) if !x.is_finite() => Err(LexError::new(
-                    "float literal is too large for a `real`",
-                    span,
-                )),
-                Ok(x) => Ok(TokenKind::Float(x)),
-                Err(e) => Err(LexError::new(format!("invalid float literal: {e}"), span)),
-            }
-        } else {
-            text.parse::<i64>()
+        match kind {
+            // A `real` is always finite (issue #134).
+            NumberKind::Real => scalar::parse_real(text)
+                .map(TokenKind::Float)
+                .map_err(|_| LexError::new("float literal is too large for a `real`", span)),
+            NumberKind::Int => scalar::parse_int(text)
                 .map(TokenKind::Int)
-                .map_err(|e| LexError::new(format!("invalid integer literal: {e}"), span))
+                .map_err(|_| LexError::new("integer literal is too large for an `int`", span)),
         }
     }
 
@@ -459,6 +458,37 @@ mod tests {
         );
         assert_eq!(lexed.trivia[0].span.slice(src), "// trailing");
         assert_eq!(lexed.trivia[1].span.slice(src), "// leading");
+    }
+
+    #[test]
+    fn a_fraction_or_an_exponent_makes_a_float() {
+        for (src, expected) in [
+            ("1e5", vec![TokenKind::Float(100_000.0)]),
+            ("1.5e-3", vec![TokenKind::Float(0.0015)]),
+            ("2E+2", vec![TokenKind::Float(200.0)]),
+            ("0", vec![TokenKind::Int(0)]),
+            ("0.5", vec![TokenKind::Float(0.5)]),
+            // An `e` with no digits after it is not an exponent.
+            (
+                "1em",
+                vec![TokenKind::Int(1), TokenKind::Ident("em".into())],
+            ),
+        ] {
+            assert_eq!(kinds(src), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_number_outside_the_grammar_or_its_type_is_an_error() {
+        for (src, needle) in [
+            ("007", "no leading zero"),
+            ("01.5", "no leading zero"),
+            ("9223372036854775808", "too large for an `int`"),
+            ("1e400", "too large for a `real`"),
+        ] {
+            let err = tokenize(src).unwrap_err();
+            assert!(err.message.contains(needle), "{src}: {}", err.message);
+        }
     }
 
     #[test]

@@ -141,76 +141,37 @@ enum ScalarError {
     Invalid(String),
 }
 
-/// The text of a `text` or enum value as the language holds it: free of
-/// code points unassigned in the pinned Unicode version, and in NFC
-/// (ADR 0054).  Normalizing is not an error: payloads that differ only in
-/// normalization decode to the same value, so to the same row and key.
-fn decode_text(s: &str) -> Result<String, ScalarError> {
-    use mensura_syntax::unicode;
-    if let Some(c) = unicode::first_unassigned(s) {
-        let (major, minor, _) = unicode::UNICODE_VERSION;
-        return Err(ScalarError::Invalid(format!(
-            "contains {}, a code point unassigned in Unicode {major}.{minor}",
-            unicode::code_point(c)
-        )));
-    }
-    Ok(unicode::to_nfc(s))
-}
-
 /// Check one scalar against a column type.
+///
+/// A type that travels as text is read by the shared scalar grammar
+/// (ADR 0057 decision 4).  A typed payload still says what kind of scalar
+/// it carries, so a number sent as a string is a mistake worth naming.
 fn decode_scalar(scalar: &Scalar, ty: &ColumnType) -> Result<Value, ScalarError> {
     use ScalarError::{Expected, Invalid};
+    let text = |expected| match scalar {
+        Scalar::Text(s) => crate::scalar::parse_scalar(ty, s).map_err(Invalid),
+        _ => Err(Expected(expected)),
+    };
     match ty {
-        ColumnType::Text => match scalar {
-            Scalar::Text(s) => decode_text(s).map(Value::Text),
-            _ => Err(Expected("a string")),
-        },
+        ColumnType::Text => text("a string"),
         ColumnType::Int => match scalar {
             Scalar::Int(n) => Ok(Value::Int(*n)),
             _ => Err(Expected("an integer")),
         },
-        // `int` does not widen to `real`: the domains stay apart at the
-        // boundary exactly as they do in expressions (ADR 0014).  A JSON
-        // `300` for a `real` column is a mistake worth naming.
+        // The column names the type, so an integer-spelled number is a
+        // real here, rounded to the nearest one (ADR 0057 decision 8).
         ColumnType::Real | ColumnType::Quantity(_) => match scalar {
             Scalar::Real(x) => Ok(Value::Real(*x)),
-            _ => Err(Expected("a real number (with a decimal point)")),
+            Scalar::Int(n) => Ok(Value::Real(*n as f64)),
+            _ => Err(Expected("a number")),
         },
         ColumnType::Bool => match scalar {
             Scalar::Bool(b) => Ok(Value::Bool(*b)),
             _ => Err(Expected("a boolean")),
         },
-        // Exactly `YYYY-MM-DD` (ADR 0036 decision 7): until this check the
-        // chronological ordering of `date` columns was an unenforced
-        // convention of example style.
-        ColumnType::Date => match scalar {
-            Scalar::Text(s) => crate::temporal::validate_date(s)
-                .map(|()| Value::Date(s.clone()))
-                .map_err(Invalid),
-            _ => Err(Expected("a date string")),
-        },
-        // Validated on the millisecond grid and normalized to fixed-width
-        // UTC, so equality and lexicographic order downstream are sound
-        // (ADR 0036 decisions 6 and 7).
-        ColumnType::Instant => match scalar {
-            Scalar::Text(s) => crate::temporal::normalize_instant(s)
-                .map(Value::Instant)
-                .map_err(Invalid),
-            _ => Err(Expected("an RFC 3339 timestamp string")),
-        },
-        // The declared variants are NFC (the lexer normalizes literals), so
-        // the payload is normalized before it is matched against them.
-        ColumnType::Enum { variants, .. } => match scalar {
-            Scalar::Text(s) => {
-                let s = decode_text(s)?;
-                if variants.contains(&s) {
-                    Ok(Value::Enum(s))
-                } else {
-                    Err(Expected("one of the enum's declared variants"))
-                }
-            }
-            _ => Err(Expected("a string naming an enum variant")),
-        },
+        ColumnType::Date => text("a date string"),
+        ColumnType::Instant => text("an RFC 3339 timestamp string"),
+        ColumnType::Enum { .. } => text("a string naming an enum variant"),
     }
 }
 
@@ -435,6 +396,27 @@ mod tests {
 
     /// Decode-or-reject (ADR 0034): each bad field is refused, naming the
     /// record and what was wrong.  `None` removes the field.  The full
+    /// The column names the type, so the spelling need not (ADR 0057
+    /// decision 8): JSON `300` and `300.0` are the same real.
+    #[test]
+    fn an_integer_spelled_number_reads_into_a_real_column() {
+        let s = schema(EVERY_TYPE, "rows");
+        let ratio = s.columns.iter().position(|c| c.name == "ratio").unwrap();
+        let read = |json: &str| {
+            let line = format!(
+                r#"{{"id":"k","count":1,"ratio":{json},"flag":true,"day":"2026-07-31","at":"2026-07-31T10:00:00Z","status":"ok"}}"#
+            );
+            decode_jsonl(&s, &line).expect(json)[0][ratio].clone()
+        };
+        assert_eq!(read("300"), Value::Real(300.0));
+        assert_eq!(read("300"), read("300.0"));
+        // An integer too large to be exact rounds, as any decimal does.
+        assert_eq!(
+            read("9007199254740993"),
+            Value::Real(9_007_199_254_740_992.0)
+        );
+    }
+
     /// date and instant rules are tested in `temporal.rs`.
     #[test]
     fn a_bad_field_is_rejected_with_its_reason() {
@@ -459,12 +441,11 @@ mod tests {
                 Some(Scalar::Text("sideways".into())),
                 &["declared variants"],
             ),
-            // ADR 0014: no int-to-real widening at the boundary either.
             (
-                "int for a real",
+                "text for a real",
                 "ratio",
-                Some(Scalar::Int(1)),
-                &["`ratio`", "real number"],
+                Some(Scalar::Text("0.5".into())),
+                &["`ratio`", "expected a number"],
             ),
             (
                 "malformed date",

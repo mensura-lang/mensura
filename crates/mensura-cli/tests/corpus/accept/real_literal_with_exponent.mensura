@@ -1,0 +1,6 @@
+// Accepted: a real literal may carry an exponent, with or without a
+// fraction, so a program can write every value a data file can (ADR 0057
+// decision 4).
+let avogadro { 6.022e23 }
+let micro { 1e-6 }
+let scaled { 2.5E+3 * micro }

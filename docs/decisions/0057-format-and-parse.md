@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed.  Touches `06-expressions.md`, `09-typing-reference.md`,
+Accepted.  Implemented so far: the scalar grammar shared by the lexer,
+the decoder, and command-line arguments (the first half of step 1).
+Touches `06-expressions.md`, `09-typing-reference.md`,
 `04-grammar.md` (exponents in real literals, field entries in a
 bracket), the lexer and parser (`mensura-syntax`), `expr_check`, the
 ingestion decoder and the temporal validators (`mensura-runtime`), and
@@ -261,6 +263,10 @@ real files, whose writers drop the `.0`.  The decoder now reads it as
 `parse[real!] "{}"` reads `"300"`: the nearest real.  An integer too
 large to be exact rounds, as `0.1` does; the spelling changes nothing.
 Nothing changes in programs.
+
+The bridged demonstration (ADR 0049 decisions 6 and 9) listed "an integer sent
+for a `real`" among the values its intake rejects.  That value now
+decodes; the replay sends a string where a number is declared instead.
 
 ## Staging
 

@@ -470,10 +470,11 @@ async fn the_replay_meets_the_criterion() {
                     "{body}"
                 );
             }
-            // An integer sent for a `real`: the value does not decode.
+            // A string sent for a `real`: the value does not decode.  An
+            // integer-spelled number would (ADR 0057 decision 8).
             m if m == 16 * 60 => {
                 let mut row = key(REPORTING[2], m + 30);
-                row.insert("temperature".into(), json!(453));
+                row.insert("temperature".into(), json!("453.15"));
                 let (status, body) = replay
                     .post(
                         "/readings",

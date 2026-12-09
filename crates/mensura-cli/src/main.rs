@@ -357,25 +357,22 @@ fn cmd_floor(path: &Path, target: &str, column: &str, point: &str, db_path: &Pat
         );
         return ExitCode::FAILURE;
     };
-    // Accept the point in the column's own surface form and store it
-    // normalized, exactly as the decoder does for an ingested row
-    // (ADR 0036 decision 7).
-    let stored = match schema
-        .columns
-        .iter()
-        .find(|c| c.name == contract.column)
-        .map(|c| &c.ty)
-    {
-        Some(mensura_types::ColumnType::Instant) => {
-            match mensura_runtime::temporal::normalize_instant(point) {
-                Ok(text) => text,
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    return ExitCode::FAILURE;
-                }
+    // Read the point by the scalar grammar of its column's type and store
+    // it normalized, exactly as the decoder does for an ingested row
+    // (ADR 0036 decision 7, ADR 0057 decision 4).
+    let stored = match schema.columns.iter().find(|c| c.name == contract.column) {
+        Some(column) => match mensura_runtime::scalar::parse_scalar(&column.ty, point) {
+            Ok(mensura_runtime::Value::Instant(text)) => text,
+            Ok(mensura_runtime::Value::Int(n)) => n.to_string(),
+            // A contract is on an `instant` or an `int` column; the
+            // backend rejects anything else.
+            Ok(_) => point.to_string(),
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
             }
-        }
-        _ => point.to_string(),
+        },
+        None => point.to_string(),
     };
 
     let Some(mut backend) = open_db(db_path) else {

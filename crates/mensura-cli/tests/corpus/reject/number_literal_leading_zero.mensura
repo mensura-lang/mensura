@@ -1,0 +1,3 @@
+// Reject (lex): a number literal has no leading zero; the scalar grammar
+// has one spelling per `int` (ADR 0057 decision 4).
+let code { 007 }

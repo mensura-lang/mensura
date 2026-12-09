@@ -102,7 +102,10 @@ realizes it is `docs/toolkit/01-application-checking.md`.
 
 The atomic values are:
 
-- **Numbers**: integer and real literals such as `42` and `3.14`.  These
+- **Numbers**: integer and real literals such as `42` and `3.14`.  A
+  real literal has a fraction, an exponent, or both (`1e5`, `1.5e-3`);
+  the spelling decides the type, and `04-grammar.md` gives the grammar.
+  These
   are dimensionless and are stored in whatever numeric representation the
   runtime configuration selects.  Ordinary arithmetic applies to them.
   A `real` is always finite: an operation with no finite result

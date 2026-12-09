@@ -61,6 +61,13 @@ so a key must support it.  That admits `text`, `int`, `bool`, `date`, and
 you find yourself wanting to key by one, the value you mean is almost always a
 discrete `int` (a tick, a bucket) or an `enum` (a category).
 
+## Writing numbers
+
+The spelling of a number literal decides its type.  Digits alone are an
+`int`: `42`.  A fraction, an exponent, or both make a `real`: `3.14`, `1e5`,
+`1.5e-3`.  A number has no leading zero, so `007` is rejected, and a sign is
+the negation operator applied to the literal.
+
 ## Reals are finite
 
 A `real` is always a finite number.  There is no `NaN` and no infinity: an
