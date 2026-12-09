@@ -98,8 +98,9 @@ options.  A quantity field also accepts the header decision 6 writes.
   quoting follow RFC 4180, with `\r\n`, `\n`, or a lone `\r` ending a
   record.  The first record is the header; a repeated header name is an
   error.
-- A cell is trimmed of whitespace at both ends before anything else
-  reads it; `trim = false` in `[options]` turns this off.
+- A cell is trimmed at both ends of every character with the Unicode
+  `White_Space` property, before anything else reads it, as the `trim`
+  of issue #112 does; `trim = false` in `[options]` turns this off.
 - A cell whose text is one of its column's `missing` spellings is
   missing.  Quoting does not change this.
 - Any other cell is read by `parse[T!]` with the field's template,
