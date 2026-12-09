@@ -69,3 +69,4 @@ both rows.
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Proposed; record `parse` per 0057 (proposed) |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Proposed |
+| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Proposed |
