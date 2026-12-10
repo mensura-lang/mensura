@@ -135,12 +135,17 @@ fn column(name: &str, value: &Value, what: &str) -> Result<ColumnBinding, String
                 source: Source::Header(header.clone()),
                 template: None,
                 missing: None,
+                unit: None,
             });
         }
         Value::Table(table) => table,
         _ => return Err(format!("{what} is a header name or a table")),
     };
-    known(table, what, &["header", "template", "missing", "index"])?;
+    known(
+        table,
+        what,
+        &["header", "template", "missing", "unit", "index"],
+    )?;
     let optional = |key: &str| match table.get(key) {
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(format!("{what}: `{key}` is a string")),
@@ -148,6 +153,7 @@ fn column(name: &str, value: &Value, what: &str) -> Result<ColumnBinding, String
     };
     let header = optional("header")?;
     let template = optional("template")?;
+    let unit = optional("unit")?;
     let missing = match table.get("missing") {
         Some(value) => Some(texts(value, what)?),
         None => None,
@@ -167,6 +173,7 @@ fn column(name: &str, value: &Value, what: &str) -> Result<ColumnBinding, String
         source,
         template,
         missing,
+        unit,
     })
 }
 

@@ -27,6 +27,13 @@ pub(super) fn load<'a>(
 ) -> Result<Loads<'a>, Vec<BatchError>> {
     let mut errors = Vec::new();
     let plan = plan(program, bindings, files, &mut errors);
+    let units: BTreeMap<&str, Units> = plan
+        .iter()
+        .map(|(schema, load)| {
+            let units = units(program, schema, load, &mut errors);
+            (schema.store.as_str(), units)
+        })
+        .collect();
     let floors = floors(program, bindings, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
@@ -34,7 +41,8 @@ pub(super) fn load<'a>(
 
     let mut tables: BTreeMap<&str, Loaded> = BTreeMap::new();
     for (schema, load) in &plan {
-        let mut loaded = read_table(schema, load, files, &mut errors);
+        let units = &units[schema.store.as_str()];
+        let mut loaded = read_table(schema, load, units, files, &mut errors);
         let before = errors.len();
         collapse(schema, load, &mut loaded, &mut errors);
         check_references(program, schema, load, &loaded, &tables, &mut errors);
@@ -161,6 +169,56 @@ fn plan<'a, 'b>(
     ordered
 }
 
+/// The factor that takes a cell of each unit-bound column to its base
+/// unit, by column name.
+type Units = BTreeMap<String, f64>;
+
+/// Evaluate each column's `unit` in the program's scope and check it
+/// against the column's dimension (decision 2).
+fn units(
+    program: &ResolvedProgram,
+    schema: &Schema,
+    load: &Load,
+    errors: &mut Vec<BatchError>,
+) -> Units {
+    let mut units = Units::new();
+    for (name, binding) in &load.columns {
+        let Some(unit) = &binding.unit else {
+            continue;
+        };
+        // `plan` has already reported an unknown column.
+        let Some(column) = schema.columns.iter().find(|c| &c.name == name) else {
+            continue;
+        };
+        let at = format!("`{}.{name}`", schema.store);
+        let checked = match &column.ty {
+            ColumnType::Quantity(dimension) => match program.scope.quantity(unit) {
+                Ok((_, dim)) if dim != *dimension => Err(format!(
+                    "{at}: the unit `{unit}` is a {dim}, but the column is a {dimension}"
+                )),
+                Ok((factor, _)) if !(factor.is_finite() && factor > 0.0) => Err(format!(
+                    "{at}: the unit `{unit}` is not a positive quantity"
+                )),
+                Ok((factor, _)) => Ok(factor),
+                Err(why) => Err(format!("{at}: the unit `{unit}`: {why}")),
+            },
+            _ => Err(format!(
+                "{at}: `unit` applies to a quantity, and the column is not one"
+            )),
+        };
+        match checked {
+            Ok(factor) => {
+                units.insert(name.clone(), factor);
+            }
+            Err(message) => errors.push(BatchError {
+                store: Some(schema.store.clone()),
+                message,
+            }),
+        }
+    }
+    units
+}
+
 /// Resolve each `floor` entry to the text the backend stores.
 fn floors(
     program: &ResolvedProgram,
@@ -229,6 +287,7 @@ enum From {
 fn read_table(
     schema: &Schema,
     load: &Load,
+    units: &Units,
     files: &BTreeMap<String, Vec<u8>>,
     errors: &mut Vec<BatchError>,
 ) -> Loaded {
@@ -291,17 +350,44 @@ fn read_table(
             Some(Source::Header(h)) => h.as_str(),
             None => column.name.as_str(),
         };
-        let position = headers.iter().position(|h| h == name).or_else(|| {
-            // What an export writes for a quantity (decision 6).
-            let exported = quantity_header(name, &column.ty)?;
-            headers.iter().position(|h| *h == exported)
-        });
+        let field = format!("`{}.{}`", schema.store, column.name);
+        let bare = headers.iter().position(|h| h == name);
+        // What an export writes for a quantity (decision 6): the header
+        // that states the base unit.
+        let stated = quantity_header(name, &column.ty);
+        let with_unit = stated
+            .as_ref()
+            .and_then(|stated| headers.iter().position(|h| h == stated));
+        // A quantity's unit is never assumed (decision 2): the binding
+        // gives it, or the header states the base unit, and the two never
+        // disagree.
+        let position = match (&stated, units.get(&column.name), bare, with_unit) {
+            (None, _, at, _) | (Some(_), Some(_), at @ Some(_), _) => at,
+            (Some(_), None, _, at @ Some(_)) => at,
+            (Some(_), Some(factor), None, at @ Some(_)) if *factor == 1.0 => at,
+            (Some(stated), Some(_), None, Some(_)) => {
+                fail(format!(
+                    "`{file}`: the header `{stated}` and the `unit` of {field} disagree"
+                ));
+                continue;
+            }
+            (Some(stated), None, Some(_), None) => {
+                fail(format!(
+                    "`{file}`: the header `{name}` does not state the unit of {field}; \
+                     write it as `{stated}`, or give the column a `unit` in the bindings"
+                ));
+                continue;
+            }
+            (Some(_), _, None, None) => None,
+        };
         match position {
             Some(at) => sources.push(From::Cell(at)),
             None => fail(format!(
-                "`{file}` has no header `{name}` for `{}.{}`; its headers are {}",
-                schema.store,
-                column.name,
+                "`{file}` has no header `{}` for {field}; its headers are {}",
+                stated
+                    .as_deref()
+                    .filter(|_| !units.contains_key(&column.name))
+                    .unwrap_or(name),
                 headers.join(", ")
             )),
         }
@@ -359,7 +445,19 @@ fn read_table(
                 }
                 continue;
             }
-            match parse_scalar(&column.ty, &cell) {
+            let value = parse_scalar(&column.ty, &cell).and_then(|value| {
+                // A cell written in the column's unit, taken to the base unit.
+                match (value, units.get(&column.name)) {
+                    (Value::Real(x), Some(factor)) if (x * factor).is_finite() => {
+                        Ok(Value::Real(x * factor))
+                    }
+                    (Value::Real(_), Some(_)) => Err(format!(
+                        "`{cell}` is too large for a `real` in its base unit"
+                    )),
+                    (value, _) => Ok(value),
+                }
+            });
+            match value {
                 Ok(value) => row.push(value),
                 Err(why) => fail(format!("{at}, column `{header}`: {why}")),
             }

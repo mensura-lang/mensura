@@ -64,6 +64,10 @@ pub struct ColumnBinding {
     pub template: Option<String>,
     /// This column's missing spellings, replacing the file's.
     pub missing: Option<Vec<String>>,
+    /// The unit a quantity's cells are written in: a constant expression
+    /// in the program's scope, such as `si.kilometer`.  Without one, the
+    /// header must state the base unit, as an export's does.
+    pub unit: Option<String>,
 }
 
 /// One `load` entry: the file that feeds a store or registry.
@@ -220,6 +224,10 @@ mod tests {
     use crate::value::{Row, Value};
 
     const PROGRAM: &str = r#"
+import si
+
+let half_meter { 0.5 * meter }
+
 unit Dept { code: text }
 unit Seat { dept: Dept  row: int }
 enum Level ordered { "senior" "junior" }
@@ -246,7 +254,7 @@ view busy {
 "#;
 
     const DEPTS: &str =
-        "code,name,floor_area\nmath,Mathematics,120.5\ncs,\"Computing, applied\",\n";
+        "code,name,floor_area [meter]\nmath,Mathematics,120.5\ncs,\"Computing, applied\",\n";
     const SEATS: &str = "dept.code,row,level,occupied,since\n\
                          math,1,senior,true,2026-01-05\ncs,2,junior,false,\n";
     const VISITS: &str = "code,minutes\nmath,30\nmath,30\ncs,5\n";
@@ -307,14 +315,14 @@ view busy {
     /// The same bindings as the default ones, written out.
     const EXPLICIT: &str = r#"
 [[load]]
-store = "depts"
-file = "depts.csv"
-[[load]]
 store = "seats"
 file = "seats.csv"
 [[load]]
 store = "visits"
 file = "visits.csv"
+[[load]]
+store = "depts"
+file = "depts.csv"
 "#;
 
     #[test]
@@ -426,7 +434,7 @@ file = "visits.csv"
     fn a_cell_is_read_as_the_file_is_written() {
         let plain = run(None, &[]).expect("should run");
         // A byte order mark, `\r\n` records, padded cells and headers.
-        let depts = "\u{feff}code , name,floor_area\r\n math\u{a0},Mathematics , 120.5\r\n\
+        let depts = "\u{feff}code , name, floor_area [meter] \r\n math\u{a0},Mathematics , 120.5\r\n\
                      cs,\"Computing, applied\",\"\"\r\n";
         assert_eq!(run(None, &[("depts.csv", depts)]), Ok(plain.clone()));
         // An identical repeated row of a one-row-per-key store is one row.
@@ -434,6 +442,22 @@ file = "visits.csv"
         assert_eq!(run(None, &[("depts.csv", &depts)]), Ok(plain.clone()));
         // The written-out default bindings are the default bindings.
         assert_eq!(run(Some(EXPLICIT), &[]), Ok(plain));
+    }
+
+    #[test]
+    fn a_quantity_is_read_in_its_stated_unit() {
+        let plain = run(None, &[]).expect("should run");
+        let bound = |unit: &str| {
+            format!("{EXPLICIT}[load.columns]\nfloor_area = {{ unit = \"{unit}\" }}\n")
+        };
+        // A bare header under a binding's unit, here a constant of the
+        // program: the cell is taken to the base unit.
+        let halves = "code,name,floor_area\nmath,Mathematics,241\ncs,\"Computing, applied\",\n";
+        let out = run(Some(&bound("half_meter")), &[("depts.csv", halves)]);
+        assert_eq!(out, Ok(plain.clone()));
+        // A header that states the base unit agrees with a binding that
+        // gives the base unit.
+        assert_eq!(run(Some(&bound("meter")), &[]), Ok(plain));
     }
 
     #[test]
@@ -452,7 +476,7 @@ file = "wide.csv"
 [load.columns]
 code = "Dept"
 name = { header = "Dept name" }
-floor_area = { header = "Area", missing = ["NA"] }
+floor_area = { header = "Area", missing = ["NA"], unit = "si.kilometer" }
 
 [[load]]
 store = "seats"
@@ -468,7 +492,7 @@ file = "visits.csv"
 delimiter = ","
 "#;
         let wide = "Dept;Dept name;Area;level;occupied;since;ignored\n\
-                    math;Mathematics;120.5;senior;true;2026-01-05;x\n\
+                    math;Mathematics;0.1205;senior;true;2026-01-05;x\n\
                     cs;Computing, applied;NA;junior;false;;y\n";
         assert_eq!(run(Some(bindings), &[("wide.csv", wide)]), Ok(plain));
     }
@@ -509,30 +533,42 @@ delimiter = ","
                 "a field without a header",
                 "depts.csv",
                 "code,name\nmath,M\n",
-                &["depts.csv", "`floor_area`"],
+                &["depts.csv", "`floor_area [meter]`"],
+            ),
+            (
+                "a quantity whose unit is not stated",
+                "depts.csv",
+                "code,name,floor_area\nmath,M,\n",
+                &["`floor_area`", "unit", "`depts.floor_area`"],
+            ),
+            (
+                "a quantity header in another unit",
+                "depts.csv",
+                "code,name,floor_area [kilometer]\nmath,M,\n",
+                &["no header", "`floor_area [meter]`"],
             ),
             (
                 "a repeated header",
                 "depts.csv",
-                "code,name,name,floor_area\n",
+                "code,name,name,floor_area [meter]\n",
                 &["`name`", "twice"],
             ),
             (
                 "a short record",
                 "depts.csv",
-                "code,name,floor_area\nmath,M\ncs,C,\n",
+                "code,name,floor_area [meter]\nmath,M\ncs,C,\n",
                 &["record 1", "2 fields"],
             ),
             (
                 "a missing key field",
                 "depts.csv",
-                "code,name,floor_area\n,M,\n",
+                "code,name,floor_area [meter]\n,M,\n",
                 &["record 1", "column `code`", "key field"],
             ),
             (
                 "a missing total attribute",
                 "depts.csv",
-                "code,name,floor_area\nmath,,\ncs,C,\n",
+                "code,name,floor_area [meter]\nmath,,\ncs,C,\n",
                 &["record 1", "column `name`", "not optional"],
             ),
             (
@@ -544,7 +580,7 @@ delimiter = ","
             (
                 "one key, two rows",
                 "depts.csv",
-                "code,name,floor_area\nmath,M,\ncs,C,\nmath,N,\n",
+                "code,name,floor_area [meter]\nmath,M,\ncs,C,\nmath,N,\n",
                 &["record 3", "`code` = math", "different row"],
             ),
             (
@@ -616,6 +652,43 @@ delimiter = ","
                 &["`depts`", "`lateness`", "`code`"],
             ),
             (
+                "a unit on a column that is no quantity",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nname = { unit = \"meter\" }\n",
+                &["`depts.name`", "`unit`", "quantity"],
+            ),
+            (
+                "a unit of another dimension",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nfloor_area = { unit = \"si.minute\" }\n",
+                &["`depts.floor_area`", "`si.minute`", "time", "length"],
+            ),
+            (
+                "a unit the program does not know",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nfloor_area = { unit = \"furlong\" }\n",
+                &["`depts.floor_area`", "`furlong`"],
+            ),
+            (
+                "a unit that is no quantity",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nfloor_area = { unit = \"true\" }\n",
+                &["`depts.floor_area`", "`true`", "not a quantity"],
+            ),
+            (
+                "a unit against the header's",
+                PROGRAM,
+                "[[load]]\nstore = \"seats\"\nfile = \"seats.csv\"\n\
+                 [[load]]\nstore = \"visits\"\nfile = \"visits.csv\"\n\
+                 [[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nfloor_area = { unit = \"half_meter\" }\n",
+                &["`floor_area [meter]`", "`depts.floor_area`", "disagree"],
+            ),
+            (
                 "a floor outside its column's type",
                 TICKS,
                 "[[load]]\nstore = \"ticks\"\nfile = \"ticks.csv\"\n\
@@ -630,7 +703,7 @@ delimiter = ","
 
     #[test]
     fn every_load_error_is_reported() {
-        let depts = "code,name,floor_area\n,M,\nmath,,x\n";
+        let depts = "code,name,floor_area [meter]\n,M,\nmath,,x\n";
         let errors = run(None, &[("depts.csv", depts)]).expect_err("three bad cells");
         let of_depts = errors
             .iter()

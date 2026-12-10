@@ -82,11 +82,39 @@ A cell holds a value the way a program writes it, without the quotes:
 | `date` | `2026-01-05` |
 | `instant` | `2026-01-05T08:30:00Z` |
 
-A quantity such as `temperature[real]` is a `real` in its base unit, here
-kelvin.  An export says so in the header, `temperature [kelvin]`, and a load
-accepts that header as well as the plain name.
-
 Spaces around a cell are ignored, and an empty cell is a missing value.
+
+## Quantities and their units
+
+A quantity such as `distance: length[real]` is a number in some unit, and a
+load never guesses which.  The file says so in its header, or the bindings
+file of the next sections does.
+
+Without bindings, the header names the base unit in brackets, which is also
+what an export writes:
+
+```csv
+id,distance [meter]
+t-01,1250
+```
+
+A plain `distance` header is an error, because nothing states the unit.  So is
+`distance [kilometer]`: the bracket is only ever the base unit.  A file in
+another unit keeps its plain header and gets a `unit` in the bindings:
+
+```toml
+[load.columns]
+distance = { unit = "si.kilometer" }
+```
+
+Each cell is then read in kilometers and stored in meters.  The unit is an
+expression in the program's own scope, so it can be a unit the program imports
+(`si.kilometer`), one it defines with `let`, or arithmetic over them
+(`60.0 * si.minute`).  It must have the field's dimension: `si.minute` on a
+length is an error before any cell is read.
+
+A unit only scales.  A temperature in degrees Celsius is not a multiple of a
+kelvin, so it is loaded as a plain `real` and converted in a view.
 
 ## What a load rejects
 
@@ -109,7 +137,8 @@ file that has any.  A load rejects:
 - two rows with the same key and different attributes, in a store declared
   with `attr`;
 - a reference to a row its `domain` store does not hold;
-- a file without a column for one of the store's fields.
+- a file without a column for one of the store's fields;
+- a quantity whose unit nothing states.
 
 Two rows that agree in every column count once in a store declared with
 `attr`.  A store declared with `attr*` keeps every row.
@@ -186,6 +215,7 @@ The options are:
 | `[options]` | `trim` | whether spaces around a cell are ignored, `true` by default |
 | a column | `header` | the header to read, the field's name by default |
 | a column | `missing` | the missing texts of this column only |
+| a column | `unit` | the unit a quantity's cells are written in |
 | a column | `index` | number the rows instead of reading a column |
 
 `[load.options]` sets the same three options for one file.  A bindings file

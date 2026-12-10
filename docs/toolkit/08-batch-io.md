@@ -38,8 +38,8 @@ The program declares the units, the keys, `attr` versus `attr*`, and
 
 With no bindings file, a store `s` reads `s.csv` and every field reads
 the header of its own name, dotted for a flattened key component
-(`dept.code`).  A quantity field also accepts the header an export
-writes, `floor_area [meter]`.
+(`dept.code`).  A quantity field reads the header an export writes,
+`floor_area [meter]` ("The unit of a quantity" below).
 
 A bindings file is TOML:
 
@@ -55,6 +55,7 @@ file  = "readings.csv"
 
 [load.columns]
 "machine.id" = "Machine"
+distance     = { header = "Dist", unit = "si.kilometer" }
 country      = { missing = [] }
 row          = { index = true }
 
@@ -64,9 +65,11 @@ column = "at"
 point  = "2026-03-01T00:00:00Z"
 ```
 
-- A column is bound by a header name, or by a table holding `header`
-  and `missing`.  Without `header` it reads the header of its own name.
+- A column is bound by a header name, or by a table holding `header`,
+  `missing`, and `unit`.  Without `header` it reads the header of its
+  own name.
 - `missing` on a column replaces the file's spellings for that column.
+- `unit` is the unit a quantity's cells are written in.
 - `index = true` binds an `int` key field to the record's 1-based
   position, the header not counted.  It takes no other option.
 - `[load.options]` overrides `[options]` for one entry.
@@ -79,6 +82,35 @@ and registry has exactly one `load` entry, every bound column exists,
 and every field's header exists in the file, optional attributes
 included.  A misspelled header must not load as a column of missing
 values.
+
+### The unit of a quantity
+
+A quantity is stored as its base-unit magnitude, and the loader never
+assumes that a file is written that way.  The unit is stated by the
+binding or by the header:
+
+| Binding | Header | Result |
+|---|---|---|
+| no `unit` | `floor_area [meter]` | read as meters |
+| no `unit` | `floor_area` | error: the unit is not stated |
+| `unit = "si.kilometer"` | `floor_area` | read as kilometers |
+| `unit = "meter"` | `floor_area [meter]` | read as meters: they agree |
+| `unit = "si.kilometer"` | `floor_area [meter]` | error: they conflict |
+| any | `floor_area [kilometer]` | error: no such header |
+
+- `unit` is a constant expression evaluated in the program's scope, by
+  `ResolvedProgram::scope`: an intrinsic base unit, a member of an
+  imported module, a top-level `let`, or arithmetic over them.  It must
+  be a positive quantity of the field's dimension.  The cell is
+  multiplied by its base-unit magnitude, and a product that is not
+  finite is a load error.
+- A unit only scales.  A unit with an offset, such as degrees Celsius,
+  is loaded as a plain `real` and converted in a view.
+- The bracketed header is matched as text against the base unit and is
+  never evaluated, so a data file cannot choose how its numbers are
+  read.  A file whose header says `[kilometer]` is bound by naming that
+  header and giving the `unit`.
+- `unit` on a field that is not a quantity is an error.
 
 **Not yet implemented.**  A column `template`, which is a
 one-placeholder `parse` template and waits for templates
@@ -99,7 +131,7 @@ one is rejected.
   missing, quoted or not.
 - Any other cell is read by the scalar grammar for the field's type,
   the grammar a literal, a JSON string, and a `mensura floor` argument
-  share.  A quantity is its base-unit magnitude.
+  share.  A quantity is a `real` in its column's unit.
 
 ## What the loader checks
 
