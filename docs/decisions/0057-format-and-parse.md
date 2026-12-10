@@ -7,7 +7,8 @@ the decoder, and command-line arguments (the first half of step 1).
 Touches `06-expressions.md`, `09-typing-reference.md`,
 `04-grammar.md` (exponents in real literals, field entries in a
 bracket), the lexer and parser (`mensura-syntax`), `expr_check`, the
-ingestion decoder and the temporal validators (`mensura-runtime`), and
+ingestion decoder (`mensura-runtime`), the temporal validators (moved
+to `mensura-syntax`, where the grammar lives whole), and
 `docs/toolkit/05-ingestion.md`.  Settles the text half that
 `docs/decisions/0053-cast.md` decision 3 left to this ADR, and extends
 its decision 7 (decision 3 below).  Depends on

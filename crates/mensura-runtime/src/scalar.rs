@@ -2,14 +2,16 @@
 //!
 //! One reader for every place a value arrives as text: a text-valued
 //! field of the ingestion decoder, a command-line argument, and the cells
-//! of the batch loader.  Numbers use the grammar the lexer uses
-//! (`mensura_syntax::scalar`); dates and instants use `temporal`.
+//! of the batch loader.  The grammar itself is `mensura_syntax::scalar`,
+//! which the lexer shares; this module only dispatches on the column type
+//! and supplies what needs the schema, an enum's variants.
 
-use mensura_syntax::scalar::{NumberError, parse_int, parse_real};
+use mensura_syntax::scalar::{
+    NumberError, normalize_instant, parse_bool, parse_int, parse_real, validate_date,
+};
 use mensura_syntax::unicode;
 use mensura_types::ColumnType;
 
-use crate::temporal;
 use crate::value::Value;
 
 /// Read `text` as a value of `ty`, or say why it is not one.  The whole
@@ -29,17 +31,15 @@ pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
                 NumberError::OutOfRange => format!("`{text}` is too large for a `real`"),
             })
         }
-        ColumnType::Bool => match text {
-            "true" => Ok(Value::Bool(true)),
-            "false" => Ok(Value::Bool(false)),
-            _ => Err(format!("`{text}` is neither `true` nor `false`")),
-        },
+        ColumnType::Bool => parse_bool(text)
+            .map(Value::Bool)
+            .ok_or_else(|| format!("`{text}` is neither `true` nor `false`")),
         // Exactly `YYYY-MM-DD` (ADR 0036 decision 7).
-        ColumnType::Date => temporal::validate_date(text).map(|()| Value::Date(text.to_string())),
+        ColumnType::Date => validate_date(text).map(|()| Value::Date(text.to_string())),
         // Validated on the millisecond grid and normalized to fixed-width
         // UTC, so equality and lexicographic order downstream are sound
         // (ADR 0036 decisions 6 and 7).
-        ColumnType::Instant => temporal::normalize_instant(text).map(Value::Instant),
+        ColumnType::Instant => normalize_instant(text).map(Value::Instant),
         // The declared variants are NFC (the lexer normalizes literals), so
         // the text is normalized before it is matched against them.
         ColumnType::Enum { variants, .. } => {

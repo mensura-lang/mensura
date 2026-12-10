@@ -1,10 +1,16 @@
-//! The number grammar: which text is an `int` or a `real`.
+//! The scalar grammar: which text is a value of each scalar type.
 //!
 //! Defined once and shared by the lexer and by every reader of data
-//! (ADR 0057 decision 4).  Unsigned, a number is
-//! `(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`; it is a `real` when it
-//! has a fraction or an exponent.  A program writes the sign as negation,
-//! so only the whole-text readers accept a leading `-`.
+//! (ADR 0057 decision 4).  Numbers and booleans are here; dates and
+//! instants are in [`crate::temporal`] and re-exported, so this module is
+//! the one entry point.  A `text` is any NFC text ([`crate::unicode`]), and
+//! an enum needs its declaration, which the runtime's reader supplies.
+//!
+//! Unsigned, a number is `(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`; it
+//! is a `real` when it has a fraction or an exponent.  A program writes the
+//! sign as negation, so only the whole-text readers accept a leading `-`.
+
+pub use crate::temporal::{normalize_instant, validate_date};
 
 /// What a number's spelling says it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +96,28 @@ pub fn parse_real(s: &str) -> Result<f64, NumberError> {
     }
 }
 
+/// Read a whole text as a `bool`: exactly `true` or `false`, the words a
+/// program writes.
+pub fn parse_bool(s: &str) -> Option<bool> {
+    match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bool_is_one_of_two_words() {
+        assert_eq!(parse_bool("true"), Some(true));
+        assert_eq!(parse_bool("false"), Some(false));
+        for src in ["True", "1", "yes", " true", ""] {
+            assert_eq!(parse_bool(src), None, "{src:?}");
+        }
+    }
 
     #[test]
     fn the_longest_prefix_is_scanned_and_classified() {

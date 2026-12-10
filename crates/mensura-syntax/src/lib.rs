@@ -10,6 +10,7 @@ pub mod expr;
 pub mod lexer;
 pub mod parser;
 pub mod scalar;
+pub mod temporal;
 pub mod token;
 pub mod unicode;
 

@@ -62,9 +62,10 @@ The rules, all derived from the schema:
   and ADR 0014 still forbids widening.
 - **One scalar grammar.**  A value that travels as text (a `date`, an
   `instant`, an enum variant, a `text`) is read by the same definition
-  the lexer and command-line arguments use
-  (`mensura_runtime::scalar::parse_scalar`), which is also what the
-  batch loader reads each cell with.
+  the lexer and command-line arguments use.  The grammar is
+  `mensura_syntax::scalar`; `mensura_runtime::scalar::parse_scalar`
+  dispatches it by column type, and is also what the batch loader reads
+  each cell with.
 - **Text is NFC**
   (`docs/decisions/0054-nfc-strings.md`).  Every `text` value, and
   every value naming an `enum` variant, is converted to NFC (the
