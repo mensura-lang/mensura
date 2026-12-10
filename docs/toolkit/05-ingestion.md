@@ -312,6 +312,8 @@ decoder's format-independence it is not a load-bearing choice.
 - Update and delete on a store through the CLI, once the change-control
   family (`@audited`, `@versioned`) is designed.
 - Best-effort batches and their report (`--continue-on-error`).
+- A run over CSV files with no database, which loads every store in one
+  call and agrees with this write path row for row (`08-batch-io.md`).
 - Streaming intake and incremental refresh: the delta stream this write
   path produces is what M5's engine consumes
   (`04-processing-layer.md`).

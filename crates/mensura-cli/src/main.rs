@@ -5,7 +5,9 @@
 //! - `lex`   -- print the token stream of a source file (a lexer debug aid).
 //! - `check` -- typecheck a program without touching a database.
 //! - `run`   -- typecheck a program, create its stores in a database, and
-//!   materialize its views (`docs/toolkit/04-processing-layer.md`).
+//!   materialize its views (`docs/toolkit/04-processing-layer.md`); with
+//!   `--data` or `--load`, run it over CSV files instead
+//!   (`docs/toolkit/08-batch-io.md`).
 //! - `ingest` -- decode a batch of records and append it to a store or
 //!   registry (`docs/toolkit/05-ingestion.md`).
 //! - `floor` -- advance a registry's closure floor (ADR 0041).
@@ -16,10 +18,12 @@
 //! - `health` -- probe a running instance's readiness (ADR 0046).
 //! - `lsp`   -- run the language server over stdio.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use mensura_runtime::batch::{BatchError, Bindings, Export, batch};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
@@ -46,13 +50,35 @@ enum Command {
     },
     /// Typecheck a program, create its stores in a database, and
     /// materialize its views.
+    ///
+    /// With `--data` or `--load`, the run is a function of CSV files
+    /// instead: every store and registry is loaded from its file, and the
+    /// views are evaluated over them, with no database involved.
     Run {
         /// The Mensura source file to run.
         file: PathBuf,
         /// The SQLite database to create the stores in.  Defaults to an
         /// ephemeral in-memory database; pass a path to persist.
-        #[arg(long, default_value = ":memory:")]
-        db: PathBuf,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Load every store `s` from `<DIR>/s.csv`, each field from the
+        /// header of its name.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["load", "db"])]
+        data: Option<PathBuf>,
+        /// Load the stores as a bindings file says; its file names are
+        /// relative to its own directory.
+        #[arg(long, value_name = "TOML", conflicts_with = "db")]
+        load: Option<PathBuf>,
+        /// Write `<view>.csv` for every view into this directory.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Print a view, or a store as loaded, as a table.  Repeatable.
+        #[arg(long, value_name = "NAME")]
+        show: Vec<String>,
+        /// How many load errors to print per store; the total is always
+        /// printed.
+        #[arg(long, value_name = "N", default_value_t = 20)]
+        max_errors: usize,
     },
     /// Decode a batch of records and append it to a store or registry.
     Ingest {
@@ -125,7 +151,29 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Lex { file } => cmd_lex(&file),
         Command::Check { file } => cmd_check(&file),
-        Command::Run { file, db } => cmd_run(&file, &db),
+        Command::Run {
+            file,
+            db,
+            data,
+            load,
+            out,
+            show,
+            max_errors,
+        } => {
+            let files = match (data, load) {
+                (Some(dir), _) => Some(BatchFiles::Data(dir)),
+                (None, Some(toml)) => Some(BatchFiles::Load(toml)),
+                (None, None) => None,
+            };
+            match files {
+                Some(files) => cmd_batch(&file, &files, out.as_deref(), &show, max_errors),
+                None if out.is_some() || !show.is_empty() => {
+                    eprintln!("error: `--out` and `--show` need `--data` or `--load`");
+                    ExitCode::FAILURE
+                }
+                None => cmd_run(&file, &db.unwrap_or_else(|| PathBuf::from(":memory:"))),
+            }
+        }
         Command::Ingest {
             file,
             target,
@@ -319,6 +367,168 @@ fn cmd_run(path: &Path, db_path: &Path) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Where a batch run's files come from (ADR 0058 decision 7).
+enum BatchFiles {
+    /// A directory, under the default bindings.
+    Data(PathBuf),
+    /// A bindings file, whose file names are relative to its directory.
+    Load(PathBuf),
+}
+
+/// Run a program as a function of CSV files (`docs/toolkit/08-batch-io.md`,
+/// ADR 0058): the shell around `mensura_runtime::batch`, which reads the
+/// files it names and writes what it returns.
+fn cmd_batch(
+    path: &Path,
+    source: &BatchFiles,
+    out: Option<&Path>,
+    show: &[String],
+    max_errors: usize,
+) -> ExitCode {
+    let Some(src) = read_source(path) else {
+        return ExitCode::FAILURE;
+    };
+    let Ok(program) = frontend(path, &src) else {
+        return ExitCode::FAILURE;
+    };
+
+    let is_table = |name: &String| {
+        program.schemas.iter().any(|s| &s.store == name)
+            || program.views.iter().any(|v| &v.name == name)
+    };
+    if let Some(name) = show.iter().find(|name| !is_table(name)) {
+        eprintln!("error: `--show {name}`: the program declares no such store or view");
+        return ExitCode::FAILURE;
+    }
+
+    let (bindings, dir) = match source {
+        BatchFiles::Data(dir) => (Bindings::default_for(&program), dir.clone()),
+        BatchFiles::Load(toml) => {
+            let Some(text) = read_source(toml) else {
+                return ExitCode::FAILURE;
+            };
+            match Bindings::from_toml(&text) {
+                Ok(bindings) => {
+                    let dir = toml.parent().map(Path::to_path_buf).unwrap_or_default();
+                    (bindings, dir)
+                }
+                Err(e) => {
+                    eprintln!("error: {}: {e}", toml.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
+    let mut files = BTreeMap::new();
+    for name in bindings.files() {
+        let file = dir.join(name);
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                files.insert(name.to_string(), bytes);
+            }
+            Err(e) => {
+                eprintln!("error: cannot read {}: {e}", file.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let outputs = match batch(&program, &bindings, &files) {
+        Ok(outputs) => outputs,
+        Err(errors) => {
+            report_batch_errors(&errors, max_errors);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    for schema in &program.schemas {
+        let rows = outputs.stores[&schema.store].rows.len();
+        let noun = if rows == 1 { "row" } else { "rows" };
+        println!(
+            "loaded {} {} ({rows} {noun})",
+            schema.kind.keyword(),
+            schema.store
+        );
+    }
+    for view in &program.views {
+        let rows = outputs.views[&view.name].rows.len();
+        let noun = if rows == 1 { "row" } else { "rows" };
+        println!("evaluated view {} ({rows} {noun})", view.name);
+    }
+    if let Some(out) = out {
+        if let Err(e) = std::fs::create_dir_all(out) {
+            eprintln!("error: cannot create {}: {e}", out.display());
+            return ExitCode::FAILURE;
+        }
+        for (name, export) in &outputs.views {
+            let file = out.join(format!("{name}.csv"));
+            if let Err(e) = std::fs::write(&file, export.csv()) {
+                eprintln!("error: cannot write {}: {e}", file.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    for name in show {
+        let export = outputs.stores.get(name).or_else(|| outputs.views.get(name));
+        if let Some(export) = export {
+            println!();
+            print_table(name, export);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Print at most `max` errors per store, in the order found, then how many
+/// there were.
+fn report_batch_errors(errors: &[BatchError], max: usize) {
+    let mut printed: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+    for error in errors {
+        let count = printed.entry(error.store.as_deref()).or_default();
+        *count += 1;
+        // Only what is about one store's data is capped.
+        if *count <= max || error.store.is_none() {
+            eprintln!("error: {error}");
+        }
+    }
+    for (store, count) in &printed {
+        if let Some(store) = store.filter(|_| *count > max) {
+            eprintln!(
+                "note: `{store}` has {count} errors; {} are not shown (see `--max-errors`)",
+                count - max
+            );
+        }
+    }
+    let noun = if errors.len() == 1 { "error" } else { "errors" };
+    eprintln!("{} {noun}; nothing was evaluated", errors.len());
+}
+
+/// Print a table for a person to read: the export's own cell texts, in
+/// aligned columns.  Not a stable format.
+fn print_table(name: &str, export: &Export) {
+    let width = |s: &String| s.chars().count();
+    let widths: Vec<usize> = (0..export.headers.len())
+        .map(|i| {
+            let cells = export.rows.iter().map(|row| width(&row[i]));
+            cells.chain([width(&export.headers[i])]).max().unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, w)| format!("{cell:<w$}"))
+            .collect();
+        println!("{}", padded.join("  ").trim_end());
+    };
+    let rows = export.rows.len();
+    let noun = if rows == 1 { "row" } else { "rows" };
+    println!("{name} ({rows} {noun})");
+    line(&export.headers);
+    let rules: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+    line(&rules);
+    export.rows.iter().for_each(|row| line(row));
 }
 
 /// Advance a registry's declared closure floor (ADR 0041 decision 4).

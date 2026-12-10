@@ -1,0 +1,33 @@
+import bag
+
+unit Machine {
+  id: text
+}
+
+enum MachineStatus { "operational" "failure" }
+
+store machines {
+  unit { Machine }
+  attr {
+    commissioned: date
+    status: MachineStatus
+  }
+}
+
+unit Inspection {
+  machine: Machine
+  visit: int
+}
+
+registry inspections {
+  unit { Inspection }
+  domain { machine: machines }
+  attr { score: real? }
+}
+
+view coverage {
+  inspections
+  |> demote visit
+  |> assume { complete }
+  |> map_bags |k, b| (.inspections = #b, .scored = bag.count_known b.score)
+}

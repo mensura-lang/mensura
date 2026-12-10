@@ -7,6 +7,7 @@
 //! SQLite.
 
 pub mod backend;
+pub mod batch;
 pub mod eval;
 pub mod fingerprint;
 pub mod ingest;

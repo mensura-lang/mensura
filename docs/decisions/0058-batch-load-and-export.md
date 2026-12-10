@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed.  Depends on step 1 of `0057-format-and-parse.md` (the shared
+Accepted.  Implemented, except the column `template` of decision 2, which
+waits for the templates of `0057-format-and-parse.md`; a binding that
+carries one is rejected.  Specified in `docs/toolkit/08-batch-io.md`.
+Depends on step 1 of `0057-format-and-parse.md` (the shared
 scalar grammar and one-placeholder `parse`).  Touches the CLI (`run`),
 `mensura-runtime` (a new `batch` module), `docs/toolkit/05-ingestion.md`,
 and `docs/toolkit/04-processing-layer.md`; adds a toolkit page on batch
@@ -158,8 +161,9 @@ Each table is written as CSV:
 - **Columns.**  Key columns first, dotted, in key order; then
   attributes in the view's column order.
 - **Header.**  The column name; for a quantity, the name followed by
-  its base unit in brackets, `power [kg m^2 s^-3]`, spelled as
-  diagnostics spell a dimension.
+  its base unit in brackets, `power [meter^2 * kilogram / second^3]`,
+  spelled as diagnostics spell a dimension with each base dimension
+  replaced by its unit.
 - **Rows.**  Sorted by key, then by the remaining columns.  `int`,
   `real`, `date`, and `instant` sort by value, `bool` with `false`
   first, an ordered enum by position

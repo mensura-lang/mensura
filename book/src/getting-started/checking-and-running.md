@@ -48,6 +48,6 @@ $ mensura run machines.mensura
 Running never reaches the database if checking fails, so `run` is always safe
 to use: a program that would not pass `check` creates nothing.
 
-With a program written, checked, and run, the rest of the book looks more
-closely at the pieces you have been using.  We start with [units and
-keys](../modelling/units.md).
+The stores it creates are empty.  The quickest way to run a program over data
+is to hand `run` a directory of CSV files, which is the subject of [loading and
+exporting files](loading-and-exporting.md).

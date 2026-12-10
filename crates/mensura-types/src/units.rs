@@ -90,6 +90,43 @@ impl Dimension {
         self.0
     }
 
+    /// The base unit a stored magnitude of this dimension is in, spelled
+    /// as the dimension is with each base dimension replaced by its unit:
+    /// `meter^2 * kilogram / second^3`.  `1` for a dimensionless quantity.
+    pub fn base_unit(&self) -> String {
+        if self.is_dimensionless() {
+            return "1".to_string();
+        }
+        self.render(&BASE_UNITS)
+    }
+
+    /// The canonical form over one name per axis.  Not for the
+    /// dimensionless quantity, which has no factor to name.
+    fn render(&self, names: &[&str; 7]) -> String {
+        let factor = |name: &str, exp: i32| {
+            if exp == 1 {
+                name.to_string()
+            } else {
+                format!("{name}^{exp}")
+            }
+        };
+        let factors = |keep: fn(i32) -> bool, sign: i32| -> Vec<String> {
+            let kept = names.iter().zip(self.0).filter(|(_, e)| keep(*e));
+            kept.map(|(n, e)| factor(n, sign * e)).collect()
+        };
+        let pos = factors(|e| e > 0, 1);
+        let neg = factors(|e| e < 0, -1);
+        if pos.is_empty() {
+            // No positive part: render the negative exponents explicitly.
+            return factors(|e| e != 0, 1).join(" * ");
+        }
+        match neg.len() {
+            0 => pos.join(" * "),
+            1 => format!("{} / {}", pos.join(" * "), neg[0]),
+            _ => format!("{} / ({})", pos.join(" * "), neg.join(" * ")),
+        }
+    }
+
     /// Render the applied type for diagnostics: `temperature[real]` for a
     /// single base dimension, `(length / time^2)[real]` otherwise.
     pub fn type_name(&self) -> String {
@@ -133,41 +170,7 @@ impl fmt::Display for Dimension {
         if self.is_dimensionless() {
             return write!(f, "dimensionless");
         }
-        let factor = |name: &str, exp: i32| {
-            if exp == 1 {
-                name.to_string()
-            } else {
-                format!("{name}^{exp}")
-            }
-        };
-        let pos: Vec<String> = BASE_DIMENSIONS
-            .iter()
-            .zip(self.0)
-            .filter(|(_, e)| *e > 0)
-            .map(|(n, e)| factor(n, e))
-            .collect();
-        let neg: Vec<String> = BASE_DIMENSIONS
-            .iter()
-            .zip(self.0)
-            .filter(|(_, e)| *e < 0)
-            .map(|(n, e)| factor(n, -e))
-            .collect();
-        if pos.is_empty() {
-            // No positive part: render the negative exponents explicitly.
-            let all: Vec<String> = BASE_DIMENSIONS
-                .iter()
-                .zip(self.0)
-                .filter(|(_, e)| *e != 0)
-                .map(|(n, e)| factor(n, e))
-                .collect();
-            return write!(f, "{}", all.join(" * "));
-        }
-        write!(f, "{}", pos.join(" * "))?;
-        match neg.len() {
-            0 => Ok(()),
-            1 => write!(f, " / {}", neg[0]),
-            _ => write!(f, " / ({})", neg.join(" * ")),
-        }
+        f.write_str(&self.render(&BASE_DIMENSIONS))
     }
 }
 
@@ -216,6 +219,19 @@ mod tests {
         let odd = length / (time.pow(2) * mass);
         assert_eq!(odd.to_string(), "length / (time^2 * mass)");
         assert_eq!(Dimension::DIMENSIONLESS.to_string(), "dimensionless");
+    }
+
+    #[test]
+    fn a_base_unit_is_spelled_as_its_dimension_is() {
+        let length = Dimension::base("length").unwrap();
+        let mass = Dimension::base("mass").unwrap();
+        let time = Dimension::base("time").unwrap();
+        assert_eq!(length.base_unit(), "meter");
+        assert_eq!(
+            (mass * length.pow(2) / time.pow(3)).base_unit(),
+            "meter^2 * kilogram / second^3"
+        );
+        assert_eq!((length / length).base_unit(), "1");
     }
 
     #[test]

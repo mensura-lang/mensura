@@ -96,6 +96,22 @@ pub fn parse_real(s: &str) -> Result<f64, NumberError> {
     }
 }
 
+/// The canonical text of a `real`, what `format "{}"` writes: the shortest
+/// digits that read back to the same value, in plain notation for
+/// magnitudes in `[1e-6, 1e21)` and for zero, and in scientific notation
+/// outside.  Negative zero writes `0`.  [`parse_real`] reads every text
+/// this writes back to `x`.
+pub fn format_real(x: f64) -> String {
+    debug_assert!(x.is_finite(), "a `real` is always finite");
+    if x == 0.0 {
+        "0".to_string()
+    } else if (1e-6..1e21).contains(&x.abs()) {
+        format!("{x}")
+    } else {
+        format!("{x:e}")
+    }
+}
+
 /// Read a whole text as a `bool`: exactly `true` or `false`, the words a
 /// program writes.
 pub fn parse_bool(s: &str) -> Option<bool> {
@@ -167,6 +183,31 @@ mod tests {
             ("", Err(Malformed)),
         ] {
             assert_eq!(parse_int(src), expected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_real_writes_its_shortest_text_and_reads_it_back() {
+        for (x, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (1.5, "1.5"),
+            (-300.0, "-300"),
+            (0.1, "0.1"),
+            (100_000.0, "100000"),
+            (0.000_001, "0.000001"),
+            (1e-7, "1e-7"),
+            (1.5e-7, "1.5e-7"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e21"),
+            (-2.5e30, "-2.5e30"),
+            (f64::MAX, "1.7976931348623157e308"),
+            (f64::MIN_POSITIVE, "2.2250738585072014e-308"),
+        ] {
+            let text = format_real(x);
+            assert_eq!(text, expected, "{x:e}");
+            assert_eq!(parse_real(&text), Ok(x), "{text}");
         }
     }
 

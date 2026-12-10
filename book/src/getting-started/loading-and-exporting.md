@@ -1,0 +1,215 @@
+# Loading and exporting files
+
+A program with stores and views is only interesting over data.  The quickest
+way to give it some is `mensura run` with a directory of CSV files: every store
+is loaded from its file, every view is evaluated, and the results come back as
+a table on the screen or as CSV files.  No database is involved.
+
+## A program and its files
+
+This program declares the machines of a plant, the inspections each one
+received, and a view that counts them:
+
+```mensura
+{{#include ../examples/batch-inspections.mensura}}
+```
+
+Each store and registry reads the file of its own name, and each field reads
+the column whose header is the field's name.  So `machines` reads
+`machines.csv`:
+
+```csv
+id,commissioned,status
+m-01,2026-01-05,operational
+m-02,2026-02-11,failure
+```
+
+and `inspections` reads `inspections.csv`.  Its key refers to a machine, and a
+reference is one column per key field of the unit it names, written with a dot:
+
+```csv
+machine.id,visit,score
+m-01,1,0.82
+m-01,2,
+m-02,1,0.4
+```
+
+The second inspection has no score.  `score` is declared `real?`, so the empty
+cell loads as a missing value.
+
+## Running over a directory
+
+`--data` names the directory holding the files.  `--show` prints a view:
+
+```console
+$ mensura run inspections.mensura --data . --show coverage
+loaded store machines (2 rows)
+loaded registry inspections (3 rows)
+evaluated view coverage (2 rows)
+
+coverage (2 rows)
+machine.id  inspections  scored
+----------  -----------  ------
+m-01        2            1
+m-02        1            1
+```
+
+`--show` may be repeated, and it also accepts a store, which prints the rows as
+they were loaded.  `--out` writes one CSV file per view into a directory:
+
+```console
+$ mensura run inspections.mensura --data . --out results
+$ cat results/coverage.csv
+machine.id,inspections,scored
+m-01,2,1
+m-02,1,1
+```
+
+A run depends only on the program and the files.  The same inputs always give
+the same bytes: rows are sorted by key, and each value is written the one way
+the language writes it.
+
+## How a cell is read
+
+A cell holds a value the way a program writes it, without the quotes:
+
+| Type | A cell |
+|---|---|
+| `text`, an enum | `operational` |
+| `int` | `42`, `-7` |
+| `real` | `0.82`, `3`, `1.5e-3` |
+| `bool` | `true`, `false` |
+| `date` | `2026-01-05` |
+| `instant` | `2026-01-05T08:30:00Z` |
+
+A quantity such as `temperature[real]` is a `real` in its base unit, here
+kelvin.  An export says so in the header, `temperature [kelvin]`, and a load
+accepts that header as well as the plain name.
+
+Spaces around a cell are ignored, and an empty cell is a missing value.
+
+## What a load rejects
+
+The program says what the data must look like, and the load holds every file to
+it.  Suppose `inspections.csv` has a visit number that is not a number and an
+inspection of a machine that `machines.csv` does not list:
+
+```console
+$ mensura run inspections.mensura --data .
+error: inspections.csv, record 2 (line 3), column `visit`: `one` is not an integer
+error: inspections.csv, record 3 (line 4): `machine` refers to a Machine that `machines` does not hold (`machine.id` = m-03)
+2 errors; nothing was evaluated
+```
+
+Every problem is reported, not only the first, and no view is evaluated over a
+file that has any.  A load rejects:
+
+- a cell that does not read as its field's type;
+- a missing key field, or a missing attribute that is not declared with `?`;
+- two rows with the same key and different attributes, in a store declared
+  with `attr`;
+- a reference to a row its `domain` store does not hold;
+- a file without a column for one of the store's fields.
+
+Two rows that agree in every column count once in a store declared with
+`attr`.  A store declared with `attr*` keeps every row.
+
+At most 20 errors are printed per store; `--max-errors` changes that.
+
+## When the files do not match the names
+
+Real files rarely use the program's names.  A bindings file says which file
+feeds each store and which header feeds each field.  Here one export of a
+maintenance log, `log.csv`, feeds both tables:
+
+```csv
+Machine;Commissioned;State;Score
+m-01;2026-01-05;operational;0.82
+m-01;2026-01-05;operational;n/a
+m-02;2026-02-11;failure;0.4
+```
+
+```toml
+[options]
+delimiter = ";"
+
+[[load]]
+store = "machines"
+file  = "log.csv"
+
+[load.columns]
+id           = "Machine"
+commissioned = "Commissioned"
+status       = "State"
+
+[[load]]
+store = "inspections"
+file  = "log.csv"
+
+[load.columns]
+"machine.id" = "Machine"
+visit        = { index = true }
+score        = { header = "Score", missing = ["n/a"] }
+```
+
+Pass it with `--load` in place of `--data`; the file names in it are relative
+to the bindings file itself.
+
+```console
+$ mensura run inspections.mensura --load load.toml --show inspections
+loaded store machines (2 rows)
+loaded registry inspections (3 rows)
+evaluated view coverage (2 rows)
+
+inspections (3 rows)
+machine.id  visit  score
+----------  -----  -----
+m-01        1      0.82
+m-01        2
+m-02        3      0.4
+```
+
+Three things happened here:
+
+- `machines` took one row per machine.  The log repeats `m-01`, but the two
+  rows agree in every column `machines` reads, so they count once.
+- `visit = { index = true }` numbered the inspections by their position in the
+  file, since the log has no column that identifies one.
+- `missing = ["n/a"]` made `n/a` a missing score.
+
+The options are:
+
+| Where | Option | Meaning |
+|---|---|---|
+| `[options]` | `delimiter` | the character between cells, `,` by default |
+| `[options]` | `missing` | the cell texts that mean missing, `[""]` by default |
+| `[options]` | `trim` | whether spaces around a cell are ignored, `true` by default |
+| a column | `header` | the header to read, the field's name by default |
+| a column | `missing` | the missing texts of this column only |
+| a column | `index` | number the rows instead of reading a column |
+
+`[load.options]` sets the same three options for one file.  A bindings file
+lists every store and registry of the program, and every field must find its
+header: a misspelled header is an error, never a column of missing values.
+
+A column whose cells may be malformed is better declared `text`.  Listing its
+stray spellings under `missing` would make a malformed cell look like an absent
+one.
+
+## Closing windows
+
+A registry with a `lateness` contract keeps its last windows open until
+something says the data is complete through a point
+([Finality and the grid](../windows/finality.md)).  A file does not say that by
+ending, so a bindings file declares it:
+
+```toml
+[[floor]]
+store  = "readings"
+column = "taken_at"
+point  = "2026-03-01T00:00:00Z"
+```
+
+With the files loaded and the views on the screen, the rest of the book looks
+more closely at the pieces you have been using.  We start with [units and
+keys](../modelling/units.md).
