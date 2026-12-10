@@ -768,7 +768,7 @@ mod tests {
     const PROGRAM: &str = r#"
 unit Dept { code: text }
 unit Seat { dept: Dept  row: int }
-enum Level ordered { "junior" "senior" }
+enum Level ordered { "senior" "junior" }
 
 store depts {
   unit { Dept }
@@ -803,12 +803,17 @@ view busy {
         mensura_types::resolve(&program).expect("should resolve")
     }
 
+    /// A registry with an intake contract, for the floor.
+    const TICKS: &str = "unit Tick { n: int }\n\
+        registry ticks { unit { Tick } attr { v: int } lateness { n: 0 } }\n";
+
     /// The base files, with `changed` replacing or adding to them.
     fn files(changed: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
         [
             ("depts.csv", DEPTS),
             ("seats.csv", SEATS),
             ("visits.csv", VISITS),
+            ("ticks.csv", "n,v\n2,0\n1,0\n"),
         ]
         .iter()
         .chain(changed)
@@ -816,13 +821,29 @@ view busy {
         .collect()
     }
 
-    fn run(bindings: Option<&str>, changed: &[(&str, &str)]) -> Result<Outputs, Vec<BatchError>> {
-        let program = resolve(PROGRAM);
+    type Outcome = Result<Outputs, Vec<BatchError>>;
+
+    fn run_on(src: &str, bindings: Option<&str>, changed: &[(&str, &str)]) -> Outcome {
+        let program = resolve(src);
         let bindings = match bindings {
             Some(text) => Bindings::from_toml(text).expect("bindings should read"),
             None => Bindings::default_for(&program),
         };
         batch(&program, &bindings, &files(changed))
+    }
+
+    fn run(bindings: Option<&str>, changed: &[(&str, &str)]) -> Outcome {
+        run_on(PROGRAM, bindings, changed)
+    }
+
+    /// Some error names every needle of the case.
+    fn assert_rejected(case: &str, outcome: Outcome, needles: &[&str]) {
+        let errors = outcome
+            .err()
+            .unwrap_or_else(|| panic!("{case}: should be rejected"));
+        let named = |e: &BatchError| needles.iter().all(|n| e.message.contains(n));
+        let all: Vec<String> = errors.iter().map(BatchError::to_string).collect();
+        assert!(errors.iter().any(named), "{case}: {}", all.join("; "));
     }
 
     fn text(export: &Export) -> String {
@@ -842,45 +863,54 @@ store = "visits"
 file = "visits.csv"
 "#;
 
+    // The bytes are the format (ADR 0058 decision 6), so this one test
+    // reads them; every other test compares tables.
     #[test]
-    fn a_run_exports_every_store_and_view() {
+    fn an_export_is_written_as_csv() {
         let out = run(None, &[]).expect("should run");
+        // A quantity's header names its base unit, a cell holding the
+        // delimiter is quoted, and a missing value is an empty cell.
         assert_eq!(
             text(&out.stores["depts"]),
             "code,name,floor_area [meter]\ncs,\"Computing, applied\",\nmath,Mathematics,120.5\n"
         );
-        // An ordered enum sorts by position, but the key sorts first.
-        assert_eq!(
-            text(&out.stores["seats"]),
-            "dept.code,row,level,occupied,since\ncs,2,junior,false,\nmath,1,senior,true,2026-01-05\n"
-        );
         // A bag keeps a repeated row.
-        assert_eq!(text(&out.views["busy"]), "code,n\ncs,1\nmath,2\n");
+        assert_eq!(out.views["busy"].rows, [["cs", "1"], ["math", "2"]]);
     }
 
     #[test]
     fn rows_sort_by_value_with_missing_first() {
-        let depts = "code,name,floor_area\nb,B,10\na,A,9\nc,C,\n";
-        let visits = "code,minutes\na,10\na,9\na,100\n";
-        let out = run(None, &[("depts.csv", depts), ("visits.csv", visits)]);
-        let out = out.expect_err("seats refer to other departments");
-        assert!(out.iter().all(|e| e.store.as_deref() == Some("seats")));
-
-        let seats = "dept.code,row,level,occupied,since\n";
-        let out = run(
-            None,
-            &[
-                ("depts.csv", depts),
-                ("visits.csv", visits),
-                ("seats.csv", seats),
-            ],
-        )
-        .expect("should run");
-        // `int` sorts by value, not by text.
-        assert_eq!(
-            text(&out.stores["visits"]),
-            "code,minutes\na,9\na,10\na,100\n"
-        );
+        let program = resolve(PROGRAM);
+        let seats = program.schemas.iter().find(|s| s.store == "seats");
+        let columns = &seats.expect("declared").columns;
+        let row = |code: &str, n: i64, level: &str, occupied: bool, since: Option<&str>| {
+            vec![
+                Value::Text(code.into()),
+                Value::Int(n),
+                Value::Enum(level.into()),
+                Value::Bool(occupied),
+                since.map_or(Value::Missing, |day| Value::Date(day.into())),
+            ]
+        };
+        let day = Some("2026-01-05");
+        // In export order: an `int` by value and not by text, an ordered
+        // enum by position (`senior` is declared first), `false` before
+        // `true`, and missing before any value.
+        let sorted = [
+            row("a", 9, "senior", false, None),
+            row("a", 9, "senior", false, day),
+            row("a", 9, "senior", true, day),
+            row("a", 9, "junior", true, day),
+            row("a", 10, "senior", true, day),
+            row("b", 1, "senior", true, day),
+        ];
+        let cells = |row: &Row| -> Vec<String> {
+            let cell = |v| format_scalar(v).unwrap_or_default();
+            row.iter().map(cell).collect()
+        };
+        let expected: Vec<Vec<String>> = sorted.iter().map(cells).collect();
+        let reversed: Vec<Row> = sorted.iter().rev().cloned().collect();
+        assert_eq!(Export::new(columns, reversed).rows, expected);
     }
 
     // Law 1: equal arguments give equal bytes.
@@ -1006,155 +1036,156 @@ delimiter = ","
 
     #[test]
     fn a_floor_is_declared_in_the_bindings() {
-        let program = resolve(
-            "unit Tick { n: int }\n\
-             registry ticks { unit { Tick } attr { v: int } lateness { n: 0 } }\n",
-        );
-        let files = BTreeMap::from([("ticks.csv".to_string(), b"n,v\n2,0\n1,0\n".to_vec())]);
         let floored = |point: &str| {
-            let text = format!(
+            let bindings = format!(
                 "[[load]]\nstore = \"ticks\"\nfile = \"ticks.csv\"\n\
                  [[floor]]\nstore = \"ticks\"\ncolumn = \"n\"\npoint = {point}\n"
             );
-            let bindings = Bindings::from_toml(&text).expect("bindings should read");
-            batch(&program, &bindings, &files)
+            run_on(TICKS, Some(&bindings), &[]).expect("should run")
         };
         // Rows arrive in any order: the load is one append.
-        let out = floored("5").expect("should run");
-        assert_eq!(text(&out.stores["ticks"]), "n,v\n1,0\n2,0\n");
-        assert_eq!(floored("\"5\"").expect("should run"), out);
-        let errors = floored("\"soon\"").expect_err("not an `int`");
-        assert!(errors[0].message.contains("the floor of `ticks.n`"));
+        let out = floored("5");
+        assert_eq!(out.stores["ticks"].rows, [["1", "0"], ["2", "0"]]);
+        // A point is written as an integer or as its text.
+        assert_eq!(floored("\"5\""), out);
+    }
+
+    /// One rejection: the case, the file or program, its text, and what
+    /// one error names.
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+
+    // The cell grammar is tested in `scalar.rs`: one row here shows that a
+    // cell outside it is a load error, and where it says the cell is.
+    #[test]
+    fn a_file_that_contradicts_the_declarations_is_rejected() {
+        // (case, file, content, needles), under the default bindings.
+        let table: &[Case] = &[
+            (
+                "no header",
+                "depts.csv",
+                "\u{feff}",
+                &["depts.csv", "header"],
+            ),
+            (
+                "a field without a header",
+                "depts.csv",
+                "code,name\nmath,M\n",
+                &["depts.csv", "`floor_area`"],
+            ),
+            (
+                "a repeated header",
+                "depts.csv",
+                "code,name,name,floor_area\n",
+                &["`name`", "twice"],
+            ),
+            (
+                "a short record",
+                "depts.csv",
+                "code,name,floor_area\nmath,M\ncs,C,\n",
+                &["record 1", "2 fields"],
+            ),
+            (
+                "a missing key field",
+                "depts.csv",
+                "code,name,floor_area\n,M,\n",
+                &["record 1", "column `code`", "key field"],
+            ),
+            (
+                "a missing total attribute",
+                "depts.csv",
+                "code,name,floor_area\nmath,,\ncs,C,\n",
+                &["record 1", "column `name`", "not optional"],
+            ),
+            (
+                "a cell outside its type",
+                "seats.csv",
+                "dept.code,row,level,occupied,since\nmath,one,senior,true,\n",
+                &["seats.csv", "record 1", "line 2", "column `row`"],
+            ),
+            (
+                "one key, two rows",
+                "depts.csv",
+                "code,name,floor_area\nmath,M,\ncs,C,\nmath,N,\n",
+                &["record 3", "`code` = math", "different row"],
+            ),
+            (
+                "a dangling reference",
+                "seats.csv",
+                "dept.code,row,level,occupied,since\nphys,1,senior,true,\n",
+                &["record 1", "`dept`", "`depts`", "`dept.code` = phys"],
+            ),
+        ];
+        for (case, file, content, needles) in table {
+            assert_rejected(case, run(None, &[(file, content)]), needles);
+        }
     }
 
     #[test]
-    fn a_load_that_contradicts_the_declarations_is_rejected() {
-        // (bindings, the files changed, what the error names)
-        type Case<'a> = (Option<&'a str>, &'a [(&'a str, &'a str)], &'a str);
+    fn bindings_that_do_not_fit_the_program_are_rejected() {
+        // (case, program, bindings, needles)
         let table: &[Case] = &[
-            (None, &[("depts.csv", "\u{feff}")], "has no header"),
             (
-                None,
-                &[("depts.csv", "code,name\nmath,M\n")],
-                "no header `floor_area`",
+                "a store without an entry",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n",
+                &["`seats`", "no `load` entry"],
             ),
             (
-                None,
-                &[("depts.csv", "code,name,name,floor_area\n")],
-                "`name` twice",
+                "an undeclared store",
+                PROGRAM,
+                "[[load]]\nstore = \"rooms\"\nfile = \"depts.csv\"\n",
+                &["`rooms`", "does not declare"],
             ),
             (
-                None,
-                &[("depts.csv", "code,name,floor_area\n,M,\n")],
-                "is a key field",
+                "two entries for a store",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [[load]]\nstore = \"depts\"\nfile = \"d.csv\"\n",
+                &["`depts`", "more than one"],
             ),
             (
-                None,
-                &[("depts.csv", "code,name,floor_area\nmath,,\ncs,C,\n")],
-                "is not optional",
+                "a file that was not given",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"absent.csv\"\n",
+                &["`depts`", "`absent.csv`"],
             ),
             (
-                None,
-                &[("depts.csv", "code,name,floor_area\nmath,M\ncs,C,\n")],
-                "2 fields",
+                "an unknown column",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nnome = \"name\"\n",
+                &["`depts`", "no column `nome`"],
             ),
             (
-                None,
-                &[("depts.csv", "code,name,floor_area\nmath,M,wide\ncs,C,\n")],
-                "column `floor_area`",
+                "an index on a text key",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\ncode = { index = true }\n",
+                &["`depts.code`", "`index`", "`int` key"],
             ),
             (
-                None,
-                &[(
-                    "depts.csv",
-                    "code,name,floor_area\nmath,M,\ncs,C,\nmath,N,\n",
-                )],
-                "record 3 (line 4): `code` = math already holds a different row",
+                "a template",
+                PROGRAM,
+                "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n\
+                 [load.columns]\nname = { template = \"{}\" }\n",
+                &["`depts.name`", "`template`", "not supported"],
             ),
             (
-                None,
-                &[(
-                    "seats.csv",
-                    "dept.code,row,level,occupied,since\nphys,1,senior,true,\n",
-                )],
-                "`dept` refers to a Dept that `depts` does not hold (`dept.code` = phys)",
+                "a floor without a contract",
+                PROGRAM,
+                "[[floor]]\nstore = \"depts\"\ncolumn = \"code\"\npoint = \"a\"\n",
+                &["`depts`", "`lateness`", "`code`"],
             ),
             (
-                None,
-                &[(
-                    "seats.csv",
-                    "dept.code,row,level,occupied,since\nmath,1,chief,true,\n",
-                )],
-                "column `level`",
-            ),
-            (
-                None,
-                &[(
-                    "seats.csv",
-                    "dept.code,row,level,occupied,since\nmath,1,senior,yes,\n",
-                )],
-                "column `occupied`",
-            ),
-            (
-                None,
-                &[("visits.csv", "code,minutes\nmath,\u{221e}\n")],
-                "record 1 (line 2)",
-            ),
-            (
-                Some("[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n"),
-                &[],
-                "`seats` has no `load` entry",
-            ),
-            (
-                Some("[[load]]\nstore = \"rooms\"\nfile = \"depts.csv\"\n"),
-                &[],
-                "`rooms`, which the program does not declare",
-            ),
-            (
-                Some("[[load]]\nstore = \"depts\"\nfile = \"absent.csv\"\n"),
-                &[],
-                "`absent.csv`, which was not given",
-            ),
-            (
-                Some(
-                    "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n[load.columns]\nnome = \"name\"\n",
-                ),
-                &[],
-                "`depts` has no column `nome`",
-            ),
-            (
-                Some(
-                    "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n[load.columns]\ncode = { index = true }\n",
-                ),
-                &[],
-                "`index` binds an `int` key field",
-            ),
-            (
-                Some(
-                    "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n[load.columns]\nname = { template = \"{}\" }\n",
-                ),
-                &[],
-                "`template` is not supported yet",
-            ),
-            (
-                Some(
-                    "[[load]]\nstore = \"depts\"\nfile = \"depts.csv\"\n[[load]]\nstore = \"depts\"\nfile = \"d.csv\"\n",
-                ),
-                &[],
-                "more than one `load` entry",
-            ),
-            (
-                Some("[[floor]]\nstore = \"depts\"\ncolumn = \"code\"\npoint = \"a\"\n"),
-                &[],
-                "`depts` declares no `lateness` on `code`",
+                "a floor outside its column's type",
+                TICKS,
+                "[[load]]\nstore = \"ticks\"\nfile = \"ticks.csv\"\n\
+                 [[floor]]\nstore = \"ticks\"\ncolumn = \"n\"\npoint = \"soon\"\n",
+                &["floor", "`ticks.n`"],
             ),
         ];
-        for (bindings, changed, needle) in table {
-            let errors = run(*bindings, changed).expect_err(needle);
-            assert!(
-                errors.iter().any(|e| e.message.contains(needle)),
-                "no error names `{needle}`: {errors:#?}"
-            );
+        for (case, program, bindings, needles) in table {
+            assert_rejected(case, run_on(program, Some(bindings), &[]), needles);
         }
     }
 
@@ -1168,38 +1199,5 @@ delimiter = ","
         assert_eq!(of_depts.count(), 3);
         // A reference into a table that did not load is not reported again.
         assert!(errors.iter().all(|e| e.store.as_deref() != Some("seats")));
-    }
-
-    #[test]
-    fn a_malformed_bindings_file_is_rejected() {
-        for (text, needle) in [
-            ("[[load]]\nstore = \"s\"\n", "`file` is required"),
-            ("[[load]]\nfile = \"s.csv\"\n", "`store` is required"),
-            (
-                "[[load]]\nstore = \"s\"\nfile = \"s.csv\"\nheader = true\n",
-                "unknown key `header`",
-            ),
-            ("[options]\ndelimiter = \"ab\"\n", "one ASCII character"),
-            ("[options]\nmissing = \"NA\"\n", "a list of strings"),
-            ("[options]\ntrim = \"no\"\n", "`trim` is"),
-            ("[options]\nquote = \"'\"\n", "unknown key `quote`"),
-            ("[load]\nstore = \"s\"\n", "`[[load]]` entries"),
-            (
-                "[[load]]\nstore = \"s\"\nfile = \"s.csv\"\n[load.columns]\na = { index = true, header = \"A\" }\n",
-                "`index` takes no other option",
-            ),
-            (
-                "[[load]]\nstore = \"s\"\nfile = \"s.csv\"\n[load.columns]\na = { format = \"x\" }\n",
-                "unknown key `format`",
-            ),
-            (
-                "[[floor]]\nstore = \"s\"\ncolumn = \"at\"\n",
-                "`point` is required",
-            ),
-            ("load = [", "expected"),
-        ] {
-            let error = Bindings::from_toml(text).expect_err(needle);
-            assert!(error.contains(needle), "`{needle}` is not in: {error}");
-        }
     }
 }

@@ -186,3 +186,82 @@ fn floor(table: &&Table) -> Result<FloorBinding, String> {
         point,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What a bindings file means is tested with the loader, in `batch.rs`.
+    #[test]
+    fn a_malformed_bindings_file_is_rejected() {
+        const LOAD: &str = "[[load]]\nstore = \"s\"\nfile = \"s.csv\"\n";
+        // (case, text, what the error names)
+        let table: &[(&str, String, &[&str])] = &[
+            ("not TOML", "load = [".into(), &[]),
+            ("an unknown section", "[loads]\n".into(), &["`loads`"]),
+            (
+                "a load without a file",
+                "[[load]]\nstore = \"s\"\n".into(),
+                &["`s`", "`file`", "required"],
+            ),
+            (
+                "a load without a store",
+                "[[load]]\nfile = \"s.csv\"\n".into(),
+                &["`store`", "required"],
+            ),
+            (
+                "a load written as a table",
+                "[load]\nstore = \"s\"\n".into(),
+                &["`[[load]]`"],
+            ),
+            (
+                "an unknown load key",
+                format!("{LOAD}header = true\n"),
+                &["`load` entry", "unknown key `header`"],
+            ),
+            (
+                "a delimiter of two characters",
+                "[options]\ndelimiter = \"ab\"\n".into(),
+                &["`delimiter`", "one"],
+            ),
+            (
+                "a missing spelling that is no list",
+                "[options]\nmissing = \"NA\"\n".into(),
+                &["`missing`", "list"],
+            ),
+            (
+                "a trim that is no boolean",
+                "[options]\ntrim = \"no\"\n".into(),
+                &["`trim`"],
+            ),
+            (
+                "an unknown option",
+                "[options]\nquote = \"'\"\n".into(),
+                &["unknown key `quote`"],
+            ),
+            (
+                "an unknown column option",
+                format!("{LOAD}[load.columns]\na = {{ format = \"x\" }}\n"),
+                &["column `a`", "unknown key `format`"],
+            ),
+            (
+                "an index with another option",
+                format!("{LOAD}[load.columns]\na = {{ index = true, header = \"A\" }}\n"),
+                &["column `a`", "`index`", "no other option"],
+            ),
+            (
+                "a floor without a point",
+                "[[floor]]\nstore = \"s\"\ncolumn = \"at\"\n".into(),
+                &["`s`", "`point`", "required"],
+            ),
+        ];
+        for (case, text, needles) in table {
+            let error = Bindings::from_toml(text)
+                .err()
+                .unwrap_or_else(|| panic!("{case}: should be rejected"));
+            for needle in *needles {
+                assert!(error.contains(needle), "{case}: {error}");
+            }
+        }
+    }
+}
