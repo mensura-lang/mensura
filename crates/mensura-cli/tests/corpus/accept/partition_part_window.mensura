@@ -1,0 +1,37 @@
+// Accepted: a window over a part of a partition, ordered by a column
+// demoted out of the key (ADR 0050).  A part is a subset of its source's
+// rows, so it has at most one row per `(country_id, year)` as `panel`
+// does, and the order key `year` has no ties without
+// `assume { arranged }`.
+import series
+
+unit Observation {
+  country_id: int
+  year: int
+}
+
+store panel {
+  unit { Observation }
+  attr { lifeexp: real }
+}
+
+partition by_country {
+  source { panel }
+  parts {
+    train { |k| k.country_id < 101 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view train_previous {
+  by_country.train
+    |> demote year
+    |> map_bags |_, b| (.previous = series.lag (|r| r.lifeexp) (|r| r.year) b)
+}
+
+view test_previous {
+  by_country.test
+    |> demote year
+    |> map_bags |_, b| (.previous = series.lag (|r| r.lifeexp) (|r| r.year) b)
+}

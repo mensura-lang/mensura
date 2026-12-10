@@ -45,7 +45,10 @@ both refer to the same `by_patient`, so the checker can relate them.
 A part is read like a store, by writing the partition and the part with a
 dot: `by_patient.train` holds the patients whose `id` is below 500, with
 every column of `patients`.  Two parts never share a row, so a training
-table and a test table built from them never share a patient.
+table and a test table built from them never share a patient.  A part
+holds a subset of its source's rows, so it has at most one row per key
+whenever the source does: a window over a part, ordered by a column
+taken out of the key with `demote`, needs no `assume { arranged }`.
 
 ## A view's part
 
