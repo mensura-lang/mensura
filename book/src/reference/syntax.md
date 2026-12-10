@@ -1,0 +1,220 @@
+# Syntax reference
+
+The forms of the language: declarations, types, pipeline stages,
+expressions, and the library.  Each section links to the pages that
+explain it.
+
+## A program
+
+```mensura
+{{#include ../examples/syntax-reference.mensura}}
+```
+
+## Declarations
+
+A program is a sequence of declarations.  Names are `snake_case`, except
+units, enums, and shapes, which are `PascalCase`.  A comment runs from
+`//` to the end of the line.
+
+| Declaration | Form |
+|---|---|
+| import | `import name` |
+| unit | `unit Name { field: type ... }` |
+| enum | `enum Name { "a" "b" ... }`, or `enum Name ordered { ... }` |
+| store | `store name { unit { Name } attr { field: type ... } }` |
+| registry | `registry name { ... }`, with a store's body |
+| shape | `shape Name { attr { field: type ... } }` |
+| partition | `partition name { source { table } parts { p { \|k\| condition } q { otherwise } } flow { p -> q } }` |
+| view | `view name { pipeline }` |
+| constant or function | `let name { expression }` |
+
+Inside a store or registry, after the `unit` clause:
+
+| Block | Form |
+|---|---|
+| one row per key | `attr { field: type ... }` |
+| many rows per key | `attr* { field: type ... }` |
+| the table a unit-typed field refers to | `domain { field: table ... }` |
+| how late a row may arrive | `lateness { field: duration }` |
+
+A store or a view may claim shapes, and a view may be placed in a part of
+a partition:
+
+```mensura,ignore
+store name : Shape { ... }
+view name : Shape { ... }
+view name in partition.part { ... }
+```
+
+See [Units and keys](../modelling/units.md),
+[Stores and attributes](../modelling/stores.md),
+[Registries](../modelling/registries.md),
+[Shapes](../modelling/shapes.md), and
+[Partitions](../splitting/partitions.md).
+
+## Types
+
+| Type | Written |
+|---|---|
+| text, whole number, real number, truth value | `text`, `int`, `real`, `bool` |
+| calendar day, moment in time | `date`, `instant` |
+| enum or unit | its name |
+| quantity with a dimension | `length[real]`, `(length / time)[real]`, `time[real]` |
+| may be missing | `type?` |
+| may be invalid (in an expression, never in a declaration) | `type!`, `type?!` |
+
+The base dimensions are `length`, `mass`, `time`, `current`,
+`temperature`, `amount`, and `luminosity`.  See
+[Scalar types](../modelling/scalar-types.md).
+
+## Pipelines
+
+A view's body is a table followed by stages, each after `|>`.  A table is
+a store, a registry, a view, or a part written `partition.part`.  A body
+may bind names first, each binding ended by `;`:
+
+```mensura,ignore
+view name {
+  let step = table |> stage;
+  let (left, right) = step |> split |k| condition;
+  right |> stage
+}
+```
+
+In the lambdas below, `k` is the row's key, `r` is its other columns, and
+`b` is the bag of rows that share a key.  A column is read as `k.field`,
+`r.field`, or `b.field`.
+
+| Stage | Form |
+|---|---|
+| rewrite, filter, or expand rows | `flat_map \|k, r\| record` |
+| reduce or scan each bag | `map_bags \|k, b\| record` |
+| move columns into the key | `promote column ...` |
+| move columns out of the key | `demote column ...` |
+| read another table at a key | `lookup table \|k, r\| key_record` |
+| the same, where every row finds one | `lookup_total table \|k, r\| key_record` |
+| divide into two tables | `split \|k\| condition` |
+| put two tables back together | `(left, right) \|> union` |
+| spread an enum column into columns | `pivot name value` |
+| gather columns into an enum column | `unpivot name value` |
+| assign rows to windows of time | `window w column width step` |
+| keep only finished windows | `closed` |
+| keep each bag's newest row | `last column`, or `last (desc column)` |
+| complete the window grid | `dense w population column` |
+| state a fact the checker cannot derive | `assume { complete }`, `assume { arranged }`, `assume { confined }` |
+| prove completeness | `completeness_check { assert condition }` |
+
+A `flat_map` body returns one record, an `if` whose branches are a record
+and `()` to filter, or a collection `(record, record)` to expand.
+
+See [Views](../transforming/views.md),
+[Reshaping rows with flat_map](../transforming/flat-map.md),
+[Pivoting and unpivoting](../transforming/pivot.md),
+[Windows over time](../windows/over-time.md),
+[Finality and the grid](../windows/finality.md), and
+[Looking up another table](../splitting/lookup.md).
+
+## Expressions
+
+| Expression | Form |
+|---|---|
+| number, text | `1`, `2.5`, `"text"` |
+| record | `(.a = x, .b = y)` |
+| record that keeps a row's columns | `(...r, .a = x)` |
+| collection | `(x, y)`, and `()` when empty |
+| choice | `if condition then x else y` |
+| function | `\|x\| expression`, or `\|x, y\| expression` for one pair |
+| application | `f x y` |
+| rows in a bag | `#b` |
+| conversion | `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x` |
+| missing or invalid value | `missing`, `invalid` |
+| block | `{ let a = x; expression }` |
+
+The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
+`round_even`.
+
+Operators, from the loosest to the tightest:
+
+| Operators | Note |
+|---|---|
+| `\|>` | |
+| `or`, `and` | one word per chain; parenthesize to mix |
+| `not` | |
+| `==` `!=` `<` `<=` `>` `>=` `in`, `is missing`, `is invalid` | no chaining |
+| `??` `!!` `<<` `>>` `<:` `:>` | one operator per chain |
+| `+` `-` | |
+| `*` `/` | |
+| unary `-` | |
+| `^` | |
+| application, `#`, `.field` | |
+
+`x ?? d` is `d` when `x` is missing, and `x !! d` is `d` when `x` is
+invalid.  `<<` and `>>` are the smaller and the larger of two values, and
+`<:` and `:>` keep the left and the right.  Arithmetic never mixes `int`
+and `real`.  See [Missing and invalid values](../transforming/missing-and-invalid.md).
+
+## Library
+
+A module is used after `import`, and its members are written
+`module.name`.
+
+**`bag`** reduces a bag's column to one value: `bag.sum b.x`.
+
+| | |
+|---|---|
+| `sum`, `prod`, `min`, `max` | of the values |
+| `any`, `all` | of `bool` values |
+| `count_known` | the values that are present |
+| `count_true` | the true values |
+| `count_if p` | the values that satisfy `p` |
+
+**`stats`** is descriptive statistics: `stats.mean b.x`.
+
+| | |
+|---|---|
+| `mean`, `median`, `quantile q` | |
+| `var_pop`, `var_samp`, `std_pop`, `std_samp` | |
+| `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
+| `cov_pop`, `cov_samp`, `corr` | two columns: `stats.corr (\|r\| r.x) (\|r\| r.y) b` |
+
+**`series`** computes one value per row of a bag, in an order:
+`series.cumsum (|r| r.x) (|r| r.at) b`, where the first function reads
+the value and the second reads what to order by.
+
+| | |
+|---|---|
+| `cumsum`, `running_min`, `running_max` | |
+| `first_value`, `last_value` | |
+| `lag`, `lead` | the previous and the next row's value |
+| `rank` | takes the order only: `series.rank (\|r\| r.at) b` |
+
+Wrap an order in `desc` to reverse it.
+
+**`si`** is units of measure: `15.0 * si.minute`, `2.0 * si.kilometer`.
+The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
+and `candela` need no import.
+
+The reductions are built from three functions that need no import, and
+that take an operator in backticks: `fold` reduces a bag, and `scan` and
+`prescan` walk it in order.
+
+```mensura,ignore
+fold `+` (|r| r.x) b
+scan `>>` (|r| r.x) (|r| r.at) b
+```
+
+See [Descriptive statistics](../transforming/statistics.md) and
+[Views](../transforming/views.md).
+
+## Running a program
+
+```text
+mensura check program.mensura
+mensura run program.mensura --data <dir> --out <dir>
+mensura run program.mensura --load <bindings.toml> --out <dir>
+```
+
+`--data` reads each store from `<store>.csv` in the directory, with one
+column per field, and `--out` writes each view to `<view>.csv`.  A
+bindings file renames columns and files.  See
+[Loading and exporting files](../getting-started/loading-and-exporting.md).

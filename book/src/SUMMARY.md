@@ -40,6 +40,10 @@
 - [Looking up another table](splitting/lookup.md)
 - [Partitions](splitting/partitions.md)
 
+# Reference
+
+- [Syntax reference](reference/syntax.md)
+
 ---
 
 [What's next](whats-next.md)

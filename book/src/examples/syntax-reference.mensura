@@ -1,0 +1,101 @@
+// Imports come first.  The bundled modules are bag, series, stats, and si.
+import bag
+import stats
+
+// An enum lists its variants as strings; `ordered` makes them comparable.
+enum Grade ordered { "low" "mid" "high" }
+
+// A unit names an entity and the fields of its key.
+unit Site {
+  code: text
+}
+unit Machine {
+  id: int
+}
+
+// A store holds rows keyed by its unit.  `attr` is one row per key.
+// `domain` names the table a unit-typed attribute refers to.
+store machines {
+  unit { Machine }
+  attr {
+    site: Site
+    grade: Grade
+    capacity: real?
+  }
+  domain { site: sites }
+}
+
+// `attr*` is many rows per key.  A registry is declared like a store.
+store readings {
+  unit { Machine }
+  attr* { temperature: real }
+}
+registry sites {
+  unit { Site }
+  attr { region: text }
+}
+
+// A top-level `let` names a constant or a function.
+let limit { 80.0 }
+let excess { |t| t - limit }
+
+// A partition divides a table by a rule on its key.
+partition by_machine {
+  source { machines }
+  parts {
+    train { |k| k.id < 100 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+// A view is a pipeline: a table, then stages after `|>`.
+view rated {
+  machines
+    |> flat_map |k, r| (
+         ...r,
+         .size = if (r.capacity ?? 0.0) > 50.0 then "large" else "small",
+         .unrated = r.capacity is missing)
+}
+
+// A stage that returns `()` drops the row.
+view graded_high {
+  machines |> flat_map |_, r| if r.grade >= "mid" then r else ()
+}
+
+// `map_bags` receives the key and the bag of rows that share it.
+view hottest {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+         .peak = bag.max b.temperature,
+         .mean = stats.mean b.temperature,
+         .over = bag.count_if (|t| excess t > 0.0) b.temperature,
+         .n = #b)
+}
+
+// `promote` moves a column into the key, and `demote` moves one out.
+view per_grade {
+  machines
+    |> flat_map |_, r| (.grade = r.grade, .capacity = r.capacity ?? 0.0)
+    |> promote grade
+    |> demote id
+    |> assume { complete }
+    |> map_bags |_, b| (.total = bag.sum b.capacity)
+}
+
+// `lookup` reads another table at a key built from the row.
+view located {
+  machines |> lookup sites |_, r| (.code = r.site.code)
+}
+
+// A block binds names with `let` before its final table.
+view rejoined {
+  let (small, large) = machines |> split |k| k.id < 10;
+  (small, large) |> union
+}
+
+// A view placed in a part of a partition.
+view train_capacity in by_machine.train {
+  by_machine.train |> flat_map |_, r| (.capacity = r.capacity ?? 0.0)
+}
