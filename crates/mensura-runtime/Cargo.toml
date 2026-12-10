@@ -10,5 +10,7 @@ description = "Storage backends and the processing layer for Mensura."
 mensura-syntax = { workspace = true }
 mensura-types = { workspace = true }
 rusqlite = { workspace = true }
+csv = { workspace = true }
+toml = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

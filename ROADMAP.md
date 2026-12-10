@@ -195,6 +195,11 @@ mensura/
   through the HTTP projection and asserts each item of the criterion.
   What remains of 7.3 is on the platform's side: the bridge, the replay
   of its exports, and the rehearsal on its development stack.
+- **A batch run over CSV files is implemented** (ADR 0058, accepted;
+  `docs/toolkit/08-batch-io.md`): `mensura run --data` or `--load` is a
+  pure function from files to exported tables, the shape a local user,
+  an agent harness, and a playground share.  Column templates wait for
+  ADR 0057's `parse`.
 - **Design docs still to write** (each ahead of its milestone, per specs
   first): incremental refresh (`on_change`, the changelog, the plan IR,
   and the DBSP lowering) and the sampling qualifier that per-window

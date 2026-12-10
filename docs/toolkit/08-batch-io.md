@@ -1,0 +1,203 @@
+# Batch load and export
+
+`mensura run` over a database needs one `mensura ingest` per store and
+prints row counts only (`05-ingestion.md`, `04-processing-layer.md`).
+This document specifies the other way to run a program: as a function
+from CSV files to CSV files, with no database to name.
+
+Decided in `docs/decisions/0058-batch-load-and-export.md`.  The cell
+grammar is the scalar grammar of
+`docs/decisions/0057-format-and-parse.md`.
+
+## The function
+
+```
+batch(program, bindings, files) -> outputs | errors
+```
+
+It lives in `mensura_runtime::batch`.  `program` is a resolved program,
+`bindings` says which file feeds each store and which header feeds each
+field, and `files` maps a file name to its bytes.  `outputs` holds the
+export of every store as loaded and of every view; `errors` is every
+load error found.
+
+The function reads no filesystem, clock, environment, or locale, so
+equal arguments give equal bytes.  The command line, an agent harness,
+and a browser playground are shells around it: each one only gathers
+the files and writes the outputs.
+
+`batch` runs over an in-memory `SqliteBackend`; `batch_on` takes any
+empty `StorageBackend`.  The loader checks the data itself and never
+relies on a database constraint to reject a row, so a backend without
+SQLite changes nothing here.
+
+## Bindings
+
+The program declares the units, the keys, `attr` versus `attr*`, and
+`domain`.  Bindings never restate any of it.
+
+With no bindings file, a store `s` reads `s.csv` and every field reads
+the header of its own name, dotted for a flattened key component
+(`dept.code`).  A quantity field reads the header an export writes,
+`floor_area [meter]` ("The unit of a quantity" below).
+
+A bindings file is TOML:
+
+```toml
+[options]
+delimiter = ","        # one ASCII character; the default
+missing   = [""]       # cell texts read as missing; the default
+trim      = true       # trim each cell; the default
+
+[[load]]
+store = "reading"
+file  = "readings.csv"
+
+[load.columns]
+"machine.id" = "Machine"
+distance     = { header = "Dist", unit = "si.kilometer" }
+country      = { missing = [] }
+row          = { index = true }
+
+[[floor]]
+store  = "reading"
+column = "at"
+point  = "2026-03-01T00:00:00Z"
+```
+
+- A column is bound by a header name, or by a table holding `header`,
+  `missing`, and `unit`.  Without `header` it reads the header of its
+  own name.
+- `missing` on a column replaces the file's spellings for that column.
+- `unit` is the unit a quantity's cells are written in.
+- `index = true` binds an `int` key field to the record's 1-based
+  position, the header not counted.  It takes no other option.
+- `[load.options]` overrides `[options]` for one entry.
+- Several entries may name one file; each projects its own columns, and
+  headers bound by no entry are ignored.
+- An unknown key anywhere is an error.
+
+The bindings must fit the program before any cell is read: every store
+and registry has exactly one `load` entry, every bound column exists,
+and every field's header exists in the file, optional attributes
+included.  A misspelled header must not load as a column of missing
+values.
+
+### The unit of a quantity
+
+A quantity is stored as its base-unit magnitude, and the loader never
+assumes that a file is written that way.  The unit is stated by the
+binding or by the header:
+
+| Binding | Header | Result |
+|---|---|---|
+| no `unit` | `floor_area [meter]` | read as meters |
+| no `unit` | `floor_area` | error: the unit is not stated |
+| `unit = "si.kilometer"` | `floor_area` | read as kilometers |
+| `unit = "meter"` | `floor_area [meter]` | read as meters: they agree |
+| `unit = "si.kilometer"` | `floor_area [meter]` | error: they conflict |
+| any | `floor_area [kilometer]` | error: no such header |
+
+- `unit` is a constant expression evaluated in the program's scope, by
+  `ResolvedProgram::scope`: an intrinsic base unit, a member of an
+  imported module, a top-level `let`, or arithmetic over them.  It must
+  be a positive quantity of the field's dimension.  The cell is
+  multiplied by its base-unit magnitude, and a product that is not
+  finite is a load error.
+- A unit only scales.  A unit with an offset, such as degrees Celsius,
+  is loaded as a plain `real` and converted in a view.
+- The bracketed header is matched as text against the base unit and is
+  never evaluated, so a data file cannot choose how its numbers are
+  read.  A file whose header says `[kilometer]` is bound by naming that
+  header and giving the `unit`.
+- `unit` on a field that is not a quantity is an error.
+
+**Not yet implemented.**  A column `template`, which is a
+one-placeholder `parse` template and waits for templates
+(`docs/decisions/0057-format-and-parse.md`).  A binding that carries
+one is rejected.
+
+## Reading a file
+
+- UTF-8, with a leading byte order mark ignored.  The first record is
+  the header; a repeated header name is an error.
+- Records end at `\r\n`, `\n`, or a lone `\r`.  A quoted field may hold
+  the delimiter, a record end, and a doubled quote.  Empty lines are
+  skipped.
+- Every record has as many fields as the header.
+- A cell, and a header, is trimmed at both ends of every character with
+  the Unicode `White_Space` property, unless `trim = false`.
+- A cell whose text is one of its column's `missing` spellings is
+  missing, quoted or not.
+- Any other cell is read by the scalar grammar for the field's type,
+  the grammar a literal, a JSON string, and a `mensura floor` argument
+  share.  A quantity is a `real` in its column's unit.
+
+## What the loader checks
+
+Stores load in `domain` order, a referenced store first.
+
+| Condition | Result |
+|---|---|
+| a key field is missing | error |
+| a non-optional attribute is missing | error |
+| `attr` store, a key repeats with identical attributes | one row |
+| `attr` store, a key repeats with different attributes | error |
+| `attr*` store, a key repeats | every row is kept |
+| a unit reference has no row in its `domain` target | error |
+
+The identical-repeat rule is what lets one wide file feed several
+stores: the department columns of a file with one row per employee
+repeat, and load as one row per department.
+
+Every error is collected, each naming the file, the record number and
+line, and the header.  A reference into a store that itself failed to
+load is not checked, since its errors would repeat the cause.  Any
+error fails the run: nothing is evaluated.
+
+The load of a store is one append into an empty table, so a `lateness`
+contract admits every row in any order.  A floor is applied after the
+load and only when the bindings declare it; none is inferred from the
+data.
+
+## Export
+
+Every table exports the same way:
+
+- **Columns.**  Key columns first, dotted, then the attributes.
+- **Header.**  The column name; for a quantity, the name and its base
+  unit in brackets, `power [meter^2 * kilogram / second^3]`.
+- **Rows.**  Sorted by each column in turn.  Numbers, dates, and
+  instants sort by value, `false` before `true`, an ordered enum by
+  position, text and a plain enum by code point, missing first.
+- **Cells.**  The canonical text of the value, which the scalar grammar
+  reads back; missing is an empty cell.  A `real` is written with the
+  fewest digits that read back to the same value.
+- **Bytes.**  UTF-8, no byte order mark, `\n` after every record,
+  quotes only where a field needs them.
+
+A present empty text and a missing text both export as an empty cell.
+
+## The command line
+
+```
+mensura run <file> --data <dir>   [--out <dir>] [--show <name>]... [--max-errors <n>]
+mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors <n>]
+```
+
+- `--data` uses the default bindings over a directory.  `--load` reads
+  a bindings file, whose file names are relative to its own directory.
+- `--out` writes `<view>.csv` for every view.
+- `--show` prints a view, or a store as loaded, as an aligned table
+  built from the export's own cells.  The layout is not a stable
+  format.
+- `--max-errors` caps the load errors printed per store, 20 by default.
+  The total is always printed.
+- Either flag with `--db` is rejected.
+
+## Validation
+
+`crates/mensura-runtime/src/batch.rs` pins the three laws of the ADR
+(determinism, agreement with `decode_jsonl` and `apply`, and the round
+trip of an export under the default bindings) and holds the rejection
+table.

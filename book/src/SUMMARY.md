@@ -7,6 +7,7 @@
 - [Installing the toolchain](getting-started/installation.md)
 - [Your first store](getting-started/first-store.md)
 - [Checking and running](getting-started/checking-and-running.md)
+- [Loading and exporting files](getting-started/loading-and-exporting.md)
 
 # Modelling data
 

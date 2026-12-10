@@ -97,6 +97,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         Ok(ResolvedProgram {
             schemas,
             views: view_plans,
+            scope: crate::consts::Scope::new(&env.const_values, &env.modules),
         })
     } else {
         Err(errors)

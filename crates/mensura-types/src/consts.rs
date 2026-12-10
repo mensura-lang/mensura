@@ -211,6 +211,52 @@ pub(crate) fn eval_const_expr(
     }
 }
 
+/// The constants a program's expressions see: its top-level `let`s and its
+/// imports.  Kept on the resolved program so that a tool can evaluate a
+/// constant expression written outside the program, as the batch loader
+/// does for a column's unit (ADR 0058 decision 2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scope {
+    consts: BTreeMap<String, ConstValue>,
+    /// The imported bundled modules, by name.
+    imports: Vec<String>,
+}
+
+impl Scope {
+    pub(crate) fn new(
+        consts: &BTreeMap<String, ConstValue>,
+        modules: &BTreeMap<String, &'static ModuleEnv>,
+    ) -> Scope {
+        Scope {
+            consts: consts.clone(),
+            imports: modules.keys().cloned().collect(),
+        }
+    }
+
+    /// Evaluate `src` as a constant quantity in this scope: its base-unit
+    /// magnitude and its dimension.  A bare number is dimensionless.
+    pub fn quantity(&self, src: &str) -> Result<(f64, Dimension), String> {
+        let tokens = mensura_syntax::tokenize(src).map_err(|e| e.message)?;
+        let expr = mensura_syntax::parse_expr(&tokens).map_err(|e| e.message)?;
+        let modules = self
+            .imports
+            .iter()
+            .filter_map(|name| match crate::modules::bundled(name) {
+                Some(Ok(env)) => Some((name.clone(), env)),
+                _ => None,
+            })
+            .collect();
+        match eval_const_expr(&expr, &self.consts, &modules) {
+            Ok(ConstValue::Real { magnitude, dim }) => Ok((magnitude, dim)),
+            Ok(other) => Err(format!("it is {}, not a quantity", other.describe())),
+            Err(errors) => {
+                let messages: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+                Err(messages.join("; "))
+            }
+        }
+    }
+}
+
 /// The maximum function-application nesting depth.  The definitional cycle
 /// detector cannot catch dynamic recursion (`let f { |x| f x }` evaluates
 /// to a closure without touching `f`), and the language has no loop

@@ -7,7 +7,7 @@
 //! and supplies what needs the schema, an enum's variants.
 
 use mensura_syntax::scalar::{
-    NumberError, normalize_instant, parse_bool, parse_int, parse_real, validate_date,
+    NumberError, format_real, normalize_instant, parse_bool, parse_int, parse_real, validate_date,
 };
 use mensura_syntax::unicode;
 use mensura_types::ColumnType;
@@ -51,6 +51,20 @@ pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
             }
         }
     }
+}
+
+/// The canonical text of a value, what `format "{}"` writes (ADR 0057
+/// decision 4), which [`parse_scalar`] reads back.  `None` for a missing
+/// value: absence has no text in any language.
+pub fn format_scalar(value: &Value) -> Option<String> {
+    Some(match value {
+        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+        Value::OrderedEnum(e) => e.text().to_string(),
+        Value::Int(n) => n.to_string(),
+        Value::Real(x) => format_real(*x),
+        Value::Bool(b) => b.to_string(),
+        Value::Missing => return None,
+    })
 }
 
 /// A text as the language holds it: free of code points unassigned in the

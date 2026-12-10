@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed.  Depends on step 1 of `0057-format-and-parse.md` (the shared
+Accepted.  Implemented, except the column `template` of decision 2, which
+waits for the templates of `0057-format-and-parse.md`; a binding that
+carries one is rejected.  Specified in `docs/toolkit/08-batch-io.md`.
+Depends on step 1 of `0057-format-and-parse.md` (the shared
 scalar grammar and one-placeholder `parse`).  Touches the CLI (`run`),
 `mensura-runtime` (a new `batch` module), `docs/toolkit/05-ingestion.md`,
 and `docs/toolkit/04-processing-layer.md`; adds a toolkit page on batch
@@ -65,6 +68,7 @@ file  = "readings.csv"
 [load.columns]
 "machine.id" = "Machine"
 taken        = { header = "Date", template = "{:%d-%b-%Y}" }
+distance     = { header = "Dist", unit = "si.kilometer" }
 country      = { missing = [] }
 row          = { index = true }
 ```
@@ -76,7 +80,14 @@ row          = { index = true }
   type.
 - `missing` on a column replaces the file's spellings for that column,
   so a `text` column can keep `NA`, or the empty text with
-  `missing = []`.  A column takes no other option.
+  `missing = []`.
+- `unit` says which unit the cells of a `D[real]` field are written in.
+  It is a constant expression in the program's scope (`si.kilometer`,
+  `60.0 * si.minute`, a top-level `let`), positive and of dimension `D`;
+  the cell is multiplied by its base-unit magnitude.  It scales only:
+  a unit with an offset, such as degrees Celsius, is converted in a
+  view.  On any other field it is an error.
+- A column takes no other option.
 - `index = true` binds an `int` key field to the record's 1-based
   position in the file.  It states that a row is an entity.
 - Several `[[load]]` entries may name one file; each projects its own
@@ -88,9 +99,27 @@ row          = { index = true }
   attributes included: a misspelled header must not load as a column of
   missing values.  Anything else is an error before any cell is read.
 
+**The unit of a quantity is never assumed.**  It is stated by the
+binding's `unit` or by the header, which then reads as decision 6
+writes it: the name and the base unit in brackets, matched as text and
+never evaluated.  For a field `floor_area: length[real]`:
+
+| Binding | Header | Result |
+|---|---|---|
+| no `unit` | `floor_area [meter]` | read as meters |
+| no `unit` | `floor_area` | error: the unit is not stated |
+| `unit = "si.kilometer"` | `floor_area` | read as kilometers |
+| `unit = "meter"` | `floor_area [meter]` | read as meters: they agree |
+| `unit = "si.kilometer"` | `floor_area [meter]` | error: they conflict |
+| any | `floor_area [kilometer]` | error: no such header |
+
+A file whose own header says `[kilometer]` is bound by naming that
+header and giving the `unit`, so the unit that scales a number is
+always written in the bindings or is the base unit.
+
 **Default bindings.**  With no bindings file, a store `s` binds to
 `s.csv`, every field to the header of its name, under the default
-options.  A quantity field also accepts the header decision 6 writes.
+options.  A quantity field therefore needs the bracketed header.
 
 ### 3.  Reading a cell
 
@@ -106,8 +135,9 @@ options.  A quantity field also accepts the header decision 6 writes.
 - Any other cell is read by `parse[T!]` with the field's template,
   `"{}"` by default.  A cell outside the template's language is a load
   error.  Text and enum cells are NFC-normalized first (ADR 0054).
-- A `D[real]` cell is a `real` holding the base-unit magnitude, as in
-  ADR 0034 decision 6.
+- A `D[real]` cell is a `real` in the unit decision 2 fixes for its
+  column, stored as the base-unit magnitude, as in ADR 0034 decision 6.
+  A cell whose base-unit magnitude is not finite is a load error.
 
 ### 4.  The loader checks the data against the declarations
 
@@ -158,8 +188,9 @@ Each table is written as CSV:
 - **Columns.**  Key columns first, dotted, in key order; then
   attributes in the view's column order.
 - **Header.**  The column name; for a quantity, the name followed by
-  its base unit in brackets, `power [kg m^2 s^-3]`, spelled as
-  diagnostics spell a dimension.
+  its base unit in brackets, `power [meter^2 * kilogram / second^3]`,
+  spelled as diagnostics spell a dimension with each base dimension
+  replaced by its unit.
 - **Rows.**  Sorted by key, then by the remaining columns.  `int`,
   `real`, `date`, and `instant` sort by value, `bool` with `false`
   first, an ordered enum by position
@@ -231,11 +262,16 @@ Tests pin three:
    guesses the one fact ADR 0041 requires to be declared.
 4. **Loading into a persistent database.**  Deferred.  It needs a rule
    for a second load into a registry, which a one-shot run never meets.
-
 5. **Trimming inside `parse`.**  Rejected: padded output would not read
    back, a text would lose its outer whitespace, and the JSON decoder
    would inherit both.  `parse` stays strict; the loader trims, and an
    expression trims with the text module of issue #112.
+6. **Reading a bare quantity header as the base unit.**  Rejected: a
+   file in kilometers would load as meters with no error, the kind of
+   mistake the language exists to catch.
+7. **Evaluating the unit in a header's brackets.**  Rejected: the data
+   file would decide how its own numbers are read, and a wrong unit
+   there would be silent again.
 
 ## Open questions
 

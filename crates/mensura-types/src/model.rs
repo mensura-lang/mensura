@@ -209,6 +209,8 @@ impl ColumnType {
 pub struct ResolvedProgram {
     pub schemas: Vec<Schema>,
     pub views: Vec<ViewPlan>,
+    /// The constants the program's expressions see.
+    pub scope: crate::consts::Scope,
 }
 
 /// A resolved view, ready for the processing layer: its computed output

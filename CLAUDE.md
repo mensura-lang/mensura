@@ -56,7 +56,9 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
 - `mensura-cli`: the `mensura` binary.  `mensura lex <file>` dumps tokens;
   `mensura check <file>` typechecks without touching a database;
   `mensura run <file> [--db <path>]` typechecks and creates the stores
-  (`--db` defaults to an in-memory database);
+  (`--db` defaults to an in-memory database), or with `--data <dir>` or
+  `--load <toml>` runs the program over CSV files with no database
+  (`docs/toolkit/08-batch-io.md`);
   `mensura ingest <file> <target> --data <rows.jsonl>` appends a batch to a
   store or registry; `mensura floor` advances a closure floor;
   `mensura serve --config <toml>` runs a program as a service
