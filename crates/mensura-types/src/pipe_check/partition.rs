@@ -307,6 +307,11 @@ pub fn type_partition(
     let mut right = split_side(&source, right_lineage);
     left.qualifiers.reach = left_reach;
     right.qualifiers.reach = right_reach;
+    // A part's fibers are the source's or empty (`Mensura.split`), so it is
+    // one row per key where the source is; the gradings follow the
+    // cardinality, as `dispatch_op` does for a `split` side (ADR 0024).
+    left.sync_functional();
+    right.sync_functional();
     let info = PartitionInfo {
         id,
         parts: names.iter().map(|n| n.to_string()).collect(),
