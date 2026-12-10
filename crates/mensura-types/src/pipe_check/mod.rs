@@ -434,6 +434,15 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
         }) => Vec::new(),
+        // ADR 0056 decision 5.
+        Ok(Ty::Value {
+            domain: ColumnType::Bool,
+            opt,
+        }) if opt.may_fail() => error(
+            "an `if` condition may be invalid; state what a failure decides \
+             with `!! true` or `!! false`",
+            cond.span,
+        ),
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Optional,
@@ -493,6 +502,21 @@ fn column_of(ty: &Ty) -> Option<(ColumnType, Optionality)> {
             None
         }
     }
+}
+
+/// The storage boundary of the failure marker (ADR 0056 decision 5): a
+/// value that may have failed is no column of any table, at any stage.
+fn failing_column(name: &str, opt: Optionality, span: Span) -> Option<TypeError> {
+    opt.may_fail().then(|| {
+        te(
+            format!(
+                "`{name}` may be invalid, and a failure is never a column; \
+                 discharge it with `!!` (`!! missing` keeps the row with the \
+                 value absent)"
+            ),
+            span,
+        )
+    })
 }
 
 /// Whether `name` is a unit-reference group prefix among `cols` (ADR 0032):
@@ -687,6 +711,57 @@ mod tests {
             "`{needle}` not found for `{src}`: {:?}",
             errs.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
+    }
+
+    // ADR 0056 decision 5: no stage's rows hold a failure, and none passes
+    // a decision.  Discharged, the same value is a column.
+    #[test]
+    fn a_failure_is_no_column_key_or_condition() {
+        let s = sample_sources();
+        let failing = "cast[int!, exact] r.temperature";
+        for (src, needle) in [
+            (
+                format!("readings |> flat_map |k, r| (.n = {failing})"),
+                "`n` may be invalid",
+            ),
+            // Not only the last stage: no table has such a column.
+            (
+                format!("readings |> flat_map |k, r| (.n = {failing}) |> promote n"),
+                "`n` may be invalid",
+            ),
+            (
+                "readings |> flat_map |k, r| (.n = if r.flag then k.ts else invalid)".to_string(),
+                "`n` may be invalid",
+            ),
+            (
+                "readings |> map_bags |k, b| (.n = cast[int!, exact] (bag.sum b.temperature))"
+                    .to_string(),
+                "`n` may be invalid",
+            ),
+            (
+                "readings |> map_bags |k, b| (.n = cast[int!, exact] b.temperature)".to_string(),
+                "`n` may be invalid",
+            ),
+            (
+                format!("readings |> flat_map |k, r| if {failing} > 2 then r else ()"),
+                "`!! true` or `!! false`",
+            ),
+            (
+                "readings |> lookup machines |_, r| \
+                 (.machine = if r.flag then r.machine else invalid)"
+                    .to_string(),
+                "a failure is no key",
+            ),
+        ] {
+            assert_rejects(&s, &src, needle);
+        }
+        for src in [
+            format!("readings |> flat_map |k, r| (.n = {failing} !! 0)"),
+            format!("readings |> flat_map |k, r| (.n = {failing} !! missing)"),
+            format!("readings |> flat_map |k, r| if ({failing}) is invalid then () else r"),
+        ] {
+            assert!(pipe_ty(&s, &src).is_ok(), "{src}");
+        }
     }
 
     #[test]

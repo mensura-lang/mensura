@@ -256,7 +256,9 @@ fn encode_value(value: &Value) -> serde_json::Value {
         // A `real` is always finite (issue #134), so JSON can say every one.
         Value::Real(x) => Json::from(*x),
         Value::Bool(b) => Json::Bool(*b),
-        Value::Missing => Json::Null,
+        // No row holds a failed value (`Value::Invalid`), so this arm is
+        // for exhaustiveness only.
+        Value::Missing | Value::Invalid => Json::Null,
     }
 }
 

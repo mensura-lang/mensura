@@ -2,8 +2,15 @@
 
 ## Status
 
-Proposed.  Amends ADR 0039 (decision boundaries also demand `!`-free
-values) and ADR 0053 (the exact cast is `cast[int!, exact]`).  Touches
+Accepted.  Implemented in part: the marker itself (decisions 1 to 5 and
+9), produced by the exact cast and the literal `invalid`.  Division and
+power (the rest of decision 6) remain evaluation errors until the facts
+of decision 7 are proved in `formal/`, and the `stats` module (decision
+8) waits for them.
+
+Amends ADR 0039 (decision boundaries also demand `!`-free
+values, and `is known` is removed) and ADR 0053 (the exact cast is
+`cast[int!, exact]`).  Touches
 `04-grammar.md` (the `!` type suffix, `!!`, `is invalid`, and the
 literals `missing` and `invalid`),
 `06-expressions.md`, `09-typing-reference.md`, `expr_check`, the
@@ -53,10 +60,16 @@ meeting take them, `(x ?? 0.0) !! 1.0`.
 
 ### 4.  `is invalid`
 
-`e is invalid` tests for a failure.  It joins `is known` and
-`is missing`: a total `bool` that does not narrow.  The three tests
-partition the states of a `T?!`, so a failed value is neither known nor
-missing.
+`e is invalid` tests for a failure.  It joins `is missing`: a total
+`bool` that does not narrow.  Each test asks about one state of a `T?!`,
+so a failed value is not missing and a missing one is not invalid.
+
+`is known` is removed.  With two states it was the negation of
+`is missing`; with three, "known" would have to mean neither missing nor
+invalid, a third word for what is left when both tests are false.  A
+present value is `not (x is missing)`, and the parser says so where
+`is known` is written.  `bag.count_known` keeps its name, with the body
+`if v is missing then 0 else 1`.
 
 ### 5.  Failure never passes a decision or reaches storage
 
@@ -73,6 +86,14 @@ missing.
 
   So a view never reads a `!` from another view, and the table model in
   `formal/` is unchanged: `!` lives only in expressions.
+
+  The rule holds at every stage and not only the last: a table's
+  qualifiers have no failure axis, so the record a `flat_map` or
+  `map_bags` yields is rejected as soon as a field may have failed.  The
+  discharge is written in the expression that produced the `!`, or in an
+  `if` around the row.
+- A declared type takes no `!`: a store, registry, or shape field, a
+  unit's key field, and a const ascription.
 - A const expression has no `!`: a failure while folding stays a
   compile error.
 
@@ -148,6 +169,11 @@ branch of an `if`, or a field annotation, `(.rate : real? = missing)`,
 and is an error where nothing supplies one.  The result is `T?` or
 `T!`, under the rules above and ADR 0039's.  A const expression cannot
 hold `invalid` (decision 5).
+
+A discharge whose default is the state it discharges, `x ?? missing` or
+`x !! invalid`, is rejected: it does nothing.  The field annotation is
+not a source of the type yet, because a record field's annotation is
+parsed and not checked; the other two positions are implemented.
 
 ## Consequences
 

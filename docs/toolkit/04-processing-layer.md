@@ -129,12 +129,15 @@ trailing expression is the result.
   0015 restricted to collection size at most 1, which is all the current
   surface can express.
 - **Scalar expressions** inside a body (literals, field access, arithmetic,
-  comparisons, boolean operators, `if`/`then`/`else`, `is known`, `??`,
-  record literals) follow `docs/language/06-expressions.md` over `Value`s.
+  comparisons, boolean operators, `if`/`then`/`else`, `is missing`,
+  `is invalid`, `??`, `!!`, record literals) follow `docs/language/06-expressions.md` over `Value`s.
   The checker has already enforced domain rules (for example, no `==` on
   `real`), so the evaluator implements each operator only on the variants
   it can meet; a `Value::Missing` operand makes any lifted operator's
-  result missing (ADR 0039).
+  result missing (ADR 0039).  A `Value::Invalid` operand makes it invalid,
+  and wins over a missing one (ADR 0056); the checker discharges every
+  failure before a row is built, and the evaluator refuses a view whose
+  rows hold one, so storage never sees the variant.
 
 - **`window w p size stride`** replicates each row into every window
   containing its point, splicing the window start into the key block.

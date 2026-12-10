@@ -2,7 +2,7 @@
 
 use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, field_reduction, type_expr};
+use crate::expr_check::{Context, Ty, TypeError, field_reduction, type_expr};
 use crate::record::Elaborated;
 use crate::table::{
     Arranged, Cardinality, Column, Completeness, Content, Functional, Qualifiers, Rectangles,
@@ -10,7 +10,7 @@ use crate::table::{
 };
 
 use super::rows::{elaborate_record, names_key_column};
-use super::{PipeTy, Sources, column_of, error, expect_table, lambda_params, te};
+use super::{PipeTy, Sources, column_of, error, expect_table, failing_column, lambda_params, te};
 
 /// `map_bags |k, b| record` (section 6.2, Tier A): transform each group. The
 /// result cardinality is **inferred from the return**: all single-valued fields
@@ -152,7 +152,8 @@ fn bag_record_content(
         match ty {
             Ty::Bag { domain, opt } => {
                 saw_window = true;
-                if opt == Optionality::Optional {
+                errs.extend(failing_column(&name, opt, span));
+                if opt.may_be_missing() {
                     totality.mark_optional(name.clone());
                 }
                 columns.push(Column { name, domain });
@@ -160,7 +161,8 @@ fn bag_record_content(
             ty => match column_of(&ty) {
                 Some((domain, opt)) => {
                     saw_aggregate = true;
-                    if opt == Optionality::Optional {
+                    errs.extend(failing_column(&name, opt, span));
+                    if opt.may_be_missing() {
                         totality.mark_optional(name.clone());
                     }
                     if let Some(op) = value.and_then(|v| field_reduction(ctx, v)) {

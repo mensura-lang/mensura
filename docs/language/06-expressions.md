@@ -169,7 +169,8 @@ type of the whole expression.  Both branches are always present; there is no
 `else`-less form.  It is an ordinary value, so it nests anywhere an expression
 is expected, including a field value, `(.flag = if r.hot then 1 else 0)`, and
 a `flat_map` body, where `if c then r else ()` keeps or drops the row.  The
-conditional is the introduction site for the deferred `is known` narrowing.
+conditional is the introduction site for the deferred narrowing by a state
+test.
 
 ## Operators and precedence
 
@@ -182,7 +183,7 @@ takes parentheses.  The ordered spine, from loosest-binding to tightest:
 | `\|>` | left | the pipe; loosest, accepts anything |
 | `or`, `and` | left | one homogeneous level: a chain is one word |
 | `not` | prefix | |
-| `== != < <= > >=`, `in`, `is known`, `is missing` | non-associative | |
+| `== != < <= > >=`, `in`, `is missing`, `is invalid` | non-associative | |
 | `+ -` | left | |
 | `* /` | left | |
 | `-` | prefix (unary) | |
@@ -191,7 +192,8 @@ takes parentheses.  The ordered spine, from loosest-binding to tightest:
 | `#` | prefix | cardinality; its operand is a member access |
 | `.` | postfix | member access, tightest |
 
-One level is **unranked**: `??` (the coalescing discharge, ADR 0039)
+One level is **unranked**: `??` (the coalescing discharge, ADR 0039),
+`!!` (the failure discharge, ADR 0056),
 and the tacks `<< >>`, `<: :>` (ADR 0031).  Its operands are
 arithmetic-or-tighter, so `a + b << c` is `(a + b) << c` and
 `r.previous ?? 0.0 * kelvin` needs no parens; a self-chain keeps its
@@ -249,7 +251,7 @@ the empty bag counts zero.  The operand is the fiber itself (ADR 0052).
 `#b.x` is rejected: projection keeps every row, so it would always equal
 `#b` while reading like SQL's `COUNT(x)`, which skips missing values.
 Counting the rows where a column is present is `bag.count_known b.x`, a
-fold at `+` whose mapper is `|v| if v is known then 1 else 0`, so it is
+fold at `+` whose mapper is `|v| if v is missing then 0 else 1`, so it is
 total over an optional column.  Over a `bool` column it counts present
 values, true and false alike; the true values are `bag.count_true b.x`,
 the fold `fold `+` (|v| if v then 1 else 0) b.x`.  More generally,
@@ -311,18 +313,21 @@ same cast.  The table is closed:
 |---|---|---|
 | `int` to `real` | `cast[real] n` | total; exact up to 2^53 |
 | `real` to `int` | `cast[int, m] x` | `m` is `floor`, `ceil`, `trunc`, `round`, or `round_even` |
-| `real` to `int?` | `cast[int?, exact] x` | missing unless `x` is a whole number |
+| `real` to `int!` | `cast[int!, exact] x` | invalid unless `x` is a whole number |
 
 `round` rounds half away from zero (`2.5` is `3`, `-2.5` is `-3`);
 `round_even` rounds half to even (`2.5` is `2`, `0.5` is `0`).  A
 rounded value outside the `int` range is an evaluation error.
 
-The bracket's type is the result type, `?` included.  A conversion that
-can fail must say so: `cast[int, exact]` is an error asking for
-`cast[int?, exact]`, and a total conversion takes no `?`.  A missing or
-inapplicable mode is an error listing the valid ones.  An optional
-operand lifts as for every operator (`cast[real]` of an `int?` is a
-`real?`), and over a bag the cast applies element-wise.
+The bracket's type is the result type, the failure marker `!` included
+(ADR 0056).  A conversion that can fail must say so: `cast[int, exact]`
+is an error asking for `cast[int!, exact]`, and a total conversion takes
+no `!`.  No target takes a `?`: an optional operand lifts as for every
+operator (`cast[real]` of an `int?` is a `real?`, and `cast[int!, exact]`
+of a `real?` is an `int?!`), so the absence of the operand and the
+failure of the conversion stay two different states.  A missing or
+inapplicable mode is an error listing the valid ones.  Over a bag the
+cast applies element-wise.
 
 Three things are never a cast:
 
@@ -411,18 +416,73 @@ the absence.  Values are **total** (always known) by default; an
 **optional** value, one that may be missing, is written with a `?` on
 its type (ADR 0010).
 
-### Known and missing values, and the row
+### Failed values: `!`, `!!`, and `invalid` (ADR 0056)
 
-`is missing` tests whether a value is **missing**, `is known` whether it
-is present.  They apply to values only, lifted results included
-(`(r.a + r.b) is known`), and always return a *total* boolean.  An
-**optional** value is the one place either may hold; on a **total**
-value `is known` is always true.
+A second marker, `!`, says a value **may have failed**: the operation
+that computed it was undefined on its data.  It is independent of `?`:
 
-`is known` does **not** narrow: the guarded branch still sees the
-optional type, because flow-sensitive narrowing is deferred (ADR 0039
-alternative 4; `??` subsumes the common cases and is forward-compatible
-with it).  The discharge is `??`, above.
+| Type | States |
+|---|---|
+| `T` | a value |
+| `T?` | a value or absent |
+| `T!` | a value or failed |
+| `T?!` | a value, absent, or failed |
+
+The rules mirror the missing axis, one for one:
+
+- **Failure lifts, and wins.**  Every operator lifts over `!` as it does
+  over `?`.  The result is failed when any operand failed, otherwise
+  absent when any operand is absent.
+- **`!!` is the only exit**: `e !! d` is `e`'s value unless `e` failed,
+  and `d` then.  It types as `??` does, the default having `e`'s scalar
+  type, dimension included, and the result keeps a `!` only if `d` has
+  one.  `??` leaves a failure failed and `!!` leaves an absence absent,
+  so `(x ?? 0) !! 0` and `(x !! 0) ?? 0` agree.  The two are unranked
+  against each other, so the parentheses are required.
+- **A failure never passes a decision.**  The condition of an `if`, the
+  value of a fold or scan, an order key, and a lookup key must be free
+  of `!`, as they must be total.
+- **A failure is never a column.**  No store, registry, or view column
+  has a `!` type, and no stage of a pipeline yields one: every `!` is
+  discharged inside the expression that produced it, with `!!` or by
+  routing the row away (`if e is invalid then () else r`).  A declared
+  type (a field, a const ascription) takes no `!`, and a const expression
+  has none.
+
+What produces a `!` today is the exact cast, `cast[int!, exact] x`, and
+the literal `invalid`.  Division by zero and a fractional power of a
+negative number remain evaluation errors until the checker can tell which
+divisions cannot fail (ADR 0056, Decisions 6 and 7).
+
+`missing` and `invalid` are **literals**: the absent value and the failed
+one.  With the first a failure discharges into an absence,
+`cast[int!, exact] r.x !! missing`.  With the second a program declares
+its own failures, which is how a domain rule rejects a value:
+
+```mensura
+if r.age >= 0 then r.age else invalid
+```
+
+Neither has a scalar type of its own.  It takes one as the default of
+`??` or `!!` (from the left operand) or from the other branch of an `if`,
+and is an error anywhere else.  A discharge whose default is the state it
+discharges (`x ?? missing`, `x !! invalid`) is rejected, since it does
+nothing.  Typing a literal from a record field's annotation,
+`(.rate : real? = missing)`, waits for field annotations to be checked.
+
+### Missing and invalid values, and the row
+
+`is missing` tests whether a value is **missing**, and `is invalid`
+whether it **failed**.  They apply to values only, lifted results
+included (`(r.a + r.b) is missing`), and always return a *total* boolean.
+Each asks about one state: a failed value is not missing and a missing
+one is not invalid, so a value that is neither is an ordinary value, and
+"present" is written `not (x is missing)`.
+
+Neither test narrows: the guarded branch still sees the marked type,
+because flow-sensitive narrowing is deferred (ADR 0039
+alternative 4; `??` and `!!` subsume the common cases and are
+forward-compatible with it).  The discharges are `??` and `!!`, above.
 
 A *row* (an entity) being absent is a different thing: it is the key
 having no rows at all (`card 0`), "not sampled."  A value-scoped

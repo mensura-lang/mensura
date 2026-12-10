@@ -22,7 +22,7 @@ view summary {
     // `#b` is the group's row count (Decision 1), a row whose `checked` is
     // missing included.  Counting the present values is a fold (ADR 0052).
     |> map_bags |k, b| (.rows = #b,
-                        .seen = fold `+` (|r| if r.checked is known then 1 else 0) b)
+                        .seen = fold `+` (|r| if r.checked is missing then 0 else 1) b)
 }
 
 view clamped {

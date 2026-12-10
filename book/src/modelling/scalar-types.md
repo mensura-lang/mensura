@@ -87,6 +87,11 @@ divisor can be zero, say what that means in the program, for example
 `if sd > 0.0 then (x - m) / sd else 0.0`, or compute the ratio where its
 denominator cannot be zero.
 
+A failure the program expects and wants to keep running through has its own
+state, an **invalid** value, with a marker on the type and an operator that
+supplies the default: see [Missing and invalid
+values](../transforming/missing-and-invalid.md).
+
 ## Text is normalized
 
 Unicode can spell the same visible text more than one way: `é` is either one
@@ -116,7 +121,7 @@ one way to get there, how:
 | ---      | ---    | ---                    | ---                                     |
 | `int`    | `real` | `cast[real] n`         | always succeeds                         |
 | `real`   | `int`  | `cast[int, round] x`   | rounds; the mode is required            |
-| `real`   | `int?` | `cast[int?, exact] x`  | missing unless `x` is a whole number    |
+| `real`   | `int!` | `cast[int!, exact] x`  | invalid unless `x` is a whole number    |
 
 The rounding modes are `floor`, `ceil`, `trunc`, `round`, and `round_even`.
 `round` sends a half away from zero (`2.5` becomes `3`, `-2.5` becomes `-3`);
@@ -124,10 +129,14 @@ The rounding modes are `floor`, `ceil`, `trunc`, `round`, and `round_even`.
 `0`), which avoids drifting upward when many halves are summed.  A value too
 large for an `int` stops evaluation with an error rather than wrapping.
 
-The `?` in `cast[int?, exact]` is part of the result type: a conversion that
+The `!` in `cast[int!, exact]` is part of the result type: a conversion that
 can fail must say so, and the compiler rejects `cast[int, exact]` and asks for
-the `?`.  A missing value stays missing through any cast, and a cast over a
-bag converts each element, as `bag.sum (cast[real] b.hours)` does.
+the `!`.  The result is an `int!`, a value that may be **invalid**, and the
+program says what to do with a failure before the value is stored, for
+example `cast[int!, exact] x !! missing`
+([Missing and invalid values](../transforming/missing-and-invalid.md)).  A
+missing value stays missing through any cast, and a cast over a bag
+converts each element, as `bag.sum (cast[real] b.hours)` does.
 
 A few conversions are deliberately not casts.  A physical quantity is read as
 a number by dividing by a unit (`d / si.km`), never cast.  Text is not cast

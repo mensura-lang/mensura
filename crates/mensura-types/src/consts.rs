@@ -885,6 +885,8 @@ fn op_name(op: BinOp) -> &'static str {
         // (ADR 0039), so a const `??` is dead code and stays undefined here;
         // this arm only names it in the diagnostic.
         BinOp::Coalesce => "??",
+        // A const expression has no `!` (ADR 0056 decision 5).
+        BinOp::Recover => "!!",
         _ => "operator",
     }
 }

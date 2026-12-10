@@ -13,13 +13,13 @@
 //! function's body re-types at each call site.  The derived reduction
 //! vocabulary (`sum`, `min`, ...) is *not* here: it is const bindings in the
 //! bundled `bag` module, imported like any other (ADR 0031, Decision 8).
-//! Lambdas as *values in view bodies*, record/tuple literals, and `is known`
-//! narrowing remain deferred.
+//! Lambdas as *values in view bodies*, record/tuple literals, and narrowing
+//! by a state test remain deferred.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Span, UnOp, flatten_app};
+use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Marker, Span, UnOp, flatten_app};
 
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
@@ -30,7 +30,55 @@ use crate::units::{BASE_UNITS, Dimension};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Optionality {
     Total,
+    /// `T?`: the value may be missing (ADR 0010).
     Optional,
+    /// `T!`: the value may have failed (ADR 0056).  It lives only inside
+    /// an expression: no column of any table has it.
+    Failing,
+    /// `T?!`: the value may be missing or may have failed.
+    OptionalFailing,
+}
+
+impl Optionality {
+    /// The state with these two independent markers.
+    pub fn new(missing: bool, failed: bool) -> Optionality {
+        match (missing, failed) {
+            (false, false) => Optionality::Total,
+            (true, false) => Optionality::Optional,
+            (false, true) => Optionality::Failing,
+            (true, true) => Optionality::OptionalFailing,
+        }
+    }
+
+    /// Whether the value may be missing (the `?` marker).
+    pub fn may_be_missing(self) -> bool {
+        matches!(self, Optionality::Optional | Optionality::OptionalFailing)
+    }
+
+    /// Whether the value may have failed (the `!` marker).
+    pub fn may_fail(self) -> bool {
+        matches!(self, Optionality::Failing | Optionality::OptionalFailing)
+    }
+
+    /// The markers of a lifted operation's result (ADR 0039 decision 1,
+    /// ADR 0056 decision 2): each marker is present if either operand has
+    /// it.
+    pub fn join(self, other: Optionality) -> Optionality {
+        Optionality::new(
+            self.may_be_missing() || other.may_be_missing(),
+            self.may_fail() || other.may_fail(),
+        )
+    }
+
+    /// The markers as written after a type: ``, `?`, `!`, or `?!`.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Optionality::Total => "",
+            Optionality::Optional => "?",
+            Optionality::Failing => "!",
+            Optionality::OptionalFailing => "?!",
+        }
+    }
 }
 
 /// The type of an expression value (`09` section 5).
@@ -862,6 +910,19 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         ExprKind::Float(_) => Ok(total(ColumnType::Real)),
         ExprKind::Str(_) => Ok(total(ColumnType::Text)),
         ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
+        // ADR 0056 decision 9: the literal has no type of its own.  The
+        // positions that supply one (a discharge's default, an `if` branch)
+        // consume it before it gets here.
+        ExprKind::Marker(marker) => {
+            let word = marker_word(*marker);
+            Err(vec![TypeError::new(
+                format!(
+                    "`{word}` has no type here; it takes one as the default \
+                     of `??` or `!!`, or from the other branch of an `if`"
+                ),
+                expr.span,
+            )])
+        }
         ExprKind::Name(name) => type_name(ctx, name, expr.span),
         ExprKind::Member(base, field) => type_member(ctx, base, field),
         ExprKind::Binary(op, lhs, rhs) => type_binary(ctx, *op, lhs, rhs),
@@ -1464,7 +1525,17 @@ fn accumulator_domain(mapped: &Ty, what: &str, span: Span) -> Result<ColumnType,
             )]);
         }
     };
-    if opt == Optionality::Optional {
+    // ADR 0056 decision 5: the value of a fold or scan is free of `!`.
+    if opt.may_fail() {
+        return Err(vec![TypeError::new(
+            format!(
+                "{what} requires a bag of values; this mapper may produce an \
+                 invalid one, so discharge it with `!!` upstream"
+            ),
+            span,
+        )]);
+    }
+    if opt.may_be_missing() {
         return Err(vec![TypeError::new(
             format!(
                 // ADR 0039.
@@ -1615,7 +1686,18 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
     };
     match inner {
         Ty::Value { domain, opt } => {
-            if *opt == Optionality::Optional {
+            // ADR 0056 decision 5: a failure is no key.
+            if opt.may_fail() {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what}'s order key may produce an invalid value, \
+                         which has no position in the order; discharge the \
+                         key with `!!` first"
+                    ),
+                    span,
+                )]);
+            }
+            if opt.may_be_missing() {
                 return Err(vec![TypeError::new(
                     format!(
                         // ADR 0039.
@@ -1890,7 +1972,7 @@ const ROUNDING_MODES: [&str; 5] = ["floor", "ceil", "trunc", "round", "round_eve
 fn valid_int_modes() -> String {
     let modes: Vec<String> = ROUNDING_MODES.iter().map(|m| format!("`{m}`")).collect();
     format!(
-        "{} (as `cast[int, m]`), or `exact` (as `cast[int?, exact]`, missing \
+        "{} (as `cast[int, m]`), or `exact` (as `cast[int!, exact]`, invalid \
          unless the value is whole)",
         modes.join(", ")
     )
@@ -1940,10 +2022,11 @@ fn apply_type_app(
 /// - `int` to `real`: `cast[real] n`, total, no mode.
 /// - `real` to `int`: `cast[int, m] x`, `m` a rounding mode; out of range is
 ///   an evaluation error, not a missing value, so the target is total.
-/// - `real` to `int?`: `cast[int?, exact] x`, missing unless whole.
+/// - `real` to `int!`: `cast[int!, exact] x`, invalid unless whole
+///   (ADR 0056 decision 6).
 ///
-/// The bracket's type is the result type, `?` included: a fallible row must
-/// say `?` and a total one must not, so the `?` always marks a conversion
+/// The bracket's type is the result type, `!` included: a fallible row must
+/// say `!` and a total one must not, so the `!` always marks a conversion
 /// that can fail.  Optional input lifts as for every operator, and a bag
 /// lifts element-wise (the behaviour of the `to_real` it replaces).
 /// Dimensioned values, text, and `bool` are never cast; each gets a pointer
@@ -1973,7 +2056,7 @@ fn type_cast(
     let mode = match mode {
         None => None,
         Some(m) => match &m.kind {
-            TypeKind::Named(id) if m.optional.is_none() => Some(id),
+            TypeKind::Named(id) if m.optional.is_none() && m.failing.is_none() => Some(id),
             _ => {
                 return err(
                     "the second bracket argument of `cast` is a mode name, \
@@ -1993,7 +2076,17 @@ fn type_cast(
             target.span,
         );
     };
-    let fallible_target = target.optional.is_some();
+    // ADR 0056 decision 6: the exact cast says it may fail with `!`.  An
+    // absent operand stays absent by lifting, so no target takes a `?`.
+    if let Some(q) = target.optional {
+        return err(
+            "a cast's target takes no `?`: an absent operand stays absent \
+             without it, and a cast that may fail is `cast[int!, exact]`"
+                .to_string(),
+            q,
+        );
+    }
+    let fallible_target = target.failing.is_some();
     let (domain, opt, bag) = match type_expr(ctx, arg)? {
         Ty::Value { domain, opt } => (domain, opt, false),
         Ty::Bag { domain, opt } => (domain, opt, true),
@@ -2060,7 +2153,7 @@ fn type_cast(
             }
             if fallible_target {
                 return err(
-                    "`int` to `real` cannot fail, so its target takes no `?`; \
+                    "`int` to `real` cannot fail, so its target takes no `!`; \
                      write `cast[real]`"
                         .to_string(),
                     target.span,
@@ -2082,7 +2175,7 @@ fn type_cast(
                 if !fallible_target {
                     return err(
                         "`exact` fails on a value that is not whole, so the \
-                         cast must say so: write `cast[int?, exact]`"
+                         cast must say so: write `cast[int!, exact]`"
                             .to_string(),
                         target.span,
                     );
@@ -2092,7 +2185,7 @@ fn type_cast(
                     return err(
                         format!(
                             "`{0}` always yields an int, so the target takes no \
-                             `?`; write `cast[int, {0}]`",
+                             `!`; write `cast[int, {0}]`",
                             m.name
                         ),
                         target.span,
@@ -2123,7 +2216,7 @@ fn type_cast(
         }
     };
     let opt = if fallible_target {
-        Optionality::Optional
+        opt.join(Optionality::Failing)
     } else {
         opt
     };
@@ -2207,6 +2300,7 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
             Ok(Ty::Value { domain, opt })
         }
         BinOp::Coalesce => type_coalesce(ctx, lhs, rhs),
+        BinOp::Recover => type_recover(ctx, lhs, rhs),
         BinOp::Eq | BinOp::Ne => type_equality(ctx, lhs, rhs),
         BinOp::And | BinOp::Or => {
             let (_, opt) = matching_operands(
@@ -2235,14 +2329,7 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
 /// exactly when the (chained) default is; a total left operand is legal and
 /// simply makes the default unreachable.
 fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
-    let mut errs = Vec::new();
-    let lt = collect_ty(type_expr(ctx, lhs), &mut errs);
-    let rt = collect_ty(type_expr(ctx, rhs), &mut errs);
-    let (Some(lt), Some(rt)) = (lt, rt) else {
-        return Err(errs);
-    };
-    let (ld, lo) = as_value(&lt, "`??`", lhs.span)?;
-    let (rd, ro) = as_value(&rt, "`??`", rhs.span)?;
+    let (ld, lo, rd, ro) = discharge_operands(ctx, "`??`", Marker::Missing, lhs, rhs)?;
     if ld != rd {
         return Err(vec![TypeError::new(
             format!(
@@ -2253,11 +2340,78 @@ fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
             rhs.span,
         )]);
     }
-    let opt = match lo {
-        Optionality::Total => Optionality::Total,
-        Optionality::Optional => ro,
-    };
+    // `??` leaves a failure failed (ADR 0056 decision 3): the left's `!`
+    // stays, and the default's `!` arrives only where the default can.
+    let opt = Optionality::new(
+        lo.may_be_missing() && ro.may_be_missing(),
+        lo.may_fail() || (lo.may_be_missing() && ro.may_fail()),
+    );
     Ok(Ty::Value { domain: ld, opt })
+}
+
+/// `!!` (ADR 0056 decision 3): the failure discharge, typed as `??` is
+/// with the two markers exchanged.  The result keeps a `!` only if the
+/// default has one, and `!!` leaves an absence absent.
+fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
+    let (ld, lo, rd, ro) = discharge_operands(ctx, "`!!`", Marker::Invalid, lhs, rhs)?;
+    if ld != rd {
+        return Err(vec![TypeError::new(
+            format!(
+                "`!!` expects a default of the same type, found {} and {}",
+                domain_name(&ld),
+                domain_name(&rd)
+            ),
+            rhs.span,
+        )]);
+    }
+    let opt = Optionality::new(
+        lo.may_be_missing() || (lo.may_fail() && ro.may_be_missing()),
+        lo.may_fail() && ro.may_fail(),
+    );
+    Ok(Ty::Value { domain: ld, opt })
+}
+
+/// The operands of a discharge, `??` or `!!`.  The default may be the
+/// literal `missing` or `invalid` (ADR 0056 decision 9), which takes the
+/// left operand's type; the literal an operator discharges is refused as
+/// its own default, since it would discharge nothing.
+fn discharge_operands(
+    ctx: &Context,
+    what: &str,
+    discharged: Marker,
+    lhs: &Expr,
+    rhs: &Expr,
+) -> Result<(ColumnType, Optionality, ColumnType, Optionality), Vec<TypeError>> {
+    let mut errs = Vec::new();
+    let lt = collect_ty(type_expr(ctx, lhs), &mut errs);
+    if let ExprKind::Marker(marker) = rhs.kind {
+        let Some(lt) = lt else {
+            return Err(errs);
+        };
+        let (ld, lo) = as_value(&lt, what, lhs.span)?;
+        if marker == discharged {
+            return Err(vec![TypeError::new(
+                format!("{what} with this default discharges nothing"),
+                rhs.span,
+            )]);
+        }
+        return Ok((ld.clone(), lo, ld, marker_opt(marker)));
+    }
+    let rt = collect_ty(type_expr(ctx, rhs), &mut errs);
+    let (Some(lt), Some(rt)) = (lt, rt) else {
+        return Err(errs);
+    };
+    let (ld, lo) = as_value(&lt, what, lhs.span)?;
+    let (rd, ro) = as_value(&rt, what, rhs.span)?;
+    Ok((ld, lo, rd, ro))
+}
+
+/// The markers of a literal `missing` or `invalid` once it has a type.
+fn marker_opt(marker: Marker) -> Optionality {
+    match marker {
+        Marker::Missing => Optionality::Optional,
+        Marker::Invalid => Optionality::Failing,
+    }
 }
 
 /// `+`/`-` (ADR 0014, ADR 0026, ADR 0036).  Matching numeric domains,
@@ -2613,6 +2767,15 @@ fn type_membership(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<Type
             domain,
             opt: Optionality::Total,
         } => domain,
+        Ty::Bag { opt, .. } if opt.may_fail() => {
+            errs.push(TypeError::new(
+                // ADR 0056 decision 5.
+                "`in` quantifies over the bag's values, so none may be \
+                 invalid; discharge the elements with `!!` upstream",
+                rhs.span,
+            ));
+            return Err(errs);
+        }
         Ty::Bag { .. } => {
             errs.push(TypeError::new(
                 // ADR 0039.
@@ -2647,16 +2810,24 @@ fn type_membership(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<Type
     }
 }
 
-/// `is known` / `is missing` (section 5.6): apply to a value, yield a total
-/// boolean.  Narrowing is deferred (ADR 0039 alternative 4), so `is known`
-/// does not change the value's totality.
+/// `e is missing` and `e is invalid` (ADR 0039, ADR 0056 decision 4): a
+/// total boolean that does not narrow, each asking about one marker.  A
+/// failed value is not missing and a missing one is not invalid.
 fn type_presence(ctx: &Context, base: &Expr, span: Span) -> Result<Ty, Vec<TypeError>> {
     match type_expr(ctx, base)? {
         Ty::Value { .. } => Ok(total(ColumnType::Bool)),
         _ => Err(vec![TypeError::new(
-            "`is known` / `is missing` apply to a value",
+            "`is missing` / `is invalid` apply to a value",
             span,
         )]),
+    }
+}
+
+/// A literal marker as written.
+fn marker_word(marker: Marker) -> &'static str {
+    match marker {
+        Marker::Missing => "missing",
+        Marker::Invalid => "invalid",
     }
 }
 
@@ -2763,7 +2934,7 @@ fn value_counts(
     domain: &ColumnType,
     opt: Optionality,
 ) -> Option<String> {
-    let optional = opt == Optionality::Optional;
+    let optional = opt.may_be_missing();
     let boolean = *domain == ColumnType::Bool;
     let present = format!("`bag.count_known {group}.{column}`");
     let truth = if optional {
@@ -3045,6 +3216,34 @@ fn type_if(
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
     let mut errs = require_bool(ctx, cond, "an `if` condition");
+    // A literal `missing` or `invalid` branch takes the other branch's
+    // type (ADR 0056 decision 9).
+    let literal = match (&then.kind, &els.kind) {
+        (ExprKind::Marker(_), ExprKind::Marker(_)) => None,
+        (ExprKind::Marker(m), _) => Some((*m, els, then)),
+        (_, ExprKind::Marker(m)) => Some((*m, then, els)),
+        _ => None,
+    };
+    if let Some((marker, typed, lit)) = literal {
+        let ty = collect_ty(type_expr(ctx, typed), &mut errs);
+        let Some(ty) = ty.filter(|_| errs.is_empty()) else {
+            return Err(errs);
+        };
+        return match ty {
+            Ty::Value { domain, opt } => Ok(Ty::Value {
+                domain,
+                opt: opt.join(marker_opt(marker)),
+            }),
+            other => Err(vec![TypeError::new(
+                format!(
+                    "`{}` stands for a single value, but the other branch is {}",
+                    marker_word(marker),
+                    describe_ty(&other)
+                ),
+                lit.span,
+            )]),
+        };
+    }
     let then_ty = collect_ty(type_expr(ctx, then), &mut errs);
     let els_ty = collect_ty(type_expr(ctx, els), &mut errs);
     let (Some(then_ty), Some(els_ty)) = (then_ty, els_ty) else {
@@ -3088,11 +3287,7 @@ fn unify_branches(then_ty: &Ty, els_ty: &Ty, span: Span) -> Result<Ty, Vec<TypeE
 
 /// The optional axis of a merge: optional if either input is.
 fn join_opt(a: Optionality, b: Optionality) -> Optionality {
-    if a == Optionality::Optional || b == Optionality::Optional {
-        Optionality::Optional
-    } else {
-        Optionality::Total
-    }
+    a.join(b)
 }
 
 /// A short human description of a `Ty` for diagnostics.
@@ -3118,9 +3313,20 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
         }) => Vec::new(),
+        // ADR 0056 decision 5: a failure never passes a decision.
         Ok(Ty::Value {
             domain: ColumnType::Bool,
-            opt: Optionality::Optional,
+            opt,
+        }) if opt.may_fail() => vec![TypeError::new(
+            format!(
+                "{what} may be invalid; state what a failure decides with \
+                 `!! true` or `!! false`"
+            ),
+            operand.span,
+        )],
+        Ok(Ty::Value {
+            domain: ColumnType::Bool,
+            ..
         }) => vec![TypeError::new(
             format!(
                 // ADR 0039.
@@ -3319,7 +3525,7 @@ mod tests {
         );
         // A presence test applies to a lifted result and stays total.
         assert_eq!(
-            ty_of(&ctx, "(r.peak + 1.0) is known"),
+            ty_of(&ctx, "(r.peak + 1.0) is missing"),
             Ok(total(ColumnType::Bool))
         );
     }
@@ -3710,7 +3916,6 @@ mod tests {
             (true, "cast[real] b.size", bag(Real, Total)),
             (false, "cast[real] r.size", value(Real, Total)),
             (false, "cast[int, floor] r.peak", value(Int, Optional)),
-            (false, "cast[int?, exact] r.peak", value(Int, Optional)),
         ] {
             let ctx = if over_bag { bag_ctx() } else { row_ctx() };
             assert_eq!(ty_of(&ctx, src), Ok(expected), "{src}");
@@ -3850,7 +4055,7 @@ mod tests {
         for src in [
             "bag.count_known b.peak",
             "bag.count_known b.size",
-            "fold `+` (|r| if r.peak is known then 1 else 0) b",
+            "fold `+` (|r| if r.peak is missing then 0 else 1) b",
         ] {
             assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Int)), "{src}");
         }
@@ -4336,7 +4541,7 @@ mod tests {
     #[test]
     fn cast_from_real_to_int_names_its_mode() {
         // ADR 0053, Decision 3: every rounding mode yields a total `int`,
-        // and `exact` an `int?`.
+        // and `exact` an `int!` (ADR 0056 decision 6).
         let row = row_ctx();
         for mode in ["floor", "ceil", "trunc", "round", "round_even"] {
             assert_eq!(
@@ -4345,11 +4550,10 @@ mod tests {
                 "{mode}"
             );
         }
-        let int_opt = Ty::Value {
-            domain: ColumnType::Int,
-            opt: Optionality::Optional,
-        };
-        assert_eq!(ty_of(&row, "cast[int?, exact] r.temperature"), Ok(int_opt));
+        assert_eq!(
+            markers(&row, "cast[int!, exact] r.temperature"),
+            (ColumnType::Int, "!")
+        );
         // A missing mode and an unknown one both list the valid modes.
         for src in [
             "cast[int] r.temperature",
@@ -4358,7 +4562,7 @@ mod tests {
             let msg = cast_error(&row, src);
             assert!(
                 msg.contains("`floor`, `ceil`, `trunc`, `round`, `round_even`")
-                    && msg.contains("`cast[int?, exact]`"),
+                    && msg.contains("`cast[int!, exact]`"),
                 "{src}: {msg}"
             );
         }
@@ -4368,19 +4572,26 @@ mod tests {
     }
 
     #[test]
-    fn cast_question_mark_marks_exactly_the_fallible_rows() {
-        // ADR 0053, Decision 2: a fallible cast must say `?`, a total one
-        // must not.
+    fn the_failure_marker_marks_exactly_the_fallible_casts() {
+        // ADR 0053, Decision 2, as ADR 0056 amends it: a fallible cast
+        // must say `!`, a total one must not, and none takes a `?`.
         let row = row_ctx();
-        assert!(
-            cast_error(&row, "cast[int, exact] r.temperature")
-                .contains("write `cast[int?, exact]`")
-        );
-        assert!(
-            cast_error(&row, "cast[int?, round] r.temperature")
-                .contains("write `cast[int, round]`")
-        );
-        assert!(cast_error(&row, "cast[real?] r.size").contains("write `cast[real]`"));
+        for (src, needle) in [
+            (
+                "cast[int, exact] r.temperature",
+                "write `cast[int!, exact]`",
+            ),
+            (
+                "cast[int!, round] r.temperature",
+                "write `cast[int, round]`",
+            ),
+            ("cast[real!] r.size", "write `cast[real]`"),
+            ("cast[int?, exact] r.temperature", "takes no `?`"),
+            ("cast[int?!, exact] r.temperature", "takes no `?`"),
+        ] {
+            let msg = cast_error(&row, src);
+            assert!(msg.contains(needle), "{src}: {msg}");
+        }
         // `int` to `real` takes no mode.
         assert!(cast_error(&row, "cast[real, floor] r.size").contains("takes no mode"));
     }
@@ -4441,11 +4652,133 @@ mod tests {
             Ok(total(ColumnType::Bool))
         );
         assert_eq!(
-            ty_of(&ctx, "r.temperature is known"),
+            ty_of(&ctx, "r.temperature is invalid"),
             Ok(total(ColumnType::Bool))
         );
         let errs = ty_of(&ctx, "r.bogus + r.gone").expect_err("two errors");
         assert_eq!(errs.len(), 2);
+    }
+
+    /// The domain and the markers (``, `?`, `!`, `?!`) of a value
+    /// expression.
+    fn markers(ctx: &Context, src: &str) -> (ColumnType, &'static str) {
+        match ty_of(ctx, src) {
+            Ok(Ty::Value { domain, opt }) => (domain, opt.suffix()),
+            other => panic!("`{src}` is not a value: {other:?}"),
+        }
+    }
+
+    // ADR 0056.  `r.temperature` is a `real`, `r.peak` a `real?`, and the
+    // exact cast is the one operation that produces a `!`.
+
+    #[test]
+    fn failure_lifts_and_each_discharge_removes_its_own_marker() {
+        use ColumnType::{Bool, Int, Real};
+        let ctx = row_ctx();
+        let failing = "cast[int!, exact] r.temperature";
+        let both = "cast[int!, exact] r.peak";
+        for (src, want) in [
+            // Decision 1: the markers are independent.
+            (failing.to_string(), (Int, "!")),
+            (both.to_string(), (Int, "?!")),
+            // Decision 2: every operator lifts over `!` as over `?`.
+            (format!("{failing} + 1"), (Int, "!")),
+            (format!("{failing} + r.size"), (Int, "!")),
+            (format!("-({both})"), (Int, "?!")),
+            (format!("{failing} > 2"), (Bool, "!")),
+            (format!("{failing} > 2 and r.flag"), (Bool, "!")),
+            (format!("cast[real] ({failing}) * r.peak"), (Real, "?!")),
+            // Decision 3: `!!` removes the `!` and leaves the `?`.
+            (format!("{failing} !! 0"), (Int, "")),
+            (format!("{both} !! 0"), (Int, "?")),
+            (format!("{failing} !! missing"), (Int, "?")),
+            (format!("{failing} !! {failing} !! 0"), (Int, "")),
+            // `??` removes the `?` and leaves the `!`.
+            (format!("{both} ?? 0"), (Int, "!")),
+            (format!("({both} ?? 0) !! 0"), (Int, "")),
+            (format!("({both} !! 0) ?? 0"), (Int, "")),
+            ("r.peak ?? invalid".to_string(), (Real, "!")),
+            // A discharge of a value without the marker is legal.
+            ("r.size !! 0".to_string(), (Int, "")),
+            // Decision 4: the tests are total and do not narrow.
+            (format!("({both}) is invalid"), (Bool, "")),
+            (format!("({both}) is missing"), (Bool, "")),
+            // Decision 9: a literal takes the other branch's type.
+            (
+                "if r.size >= 0 then r.size else invalid".to_string(),
+                (Int, "!"),
+            ),
+            (
+                "if r.flag then missing else r.temperature".to_string(),
+                (Real, "?"),
+            ),
+            (
+                "if r.flag then invalid else r.peak".to_string(),
+                (Real, "?!"),
+            ),
+        ] {
+            assert_eq!(markers(&ctx, &src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_failure_is_rejected_at_every_decision_and_untyped_literal() {
+        let row = row_ctx();
+        let bag = bag_ctx();
+        let failing = "cast[int!, exact] r.temperature";
+        for (ctx, src, needle) in [
+            // Decision 5: the condition of an `if`.
+            (
+                &row,
+                format!("if {failing} > 2 then 1 else 0"),
+                "`!! true` or `!! false`",
+            ),
+            // The value of a fold and of a scan, and an order key.
+            (
+                &bag,
+                "fold `+` (|v| cast[int!, exact] v) b.temperature".to_string(),
+                "discharge it with `!!`",
+            ),
+            (
+                &bag,
+                "bag.sum (cast[int!, exact] b.temperature)".to_string(),
+                "discharge it with `!!`",
+            ),
+            (
+                &bag,
+                "scan `+` (|r| r.size) (|r| cast[int!, exact] r.temperature) b".to_string(),
+                "order key may produce an invalid value",
+            ),
+            (
+                &bag,
+                "3 in cast[int!, exact] b.temperature".to_string(),
+                "none may be invalid",
+            ),
+            // Decision 3: the default has the left operand's type.
+            (&row, format!("{failing} !! 0.0"), "same type"),
+            (&row, format!("{failing} !! invalid"), "discharges nothing"),
+            (&row, "r.peak ?? missing".to_string(), "discharges nothing"),
+            // Decision 9: a literal needs a position that types it.
+            (&row, "invalid".to_string(), "has no type here"),
+            (&row, "missing + 1".to_string(), "has no type here"),
+            (&row, "invalid !! 0".to_string(), "has no type here"),
+            (
+                &row,
+                "if r.flag then missing else invalid".to_string(),
+                "has no type here",
+            ),
+            (
+                &row,
+                "if r.flag then invalid else r".to_string(),
+                "stands for a single value",
+            ),
+        ] {
+            let errs = ty_of(ctx, &src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {errs:?}"
+            );
+        }
     }
 
     // ADR 0018: in the value layer too, `x |> op` and `op x` are one application,

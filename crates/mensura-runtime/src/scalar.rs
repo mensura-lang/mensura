@@ -55,7 +55,7 @@ pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
 
 /// The canonical text of a value, what `format "{}"` writes (ADR 0057
 /// decision 4), which [`parse_scalar`] reads back.  `None` for a missing
-/// value: absence has no text in any language.
+/// or a failed value: neither has a text in any language.
 pub fn format_scalar(value: &Value) -> Option<String> {
     Some(match value {
         Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
@@ -63,7 +63,7 @@ pub fn format_scalar(value: &Value) -> Option<String> {
         Value::Int(n) => n.to_string(),
         Value::Real(x) => format_real(*x),
         Value::Bool(b) => b.to_string(),
-        Value::Missing => return None,
+        Value::Missing | Value::Invalid => return None,
     })
 }
 

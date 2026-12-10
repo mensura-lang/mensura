@@ -678,6 +678,14 @@ pub(super) fn add_column(
     if let Some(id) = field.ty.named()
         && units.contains_key(id.name.as_str())
     {
+        // ADR 0056 decision 5, as `resolve_type` says for a plain field.
+        if let Some(bang) = field.ty.failing {
+            errors.push(ResolveError::new(
+                "a declared type takes no `!`: a failure lives only inside \
+                 an expression and is never stored",
+                bang,
+            ));
+        }
         if let Some(span) = field.ty.optional {
             if is_key {
                 errors.push(ResolveError::new(

@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted.  The consuming surface for ADR 0010's optional columns,
+Accepted.  Amended by ADR 0056: the decision boundaries also demand a
+value free of the failure marker `!`, and `is known` is removed (the
+tests are `is missing` and `is invalid`).
+
+The consuming surface for ADR 0010's optional columns,
 lifting the missing-aware deferral recorded in
 `docs/decisions/0014-scalar-domain-taxonomy.md`.  Two consumers are
 already waiting in the worked examples of the M5 design stack: the
@@ -177,7 +181,8 @@ Implementation:
   `06-expressions.md`), which this ADR's survey missed.  They return a
   total boolean and do not narrow, so count-of-present-values was
   already expressible; only flow narrowing (alternative 4) remains
-  open.
+  open.  ADR 0056 later removed `is known`; `is missing` is the
+  predicate.
 - **Fill policies on `dense`** (ADR 0038): carry-forward narrows
   `T?` to `T` by a mechanism; whether it lowers to a scan plus `??`
   or stays a distinct surface is decided there, with a consumer.

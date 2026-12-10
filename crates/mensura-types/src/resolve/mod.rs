@@ -1048,6 +1048,23 @@ mod tests {
                 "unit U { x: widget } store s { unit { U } }",
                 &["unknown type `widget`"],
             ),
+            // ADR 0056 decision 5: no declared type holds a failure.
+            (
+                "unit U { id: text } store s { unit { U } attr { a: int! } }",
+                &["takes no `!`"],
+            ),
+            (
+                "unit U { id: text } registry s { unit { U } attr { a: real?! } }",
+                &["takes no `!`"],
+            ),
+            (
+                "unit U { id: text } unit V { u: U! } store s { unit { V } }",
+                &["takes no `!`"],
+            ),
+            ("let x: int! { 1 }", &["takes no `!`"]),
+            // A const expression has no failure either.
+            ("let x { invalid }", &["not a const expression"]),
+            ("let x { 1 !! 2 }", &["`!!`"]),
             // `id` is both the key field and a declared attribute.
             (
                 "unit Person { id: text } store s { unit { Person } attr { id: text } }",
@@ -1948,6 +1965,7 @@ mod tests {
             B::Ge => ">=",
             B::In => "in",
             B::Coalesce => "??",
+            B::Recover => "!!",
             B::Min => "<<",
             B::Max => ">>",
             B::KeepLeft => "<:",

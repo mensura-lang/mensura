@@ -136,7 +136,7 @@ value_let     = [ ":" type ] block ;
 alias_let     = "[" ident { "," ident } "]" "{" tl_expr "}" ;
 import_decl   = "import" ident ;
 
-type          = tl_expr [ "?" ] ;
+type          = tl_expr [ "?" ] [ "!" ] ;
 tl_expr       = tl_term { ( "*" | "/" ) tl_term } ;
 tl_term       = tl_factor [ "^" [ "-" ] int ] ;
 tl_factor     = ident [ "[" ident "]" ]
@@ -247,7 +247,13 @@ tl_factor     = ident [ "[" ident "]" ]
   rejects `?` on a key field (whether a row exists is cardinality, a
   separate axis) and threads totality onto each resolved column.  Two
   adjacent `?` lex as the `??` operator (ADR 0039), so `T??` is a
-  lexical rejection; it was never grammatical.
+  lexical rejection; it was never grammatical.  A trailing `!` after the
+  optional `?` marks a value that **may have failed** (ADR 0056): one more
+  single-token peek, so `T`, `T?`, `T!`, and `T?!` are the four spellings
+  and `T!?` is a parse error.  The marker is accepted wherever a type is,
+  and the resolver rejects it in every declared type: a failure lives only
+  inside an expression, and today its one spelling in a program is the
+  target of the exact cast, `cast[int!, exact]`.
 
 No production is left-recursive, and no nullable production creates a
 FIRST/FOLLOW clash, so the freeze condition in `ROADMAP.md` M0 holds for this
@@ -446,9 +452,9 @@ logic_word  = "or" | "and" ;
 not_expr    = "not" not_expr | cmp_expr ;
 cmp_expr    = glue_expr [ cmp_op glue_expr | "is" presence ] ;
 cmp_op      = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" ;
-presence    = "known" | "missing" ;
+presence    = "missing" | "invalid" ;
 glue_expr   = add_expr { glue_op add_expr } ;  (* one operator per chain *)
-glue_op     = "??" | "<<" | ">>" | "<:" | ":>" ;
+glue_op     = "??" | "!!" | "<<" | ">>" | "<:" | ":>" ;
 add_expr    = mul_expr { ( "+" | "-" ) mul_expr } ;
 mul_expr    = unary_expr { ( "*" | "/" ) unary_expr } ;
 unary_expr  = "-" unary_expr | pow_expr ;
@@ -476,10 +482,12 @@ assert_stmt = "assert" expr ;
 ```
 
 The terminals `number`, `string`, `ident`, and `template` are lexer tokens.
-Boolean literals (`true`, `false`) and the word operators and statement
-keywords (`or`, `and`, `not`, `in`, `is`, `known`, `missing`, `let`,
-`assert`) are `ident` tokens recognized by their text in the positions
-shown; see the reserved-words note below.  `"|>"` is a single token
+Boolean literals (`true`, `false`), the literals `missing` and `invalid`
+(ADR 0056, Decision 9), and the word operators and statement keywords
+(`or`, `and`, `not`, `in`, `is`, `let`, `assert`) are `ident` tokens
+recognized by their text in the positions shown; see the reserved-words
+note below.  After `is`, the same two words `missing` and `invalid` name
+the test.  `"|>"` is a single token
 (`PipeArrow`): the lexer munches it maximally, so a lone `|` stays a `Pipe`
 (a lambda bar), with the closing-bar caveat in `06-expressions.md`.
 
@@ -522,7 +530,10 @@ by maximal munch on `?`: two adjacent `?` are always the coalesce operator,
 which collides with nothing because the optional marker is a single `?`
 taken at most once, so `T??` was already unparseable and is now merely
 rejected one stage earlier (by the lexer's tokenization rather than the
-type grammar).  ADR 0043 adds `...`, the record spread, by maximal munch on
+type grammar).  ADR 0056 adds `!` and `!!` the same way: a `!` followed by
+`=` is the comparison `!=`, two adjacent `!` are the failure discharge, and
+a lone `!` is the failure marker, which only the type grammar takes.
+ADR 0043 adds `...`, the record spread, by maximal munch on
 `.`: three adjacent dots are one token.  No `..` operator is planned, so a
 bare `..` is a lex error rather than two member-access dots.  (An `NxE` measured literal
 (`10x3`) was once reserved here for physical units; ADR 0026 supersedes
@@ -567,12 +578,13 @@ and lambda-return ascriptions reuse the declaration grammar's `type`.
   token of lookahead.  The chain commits to its first word (side
   condition 1 below): `a and b and c` folds left, and `a and b or c` is a
   parse error asking for parentheses (ADR 0040, Decision 2).
-- **`glue_expr`**: a loop over five distinct tokens (`??`, `<<`, `>>`,
-  `<:`, `:>`), each one token of lookahead, none of which begins any other
-  production at this point; any other token ends the loop.  The chain
+- **`glue_expr`**: a loop over six distinct tokens (`??`, `!!`, `<<`,
+  `>>`, `<:`, `:>`), each one token of lookahead, none of which begins any
+  other production at this point; any other token ends the loop.  The chain
   commits to its first operator (side condition 1): a self-chain keeps its
   associativity (`a ?? b ?? c` is `a ?? (b ?? c)`, a chain discharging at
-  its first present value, ADR 0039; each tack folds left, ADR 0031), and
+  its first present value, ADR 0039; `!!` chains the same way, ADR 0056;
+  each tack folds left, ADR 0031), and
   a different glue operator mid-chain is a parse error.  The operands are
   `add_expr`, so `a + b << c` reads `(a + b) << c` and a computed default
   needs no parens; against the comparisons and the logic words the level
@@ -694,7 +706,7 @@ already-parsed structure, so neither disturbs the decidability argument:
    naming both operators and the parenthesized fix.
 2. **The meeting check.**  An unparenthesized `glue_expr` that consumed a
    glue operator may not be an operand of a comparison, an `is` test, or a
-   logic word (`a ?? b < c`, `a ?? b is known`, `a ?? b and c`).
+   logic word (`a ?? b < c`, `a ?? b is missing`, `a ?? b and c`).
    Parentheses clear the condition, since a parenthesized expression
    re-enters through `primary`.
 
@@ -705,9 +717,11 @@ the M0 freeze condition.
 
 Combining juxtaposition application with word operators forces a small,
 local exception to the lexer's keyword-freedom: inside an expression the
-words `or`, `and`, `not`, `in`, `is`, `known`, `missing`, `if`, `then`,
+words `or`, `and`, `not`, `in`, `is`, `if`, `then`,
 `else`, and the statement keywords `let` and `assert` are **reserved** and
-cannot name a value.  This is unavoidable with one token of lookahead,
+cannot name a value.  `missing` and `invalid` are literals in value
+position, as `true` and `false` are (ADR 0056, Decision 9), so they do not
+name a value either.  This is unavoidable with one token of lookahead,
 since after an operand an ident could otherwise be read either as the next
 argument (juxtaposition) or as an infix operator, and only reservation
 resolves the choice.  Reserving `let` and `assert` throughout expressions
@@ -717,7 +731,7 @@ application spine read `a let` as an application and surface a mislocated
 error (or, once general application lands, a mis-typed one); with the
 reservation the parser stops at `let` and reports the missing separator.
 For the same reason a reserved word cannot *name* a `let` binding: a value
-named `let` or `known` could never be referenced.  The reservation is
+named `let` or `missing` could never be referenced.  The reservation is
 local to the expression sublanguage; elsewhere these words remain ordinary
 identifiers, as the keyword-free lexer intends.
 

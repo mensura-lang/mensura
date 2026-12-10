@@ -47,6 +47,8 @@ pub enum ExprKind {
     Str(String),
     /// A boolean literal: `true` / `false`.
     Bool(bool),
+    /// The literal `missing` or `invalid` (ADR 0056 decision 9).
+    Marker(Marker),
     /// A bare name resolved against the site's context: `machine`.
     Name(String),
     /// A backtick-quoted combiner: `` `+` ``, `` `<<` ``, `` `:>` `` (ADR 0031,
@@ -72,7 +74,7 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     /// An infix operator, including the `|>` pipe and the comparisons.
     Binary(BinOp, Box<Expr>, Box<Expr>),
-    /// A presence test on a value: `e is known` / `e is missing`.
+    /// A state test on a value: `e is missing` / `e is invalid`.
     Presence(Box<Expr>, Presence),
     /// An anonymous function: `|x| e`, `|x, y| e`, `|x| : T e`.
     Lambda {
@@ -140,6 +142,10 @@ pub enum BinOp {
     /// comparison, another glue operator, or a logic word takes
     /// parentheses: `(a ?? d) < c`, `(a < b) ?? false`.
     Coalesce,
+    /// `!!`, the failure discharge (ADR 0056 decision 3): the left
+    /// operand's value unless it failed, the default then.  It chains and
+    /// ranks exactly as `??` does, and the two meeting take parentheses.
+    Recover,
     /// `<<`, binary minimum (ADR 0031, Decision 6).  Looser than `+ -`;
     /// unranked against everything else (ADR 0040).
     Min,
@@ -163,11 +169,22 @@ pub enum BinOp {
     Pow,
 }
 
-/// The two presence tests: `is known` and `is missing`.
+/// The two state tests, one per marker: `is missing` for `?` (ADR 0039)
+/// and `is invalid` for `!` (ADR 0056 decision 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
-    Known,
     Missing,
+    Invalid,
+}
+
+/// A value with no scalar type of its own (ADR 0056 decision 9): it takes
+/// one from where it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// `missing`, the absent value.
+    Missing,
+    /// `invalid`, the failed value.
+    Invalid,
 }
 
 /// One item of a record body: a labeled field or a spread.

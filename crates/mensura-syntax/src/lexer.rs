@@ -393,11 +393,11 @@ impl<'a> Lexer<'a> {
                 if self.peek() == Some('=') {
                     self.bump();
                     TokenKind::BangEq
+                } else if self.peek() == Some('!') {
+                    self.bump();
+                    TokenKind::BangBang
                 } else {
-                    return Err(LexError::new(
-                        "unexpected character '!' (did you mean '!='?)",
-                        Span::new(start, self.pos),
-                    ));
+                    TokenKind::Bang
                 }
             }
             other => {
@@ -540,6 +540,7 @@ mod tests {
             ),
             // `??` is one token (ADR 0039), never two optional markers.
             ("? ?? ?", vec![Question, QuestionQuestion, Question]),
+            ("! !! != !", vec![Bang, BangBang, BangEq, Bang]),
             // `date?` is a type followed by the optional marker.
             ("date?", vec![Ident("date".into()), Question]),
         ] {

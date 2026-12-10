@@ -178,7 +178,7 @@ impl Totality {
         self.optional.insert(column.into());
     }
 
-    /// Narrow an optional column back to total (`is known`, a default, or a
+    /// Narrow an optional column back to total (a state test, a default, or a
     /// missingness-aware aggregate; ADR 0010).
     pub fn narrow(&mut self, column: &str) {
         self.optional.remove(column);
