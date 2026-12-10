@@ -283,6 +283,7 @@ fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
         Value::OrderedEnum(e) => Ok(KeyVal::Text(e.text().to_string())),
         Value::Real(_) => internal("a `real` value as a key"),
         Value::Missing => internal("a missing value as a key"),
+        Value::Invalid => internal("an invalid value as a key"),
     }
 }
 
@@ -337,7 +338,16 @@ fn eval_view_table(
     let Some(table) = result else {
         return internal("view body without a trailing table expression");
     };
-    Ok(expect_table(table)?.canonical())
+    let table = expect_table(table)?.canonical();
+    // The checker discharges every `!` before a row is built (ADR 0056
+    // decision 5); this keeps a failed value out of storage if it did not.
+    if table.rows.iter().flatten().any(|v| *v == Value::Invalid) {
+        return internal(format!(
+            "view `{}` computed an invalid value the checker should have rejected",
+            plan.name
+        ));
+    }
+    Ok(table)
 }
 
 /// Reorder a table's rows into the plan's output column order.  The checker
@@ -875,6 +885,62 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_lifts_wins_over_absence_and_discharges() {
+        // ADR 0056 at runtime, over a whole `x`, a fractional one (the
+        // exact cast fails), and a missing one.
+        let whole = "cast[int!, exact] r.x";
+        let rows = eval_over(
+            r#"
+                unit K { id: text }
+                store levels { unit { K } attr { x: real? } }
+            "#,
+            &format!(
+                r#"view states {{
+                     levels |> flat_map |_, r| (
+                       .absent = ({whole}) is missing,
+                       .failed = ({whole}) is invalid,
+                       .lifted = ({whole} + 1) !! -1,
+                       .kept = ({whole} ?? -2) !! -1,
+                       .wins = (({whole} + cast[int!, exact] 0.5) !! -1) ?? -2,
+                       .declared = (if (r.x ?? 0.0) > 2.2 then invalid else 7) !! -1
+                     )
+                   }}"#
+            ),
+            &[(
+                "levels",
+                vec![
+                    vec![Value::Text("a".into()), Value::Real(2.0)],
+                    vec![Value::Text("b".into()), Value::Real(2.5)],
+                    vec![Value::Text("c".into()), Value::Missing],
+                ],
+            )],
+        );
+        // By name: absent, declared, failed, kept, lifted, wins.
+        let row = |id: &str, absent, declared, failed, kept, lifted: Value| {
+            vec![
+                Value::Text(id.into()),
+                Value::Bool(absent),
+                Value::Int(declared),
+                Value::Bool(failed),
+                Value::Int(kept),
+                lifted,
+                // A failed operand beside a missing one is a failure.
+                Value::Int(-1),
+            ]
+        };
+        assert_eq!(
+            rows,
+            vec![
+                row("a", false, 7, false, 2, Value::Int(3)),
+                // `??` left the failure failed, and `!!` took it.
+                row("b", false, -1, true, -1, Value::Int(-1)),
+                // `!!` left the absence absent.
+                row("c", true, 7, false, -2, Value::Missing),
+            ]
+        );
+    }
+
+    #[test]
     fn cast_lifts_over_a_missing_value() {
         // Regression: the conversion (then `to_real`) was already lifted in
         // the checker, but the evaluator crashed on a missing operand before
@@ -929,11 +995,11 @@ mod tests {
     }
 
     #[test]
-    fn cast_exact_is_missing_unless_whole() {
+    fn cast_exact_is_invalid_unless_whole() {
         assert_eq!(real_to_int(4.0, CastMode::Exact), Ok(Value::Int(4)));
         assert_eq!(real_to_int(-0.0, CastMode::Exact), Ok(Value::Int(0)));
         for x in [4.5, f64::NAN, f64::INFINITY, 1e300] {
-            assert_eq!(real_to_int(x, CastMode::Exact), Ok(Value::Missing), "{x}");
+            assert_eq!(real_to_int(x, CastMode::Exact), Ok(Value::Invalid), "{x}");
         }
     }
 
@@ -958,7 +1024,8 @@ mod tests {
     #[test]
     fn cast_evaluates_in_a_view() {
         // End to end: the parsed brackets reach the evaluator, a fallible
-        // cast yields missing, and a total one an int.
+        // cast fails and is discharged into a missing value, and a total
+        // one yields an int.
         let rows = eval_over(
             r#"
                 unit K { id: text }
@@ -966,7 +1033,7 @@ mod tests {
             "#,
             r#"view ints {
                  levels |> flat_map |_, r| (
-                   .exact = cast[int?, exact] r.x,
+                   .exact = cast[int!, exact] r.x !! missing,
                    .half  = r.x |> cast[int, round],
                    .even  = cast[int, round_even] r.x,
                    .back  = cast[real] (cast[int, floor] r.x)
@@ -1235,7 +1302,7 @@ mod tests {
                  machines |> assume { complete } |> map_bags |_, b| (
                    .n = #b,
                    .known = bag.count_known b.last_service,
-                   .spelled = fold `+` (|r| if r.last_service is known then 1 else 0) b)
+                   .spelled = fold `+` (|r| if r.last_service is missing then 0 else 1) b)
                }"#,
             vec![
                 machine("m1", "operational", 10, None),
@@ -1265,7 +1332,7 @@ mod tests {
                  let doubled = machines |> flat_map |_, r| (r, r) |> assume { complete };
                  doubled |> map_bags |_, b| (
                    .long = bag.count_if (|h| h > 20) b.hours,
-                   .serviced = bag.count_if (|r| r.last_service is known) b,
+                   .serviced = bag.count_if (|r| not (r.last_service is missing)) b,
                    .long_true = bag.count_true (map (|h| h > 20) b.hours),
                    .spelled = fold `+` (|h| if h > 20 then 1 else 0) b.hours)
                }"#,

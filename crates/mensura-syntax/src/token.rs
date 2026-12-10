@@ -70,6 +70,11 @@ pub enum TokenKind {
     /// two optional markers (`parse_type` takes at most one `?`, so `T??`
     /// was already unparseable).
     QuestionQuestion,
+    /// `!`, the failure marker on a type (ADR 0056 decision 1).
+    Bang,
+    /// `!!`, the failure discharge (ADR 0056 decision 3).  Maximal-munch,
+    /// as `??` is: two adjacent `!` are always the operator.
+    BangBang,
     At,
     /// `#`, the cardinality prefix (ADR 0031, Decision 9).  Free as a token:
     /// comments are `//`.

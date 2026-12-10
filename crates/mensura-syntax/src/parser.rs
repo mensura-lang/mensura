@@ -10,7 +10,9 @@ use crate::ast::{
     LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
     ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
-use crate::expr::{BinOp, Block, Expr, ExprKind, Presence, RecordField, RecordItem, Stmt, UnOp};
+use crate::expr::{
+    BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, UnOp,
+};
 use crate::token::{Span, Token, TokenKind};
 
 /// A parse failure, located by a source span.
@@ -94,17 +96,7 @@ pub fn parse_expr(tokens: &[Token]) -> Result<Expr, ParseError> {
 fn is_expr_reserved(word: &str) -> bool {
     matches!(
         word,
-        "or" | "and"
-            | "not"
-            | "in"
-            | "is"
-            | "known"
-            | "missing"
-            | "if"
-            | "then"
-            | "else"
-            | "let"
-            | "assert"
+        "or" | "and" | "not" | "in" | "is" | "if" | "then" | "else" | "let" | "assert"
     )
 }
 
@@ -169,12 +161,12 @@ impl<'a> Parser<'a> {
     }
 
     /// An identifier that names a `let` binding: like [`Parser::expect_ident`],
-    /// but a reserved word is rejected (a value named `let` or `known` could
-    /// never be referenced; `docs/language/04-grammar.md`, "Reserved words in
-    /// expressions").
+    /// but a reserved word is rejected (a value named `let` or `missing`
+    /// could never be referenced; `docs/language/04-grammar.md`, "Reserved
+    /// words in expressions").
     fn expect_binder(&mut self, what: &str) -> Result<Ident, ParseError> {
         if let TokenKind::Ident(name) = self.cur_kind()
-            && is_expr_reserved(name)
+            && (is_expr_reserved(name) || matches!(name.as_str(), "missing" | "invalid"))
         {
             return Err(self.error(format!(
                 "`{name}` is a reserved word and cannot name a binding"
@@ -775,6 +767,16 @@ impl<'a> Parser<'a> {
             ty.optional = Some(q);
             ty.span = Span::new(ty.span.start, q.end);
         }
+        // The failure marker (ADR 0056 decision 1), after the `?`: `T?!`.
+        if self.check(&TokenKind::Bang) {
+            let bang = self.cur_span();
+            self.pos += 1;
+            ty.failing = Some(bang);
+            ty.span = Span::new(ty.span.start, bang.end);
+            if self.check(&TokenKind::Question) {
+                return Err(self.error("the markers are written `?!`, not `!?`"));
+            }
+        }
         Ok(ty)
     }
 
@@ -797,6 +799,7 @@ impl<'a> Parser<'a> {
             lhs = TypeExpr {
                 kind,
                 optional: None,
+                failing: None,
                 span,
             };
         }
@@ -825,6 +828,7 @@ impl<'a> Parser<'a> {
         Ok(TypeExpr {
             kind: TypeKind::Pow(Box::new(base), exp),
             optional: None,
+            failing: None,
             span,
         })
     }
@@ -853,6 +857,7 @@ impl<'a> Parser<'a> {
                     backing,
                 },
                 optional: None,
+                failing: None,
                 span: Span::new(start, end),
             });
         }
@@ -862,6 +867,7 @@ impl<'a> Parser<'a> {
             span: name.span,
             kind: TypeKind::Named(name),
             optional: None,
+            failing: None,
         };
         if !self.eat(&TokenKind::LBracket) {
             return Ok(named);
@@ -876,6 +882,7 @@ impl<'a> Parser<'a> {
                 backing,
             },
             optional: None,
+            failing: None,
             span: Span::new(start, end),
         })
     }
@@ -989,14 +996,21 @@ impl<'a> Parser<'a> {
                 return Err(self.mixing_error(glue, "is"));
             }
             self.bump_keyword();
-            let pres = if self.at_keyword("known") {
-                self.bump_keyword();
-                Presence::Known
-            } else if self.at_keyword("missing") {
+            let pres = if self.at_keyword("missing") {
                 self.bump_keyword();
                 Presence::Missing
+            } else if self.at_keyword("invalid") {
+                self.bump_keyword();
+                Presence::Invalid
+            } else if self.at_keyword("known") {
+                // Removed with ADR 0056: with three states, "known" no
+                // longer names one test.
+                return Err(self.error(
+                    "`is known` was removed: write `not (x is missing)`, and \
+                     `not (x is invalid)` for a value that may have failed",
+                ));
             } else {
-                return Err(self.error("expected `known` or `missing` after `is`"));
+                return Err(self.error("expected `missing` or `invalid` after `is`"));
             };
             let end = self.tokens[self.pos - 1].span.end;
             let span = Span::new(lhs.span.start, end);
@@ -1058,7 +1072,7 @@ impl<'a> Parser<'a> {
         if let Some((_, other)) = self.glue_op() {
             return Err(self.mixing_error(spelling, other));
         }
-        let expr = if op == BinOp::Coalesce {
+        let expr = if matches!(op, BinOp::Coalesce | BinOp::Recover) {
             let mut rev = operands.into_iter().rev();
             let mut acc = rev.next().expect("the chain holds at least the lhs");
             for operand in rev {
@@ -1080,6 +1094,7 @@ impl<'a> Parser<'a> {
     fn glue_op(&self) -> Option<(BinOp, &'static str)> {
         match self.cur_kind() {
             TokenKind::QuestionQuestion => Some((BinOp::Coalesce, "??")),
+            TokenKind::BangBang => Some((BinOp::Recover, "!!")),
             TokenKind::LtLt => Some((BinOp::Min, "<<")),
             TokenKind::GtGt => Some((BinOp::Max, ">>")),
             TokenKind::LtColon => Some((BinOp::KeepLeft, "<:")),
@@ -1269,6 +1284,10 @@ impl<'a> Parser<'a> {
                 let kind = match s.as_str() {
                     "true" => ExprKind::Bool(true),
                     "false" => ExprKind::Bool(false),
+                    // ADR 0056 decision 9: reserved in value position, as
+                    // `true` and `false` are.
+                    "missing" => ExprKind::Marker(Marker::Missing),
+                    "invalid" => ExprKind::Marker(Marker::Invalid),
                     _ => ExprKind::Name(s),
                 };
                 self.pos += 1;
@@ -2112,7 +2131,7 @@ mod tests {
             ),
             (
                 "reserved word as a local name",
-                "view v { let known = 1; known }",
+                "view v { let missing = 1; missing }",
                 "reserved word",
             ),
             // With `let`/`assert` reserved in expressions, a forgotten `;`
@@ -2376,12 +2395,12 @@ mod tests {
         // The expression operators (`or`, `and`, `not`, `is`, `known`,
         // `missing`) and the statement keywords (`let`, `assert`) are recorded
         // like the declaration keywords, so a highlighter colors them.
-        let src = "view v { let t = (a and b) or not c; assert t is known; assert c is missing }";
+        let src = "view v { let t = (a and b) or not c; assert t is invalid; assert c is missing }";
         let tokens = tokenize(src).expect("should lex");
         let parsed = parse_with_meta(&tokens).expect("should parse");
         let words: Vec<&str> = parsed.keyword_spans.iter().map(|s| s.slice(src)).collect();
         for kw in [
-            "let", "and", "or", "not", "assert", "is", "known", "missing",
+            "let", "and", "or", "not", "assert", "is", "invalid", "missing",
         ] {
             assert!(
                 words.contains(&kw),
@@ -2423,16 +2442,19 @@ mod tests {
             ExprKind::Float(f) => f.to_string(),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Marker(Marker::Missing) => "missing".to_string(),
+            ExprKind::Marker(Marker::Invalid) => "invalid".to_string(),
             ExprKind::Name(s) => s.clone(),
             ExprKind::Combiner(s) => format!("`{s}`"),
             ExprKind::TypeApp { head, args } => {
                 let args: Vec<String> = args
                     .iter()
                     .map(|t| match &t.kind {
-                        crate::ast::TypeKind::Named(n) if t.optional.is_some() => {
-                            format!("{}?", n.name)
+                        crate::ast::TypeKind::Named(n) => {
+                            let optional = if t.is_optional() { "?" } else { "" };
+                            let failing = if t.is_failing() { "!" } else { "" };
+                            format!("{}{optional}{failing}", n.name)
                         }
-                        crate::ast::TypeKind::Named(n) => n.name.clone(),
                         _ => "<type>".to_string(),
                     })
                     .collect();
@@ -2461,6 +2483,7 @@ mod tests {
                     BinOp::Ge => ">=",
                     BinOp::In => "in",
                     BinOp::Coalesce => "??",
+                    BinOp::Recover => "!!",
                     BinOp::Min => "<<",
                     BinOp::Max => ">>",
                     BinOp::KeepLeft => "<:",
@@ -2475,8 +2498,8 @@ mod tests {
             }
             ExprKind::Presence(x, p) => {
                 let p = match p {
-                    Presence::Known => "known",
                     Presence::Missing => "missing",
+                    Presence::Invalid => "invalid",
                 };
                 format!("(is-{p} {})", sexpr(x))
             }
@@ -2581,7 +2604,12 @@ mod tests {
     fn glue_meeting_a_comparison_needs_parens() {
         // ADR 0040, Decision 3: no rank against the comparisons or `is`,
         // on either side.
-        for src in ["a ?? b < c", "a < b ?? c", "a << b < c", "a ?? b is known"] {
+        for src in [
+            "a ?? b < c",
+            "a < b ?? c",
+            "a << b < c",
+            "a ?? b is missing",
+        ] {
             let err = expr_err(src);
             assert!(err.message.contains("mixing"), "{src}: {}", err.message);
         }
@@ -2591,7 +2619,7 @@ mod tests {
         // Parenthesized, both readings are available.
         assert_eq!(sexpr(&expr("(a ?? b) < c")), "(< (?? a b) c)");
         assert_eq!(sexpr(&expr("(a < b) ?? false")), "(?? (< a b) false)");
-        assert_eq!(sexpr(&expr("(a ?? b) is known")), "(is-known (?? a b))");
+        assert_eq!(sexpr(&expr("(a ?? b) is missing")), "(is-missing (?? a b))");
     }
 
     #[test]
@@ -2730,10 +2758,32 @@ mod tests {
 
     #[test]
     fn presence_tests() {
-        assert_eq!(sexpr(&expr("r.rul is known")), "(is-known (. r rul))");
+        assert_eq!(sexpr(&expr("r.rul is invalid")), "(is-invalid (. r rul))");
         assert_eq!(sexpr(&expr("x is missing")), "(is-missing x)");
         let err = expr_err("x is whatever");
-        assert!(err.message.contains("`known` or `missing`"));
+        assert!(err.message.contains("`missing` or `invalid`"));
+        // ADR 0056 removed the third test.
+        assert!(expr_err("x is known").message.contains("was removed"));
+    }
+
+    // ADR 0056: the failure discharge, the two literals, and the marker.
+    #[test]
+    fn failure_discharge_and_literals() {
+        // `!!` chains to the right, as `??` does.
+        assert_eq!(sexpr(&expr("a !! b !! c")), "(!! a (!! b c))");
+        assert_eq!(sexpr(&expr("a / b !! missing")), "(!! (/ a b) missing)");
+        assert_eq!(sexpr(&expr("(x ?? 0.0) !! 1.0")), "(!! (?? x 0) 1)");
+        assert_eq!(sexpr(&expr("if a then b else invalid")), "(if a b invalid)");
+        // The two discharges have no rank against each other.
+        for src in ["x ?? 0.0 !! 1.0", "x !! 1.0 ?? 0.0", "a !! b < c"] {
+            assert!(expr_err(src).message.contains("needs parentheses"), "{src}");
+        }
+        // The markers on a type are written in one order.
+        assert_eq!(
+            sexpr(&expr("cast[int!, exact] x")),
+            "(app cast[int! exact] x)"
+        );
+        assert!(expr_err("cast[int!?, exact] x").message.contains("`?!`"));
     }
 
     #[test]

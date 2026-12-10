@@ -220,7 +220,15 @@ fn check_join_key(
                     span,
                 ))
             }
-            Some(_) if *opt == Optionality::Optional => errs.push(te(
+            // ADR 0056 decision 5: a failure is no key.
+            Some(_) if opt.may_fail() => errs.push(te(
+                format!(
+                    "`{path}` of the key record may be invalid, and a failure \
+                     is no key; discharge it with `!!` before the lookup"
+                ),
+                span,
+            )),
+            Some(_) if opt.may_be_missing() => errs.push(te(
                 format!(
                     "`{path}` of the key record may be missing, and a missing value \
                      matches nothing; discharge it with `??` before the lookup"

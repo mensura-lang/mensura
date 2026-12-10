@@ -200,6 +200,11 @@ mensura/
   pure function from files to exported tables, the shape a local user,
   an agent harness, and a playground share.  Column templates wait for
   ADR 0057's `parse`.
+- **The failure marker is implemented in part** (ADR 0056, accepted):
+  `T!`, `!!`, `is invalid`, and the literals `missing` and `invalid`,
+  with the exact cast as the one operation that fails.  Division and
+  power stay evaluation errors until the non-zero and non-negative facts
+  are proved in `formal/`, and the `stats` module follows them.
 - **Design docs still to write** (each ahead of its milestone, per specs
   first): incremental refresh (`on_change`, the changelog, the plan IR,
   and the DBSP lowering) and the sampling qualifier that per-window
@@ -415,7 +420,7 @@ computes.
   input requirements.
 - Validation strategies (k-fold, stratified, temporal, grouped), each with a
   disjointness proof; feature/label separation via shapes and lineage;
-  censoring via `is known`.
+  censoring via `is missing`.
 - A showcase suite in which leakage, the wrong CV on temporal data, unit
   mismatch, and group leak are each a compile error.
 

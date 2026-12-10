@@ -434,10 +434,10 @@ mod tests {
 
     #[test]
     fn predicate_operators_color_as_keywords() {
-        // `is` and `known` are now recorded by the parser, so they color even
+        // `is` and `missing` are recorded by the parser, so they color even
         // though they are not declaration keywords.  `view` is a keyword too,
         // so there are at least three keyword spans.
-        let ks = kinds("view v { completeness_check { assert a is known } }");
+        let ks = kinds("view v { completeness_check { assert a is missing } }");
         assert!(ks.iter().filter(|&&k| k == HighlightKind::Keyword).count() >= 3);
     }
 

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Presence, UnOp, flatten_app};
+use mensura_syntax::{BinOp, Expr, ExprKind, Marker, Presence, UnOp, flatten_app};
 
 use crate::temporal;
 use crate::value::Value;
@@ -51,11 +51,16 @@ pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError
         },
         ExprKind::Unary(op, operand) => eval_unary(scope, *op, operand),
         ExprKind::Binary(op, lhs, rhs) => eval_binary(scope, *op, lhs, rhs),
+        // ADR 0056 decision 9.
+        ExprKind::Marker(Marker::Missing) => Ok(RtVal::V(Value::Missing)),
+        ExprKind::Marker(Marker::Invalid) => Ok(RtVal::V(Value::Invalid)),
+        // Each test asks about one state (ADR 0056 decision 4): a failed
+        // value is not missing, and a missing one is not invalid.
         ExprKind::Presence(base, presence) => {
-            let missing = matches!(eval_value(scope, base)?, Value::Missing);
+            let value = eval_value(scope, base)?;
             Ok(RtVal::V(Value::Bool(match presence {
-                Presence::Known => !missing,
-                Presence::Missing => missing,
+                Presence::Missing => matches!(value, Value::Missing),
+                Presence::Invalid => matches!(value, Value::Invalid),
             })))
         }
         ExprKind::If { cond, then, els } => {
@@ -262,8 +267,10 @@ fn eval_unary(scope: &Scope, op: UnOp, operand: &Expr) -> Result<RtVal, EvalErro
     }
     let v = eval_value(scope, operand)?;
     let out = match (op, v) {
-        // Absence absorbs through the unary operators too (ADR 0039).
+        // Absence absorbs through the unary operators too (ADR 0039), and
+        // so does failure (ADR 0056).
         (_, Value::Missing) => Value::Missing,
+        (_, Value::Invalid) => Value::Invalid,
         (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
         (UnOp::Neg, Value::Int(i)) => Value::Int(match i.checked_neg() {
             Some(n) => n,
@@ -291,8 +298,17 @@ fn eval_binary(scope: &Scope, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<RtVal
     // missing, not false (three-valued logic was rejected), and evaluating
     // the discarded side is the tacks' precedent anyway.  `??` is the one
     // exception, being the discharge itself.
-    if op != BinOp::Coalesce && (matches!(a, Value::Missing) || matches!(b, Value::Missing)) {
-        return Ok(RtVal::V(Value::Missing));
+    //
+    // Failure lifts the same way and wins over absence (ADR 0056
+    // decision 2): failed when any operand failed, otherwise missing when
+    // any is missing.  `!!` is its discharge.
+    if !matches!(op, BinOp::Coalesce | BinOp::Recover) {
+        if matches!(a, Value::Invalid) || matches!(b, Value::Invalid) {
+            return Ok(RtVal::V(Value::Invalid));
+        }
+        if matches!(a, Value::Missing) || matches!(b, Value::Missing) {
+            return Ok(RtVal::V(Value::Missing));
+        }
     }
     let out = match op {
         BinOp::And | BinOp::Or => match (&a, &b) {
@@ -335,8 +351,18 @@ fn eval_binary(scope: &Scope, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<RtVal
         // Both operands are evaluated, like the tacks: the default is
         // ordinarily a literal, and a diagnostic in a computed one should
         // surface whether or not this row needed it.
+        // A failed left operand is neither: `??` leaves it failed.
         BinOp::Coalesce => {
             if matches!(a, Value::Missing) {
+                b
+            } else {
+                a
+            }
+        }
+        // `!!` (ADR 0056 decision 3): the value unless it failed, the
+        // default then.  It leaves an absence absent.
+        BinOp::Recover => {
+            if matches!(a, Value::Invalid) {
                 b
             } else {
                 a

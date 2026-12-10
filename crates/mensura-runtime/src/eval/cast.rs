@@ -23,7 +23,7 @@ pub(super) enum CastMode {
     Round,
     /// Nearest, ties to even: `2.5` is `2`, `0.5` is `0`.
     RoundEven,
-    /// The value itself when whole, missing otherwise (`cast[int?, exact]`).
+    /// The value itself when whole, invalid otherwise (`cast[int!, exact]`).
     Exact,
 }
 
@@ -73,6 +73,7 @@ pub(super) fn cast_spec(head: &Expr) -> Option<CastSpec> {
 pub(super) fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
     match (spec.target, v) {
         (_, Value::Missing) => Ok(Value::Missing),
+        (_, Value::Invalid) => Ok(Value::Invalid),
         // Exact up to 2^53; beyond it the nearest representable real.
         (CastTarget::Real, Value::Int(i)) => Ok(Value::Real(i as f64)),
         (CastTarget::Int, Value::Real(x)) => match spec.mode {
@@ -86,7 +87,7 @@ pub(super) fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
 /// `real` to `int` under a mode (ADR 0053, Decision 3).  A rounded value
 /// outside the `int` range (or a non-finite one) is an evaluation error;
 /// under `exact` anything that is not a whole, representable `int` is
-/// missing instead, since that cast is typed `int?`.
+/// invalid instead, since that cast is typed `int!` (ADR 0056).
 pub(super) fn real_to_int(x: f64, mode: CastMode) -> Result<Value, EvalError> {
     // `i64` spans [-2^63, 2^63); both bounds are exact in `f64`.  A NaN
     // fails both comparisons.
@@ -102,7 +103,7 @@ pub(super) fn real_to_int(x: f64, mode: CastMode) -> Result<Value, EvalError> {
         CastMode::RoundEven => x.round_ties_even(),
         CastMode::Exact => {
             if x.fract() != 0.0 || !in_range(x) {
-                return Ok(Value::Missing);
+                return Ok(Value::Invalid);
             }
             x
         }

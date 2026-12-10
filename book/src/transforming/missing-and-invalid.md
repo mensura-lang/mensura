@@ -1,0 +1,113 @@
+# Missing and invalid values
+
+A value in a row can be in one of three states.  It can be an ordinary
+value.  It can be **missing**: nothing was recorded.  Or it can be
+**invalid**: something was computed, and the computation had no answer.  A
+spreadsheet shows the same difference as a blank cell and `#VALUE!`.
+
+Mensura tracks both in the type, with two markers after it:
+
+| type  | the value is                     |
+| ---   | ---                              |
+| `T`   | always a value                   |
+| `T?`  | a value, or missing              |
+| `T!`  | a value, or invalid              |
+| `T?!` | a value, missing, or invalid     |
+
+You write `?` on an attribute that may be missing ([Stores and
+attributes](../modelling/stores.md)).  You never declare a `!`: it appears
+on the result of an operation that can fail, and it must be gone before
+the value becomes a column.
+
+```mensura
+{{#include ../examples/missing-and-invalid.mensura}}
+```
+
+## Both flow through operators
+
+An operator applied to a value that may be missing gives a result that may
+be missing, so `r.level - r.previous` is a `real?`.  The same holds for a
+value that may be invalid.  When one operand is invalid and another is
+missing, the result is invalid.
+
+Nothing is skipped or guessed along the way.  The marker stays on the type
+until the program says what to do about it.
+
+## Giving a default: `??` and `!!`
+
+`x ?? d` is `x`, or `d` when `x` is missing.  `x !! d` is `x`, or `d` when
+`x` is invalid.  The default has the type of `x`, the unit of a quantity
+included, so a temperature takes `?? 0.0 * kelvin`, not `?? 0`.
+
+Each one handles its own state only.  `??` leaves an invalid value
+invalid, and `!!` leaves a missing value missing.  For a value that may
+be both, write both, with parentheses: `(x ?? 0) !! 0`.  The checker asks
+for the parentheses, because the two operators have no order between
+them.
+
+## The literals `missing` and `invalid`
+
+`missing` is the missing value and `invalid` is the invalid one.
+
+- `x !! missing` turns a failure into a missing value, which a column can
+  hold.  In the example, `whole_level` is an `int?`.
+- `if r.age_days >= 0 then r.age_days else invalid` declares a failure of
+  your own: a rule of the domain that a value must pass.
+
+A literal has no type by itself.  It takes the type of the value beside
+it: the left side of `??` or `!!`, or the other branch of an `if`.
+Anywhere else the checker rejects it, and it also rejects `x ?? missing`
+and `x !! invalid`, which would change nothing.
+
+## Testing: `is missing` and `is invalid`
+
+`x is missing` and `x is invalid` are always `true` or `false`, never
+missing themselves.  Each asks about one state: an invalid value is not
+missing, and a missing value is not invalid.  A value that is present is
+`not (x is missing)`.
+
+A test does not change the type of `x` in the branch it guards.  After
+`if x is invalid then ... else ...`, the `else` branch still sees a value
+that may be invalid, and still discharges it with `!!`, as `whole_only`
+does in the example.
+
+## Where a marker must be gone
+
+A decision needs an answer for every row, so these positions accept
+neither marker:
+
+- the condition of an `if`,
+- the values a reduction such as `bag.sum` adds up,
+- a key: the key of a table, the order of a window, the key of a `lookup`.
+
+For a condition, say what the unusual case decides: `(r.level >
+r.previous) ?? false`.
+
+An invalid value has one more rule: **it is never a column**.  No store,
+registry, or view holds one, at any step of a pipeline.  Discharge it in
+the same expression, with `!!`, or drop the row with an `if` around it.  A
+missing value, in contrast, is stored as it is.
+
+## What can be invalid
+
+Two things produce an invalid value:
+
+- the exact conversion `cast[int!, exact] x`, when `x` is not a whole
+  number ([Scalar types](../modelling/scalar-types.md));
+- the literal `invalid`.
+
+Arithmetic with no finite answer, such as a division by zero, stops the
+run with an error instead ([Reals are
+finite](../modelling/scalar-types.md#reals-are-finite)).
+
+## Errors you may see
+
+- `` `n` may be invalid, and a failure is never a column ``: add `!! d`
+  with a default, or `!! missing` to store the value as missing.
+- `` an `if` condition may be invalid ``: add `!! true` or `!! false` to
+  the condition, in parentheses.
+- `` an `if` condition may be missing ``: add `?? true` or `?? false`.
+- ``mixing `??` with `!!` needs parentheses``: write `(x ?? a) !! b`.
+- `` `invalid` has no type here ``: use it as the default of `!!` or as a
+  branch of an `if` whose other branch is a value.
+- `` `is known` was removed ``: write `not (x is missing)`.

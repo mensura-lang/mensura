@@ -522,6 +522,7 @@ fn walk(param: &str, expr: &Expr, key: &[String], reads: &mut BTreeSet<String>) 
         | ExprKind::Float(_)
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
+        | ExprKind::Marker(_)
         | ExprKind::Name(_)
         | ExprKind::Combiner(_)
         | ExprKind::TypeApp { .. } => {}

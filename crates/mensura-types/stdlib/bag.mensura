@@ -34,6 +34,6 @@ let min   { fold `<<` (|v| v) }
 let max   { fold `>>` (|v| v) }
 let any   { fold `or`  (|v| v) }
 let all   { fold `and` (|v| v) }
-let count_known { fold `+`  (|v| if v is known then 1 else 0) }
+let count_known { fold `+`  (|v| if v is missing then 0 else 1) }
 let count_if    { |p| fold `+` (|v| if p v then 1 else 0) }
 let count_true  { count_if (|v| v) }

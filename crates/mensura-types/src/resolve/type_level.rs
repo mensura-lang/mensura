@@ -129,6 +129,17 @@ pub(super) fn resolve_type(
     // Resolve only the base type here; optionality (`?`) is read from the
     // `TypeExpr` by the caller, which knows the column's role (an key field
     // may not be optional; ADR 0010).
+    //
+    // Every caller resolves a declared type (a store, registry, or shape
+    // field, a const ascription), and none of those holds a failure
+    // (ADR 0056 decision 5).
+    if let Some(bang) = ty.failing {
+        return Err(ResolveError::new(
+            "a declared type takes no `!`: a failure lives only inside an \
+             expression and is never stored",
+            bang,
+        ));
+    }
     let env = TlEnv {
         units,
         enums,

@@ -1,0 +1,37 @@
+unit Sensor {
+  id: text
+}
+
+store readings {
+  unit { Sensor }
+  attr {
+    level: real
+    previous: real?
+    age_days: int
+  }
+}
+
+view cleaned {
+  readings
+    |> flat_map |_, r| (
+         // `previous` may be missing, so the difference may be too.
+         .change = r.level - r.previous,
+         // A missing value becomes a default with `??`.
+         .change_or_zero = (r.level - r.previous) ?? 0.0,
+         // The exact cast fails on `2.5`; `!!` says what to store then.
+         .whole_level = cast[int!, exact] r.level !! missing,
+         // A rule of the domain: a negative age is not a value.
+         .age = (if r.age_days >= 0 then r.age_days else invalid) !! missing,
+         // Each test asks about one state.
+         .no_previous = r.previous is missing,
+         .not_whole = (cast[int!, exact] r.level) is invalid
+       )
+}
+
+view whole_only {
+  // Drop the rows whose level is not a whole number.
+  readings
+    |> flat_map |_, r|
+         if (cast[int!, exact] r.level) is invalid then ()
+         else (.level = cast[int!, exact] r.level !! 0)
+}

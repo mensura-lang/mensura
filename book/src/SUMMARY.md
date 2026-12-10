@@ -25,6 +25,7 @@
 # Transforming data
 
 - [Views](transforming/views.md)
+- [Missing and invalid values](transforming/missing-and-invalid.md)
 - [Descriptive statistics](transforming/statistics.md)
 - [Reshaping rows with flat_map](transforming/flat-map.md)
 - [Pivoting and unpivoting](transforming/pivot.md)

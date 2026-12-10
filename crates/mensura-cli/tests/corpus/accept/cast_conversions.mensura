@@ -1,7 +1,9 @@
 // Accepted: the closed conversion table of `cast` (ADR 0053).  `int` to
 // `real` is total and takes no mode; `real` to `int` names its rounding
-// mode; `exact` can fail, so its target is `int?`.  An optional operand
-// lifts, a bag lifts element-wise, and the pipe form is the same cast.
+// mode; `exact` can fail, so its target is `int!` (ADR 0056) and the view
+// discharges the failure before the value is a column.  An optional
+// operand lifts, a bag lifts element-wise, and the pipe form is the same
+// cast.
 import bag
 
 unit Machine {
@@ -26,7 +28,8 @@ view converted {
          .toward_zero = cast[int, trunc] r.load,
          .nearest = r.load |> cast[int, round],
          .nearest_even = cast[int, round_even] r.load,
-         .whole = cast[int?, exact] r.load,
+         .whole = cast[int!, exact] r.load !! missing,
+         .spare_or_zero = (cast[int!, exact] r.spare !! 0) ?? 0,
          .spare_whole = cast[int, round] r.spare
        )
 }

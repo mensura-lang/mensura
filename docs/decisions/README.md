@@ -50,7 +50,7 @@ both rows.
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
 | 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
-| 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries per 0056 (proposed) |
+| 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries and `is known` is removed per 0056 |
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
@@ -64,9 +64,9 @@ both rows.
 | 0050 | Named `partition`s with a flow between parts; a view is in a part | Accepted |
 | 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
 | 0052 | `#` counts the fiber only; `bag.count_known` counts present values | Accepted |
-| 0053 | `cast[T] x`: one closed conversion table for numbers and time; retires `to_real` | Accepted; the exact cast is `int!` per 0056 (proposed) |
+| 0053 | `cast[T] x`: one closed conversion table for numbers and time; retires `to_real` | Accepted; the exact cast is `int!` per 0056 |
 | 0054 | Text is NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
-| 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Proposed; record `parse` per 0057 |
+| 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted, marker implemented, division and `stats` pending; record `parse` per 0057 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |

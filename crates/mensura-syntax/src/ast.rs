@@ -349,7 +349,11 @@ pub struct TypeExpr {
     /// the value is total (known in every observed row, the default).  Only
     /// the outermost type of a field carries it; nested nodes are `None`.
     pub optional: Option<Span>,
-    /// The source span of the whole type expression, covering the `?` if any.
+    /// The span of the trailing `!` failure marker, if present (ADR 0056):
+    /// the value may have failed.  Written after the `?`, as `T?!`.
+    pub failing: Option<Span>,
+    /// The source span of the whole type expression, covering the markers
+    /// if any.
     pub span: Span,
 }
 
@@ -383,6 +387,11 @@ impl TypeExpr {
     /// Whether the value may be missing (`?` was written).
     pub fn is_optional(&self) -> bool {
         self.optional.is_some()
+    }
+
+    /// Whether the value may have failed (`!` was written).
+    pub fn is_failing(&self) -> bool {
+        self.failing.is_some()
     }
 
     /// The lone identifier when this type is a plain named type

@@ -288,7 +288,7 @@ partial (ADR 0040; `06`, "Operators and precedence"; grammar in
 | `\|>` | left | the pipe; accepts anything |
 | `or`, `and` | left | one homogeneous level: a chain is one word |
 | `not` | prefix | sits below the comparisons |
-| `== != < <= > >=`, `in`, `is known`, `is missing` | non-assoc. | do not chain |
+| `== != < <= > >=`, `in`, `is missing`, `is invalid` | non-assoc. | do not chain |
 | `+ -` | left | |
 | `* /` | left | |
 | `-` (unary) | prefix | |
@@ -296,10 +296,11 @@ partial (ADR 0040; `06`, "Operators and precedence"; grammar in
 | application | left | juxtaposition |
 | `.` | postfix | member access, tightest |
 
-`??` (ADR 0039) and the tacks `<< >>`, `<: :>` (ADR 0031) are
+`??` (ADR 0039), `!!` (ADR 0056), and the tacks `<< >>`, `<: :>`
+(ADR 0031) are
 **unranked**, one level between the comparisons and `+ -`: operands are
-arithmetic-or-tighter, self-chains keep their associativity (`??`
-discharges right, a tack folds left), and meeting anything else, a
+arithmetic-or-tighter, self-chains keep their associativity (`??` and
+`!!` discharge right, a tack folds left), and meeting anything else, a
 different unranked operator, a comparison, `is`, or a logic word, is a
 parse error asking for parentheses.  In one breath: school math chains,
 one logic word chains, parenthesize the rest.
@@ -324,6 +325,10 @@ exactly when the (chained) default is.  The decision boundaries stay
 total: an `if` condition demands a total boolean (state the policy,
 `?? false`), a fold or scan accumulates total values, `in` requires a
 total bag, and keys are total (ADR 0010).
+
+The failure axis `!` lifts the same way (ADR 0056), and section 5.6 gives
+its rules: a failed operand makes the result failed, a failure wins over
+an absence, and the same boundaries demand a value free of `!`.
 
 The scalar domain also gates which operator applies, strictly and without
 coercion (ADR 0014): numeric `number` splits into `int` and `real`; `+ -`
@@ -363,26 +368,28 @@ A `real`-backed domain carries a dimension exponent vector, with bare
 
 Since nothing coerces, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result
-type, `?` included, over a closed table:
+type, the failure marker `!` included (ADR 0056), over a closed table:
 
 ```
 Gamma |- e : int    ==>  Gamma |- cast[real] e : real
 Gamma |- e : real   ==>  Gamma |- cast[int, m] e : int
                          m in { floor, ceil, trunc, round, round_even }
-Gamma |- e : real   ==>  Gamma |- cast[int?, exact] e : int?
+Gamma |- e : real   ==>  Gamma |- cast[int!, exact] e : int!
 ```
 
-The operand lifts: an optional operand makes the result optional, and a
+The operand lifts: an optional operand makes the result optional (so the
+exact cast of a `real?` is an `int?!`), and a
 bag operand converts element-wise to a bag.  Everything else is a type
-error with a pointer: a fallible row written without `?` (or a total row
-with one), a missing or inapplicable mode (the diagnostic lists the valid
+error with a pointer: a fallible row written without `!` (or a total row
+with one), a target with a `?`,
+a missing or inapplicable mode (the diagnostic lists the valid
 ones), a dimensioned operand or target (multiply or divide by a unit), a
 `text` operand or target (text is format and parse, not a cast),
 `bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
 Brackets are accepted on `cast` alone.  At evaluation, `round` is ties
 away from zero, `round_even` ties to even, and a rounded value outside
-the `int` range is an evaluation error; `exact` yields missing for any
-value that is not a whole, representable `int`.
+the `int` range is an evaluation error; `exact` yields the failed value
+for any value that is not a whole, representable `int`.
 
 ### 5.4  Bag reduction: many to one
 
@@ -553,7 +560,7 @@ reads a value: a row whose column is missing still counts, and it is always a
 dimensionless `int`.  Its operand is the fiber only (ADR 0052): `#b.x` is
 rejected, since projection keeps every row, and the count of present values
 is `bag.count_known b.x`, the fold
-`fold `+` (|v| if v is known then 1 else 0)` over the projection: a total
+`fold `+` (|v| if v is missing then 0 else 1)` over the projection: a total
 `int` whatever the column's optionality.  The count of values satisfying a
 predicate is `bag.count_if p`, `fold `+` (|v| if p v then 1 else 0)`, and
 `bag.count_true` is that count at `p = |v| v`, written as its own fold.
@@ -612,17 +619,66 @@ through it: it is the fiber's type, constructible only where groups are, it
 never enters a column, and it is not writable in type position.  Bare `b` in a
 value position is a type error, as it was when `b` was a record.
 
-### 5.6  `is known` and the `??` discharge
+### 5.6  The two markers, their tests, and their discharges
 
-`is missing` / `is known` apply to values only, lifted results included, and
-test the optional axis, returning a *total* boolean.  On a total value
-`is known` is always true.  They do **not** narrow: flow-sensitive narrowing
-is deferred (ADR 0039 alternative 4), and the way to make an optional value
-total is the `??` discharge: `e ?? d`, the present value or the default,
-same domain, dimension included; right-associative, so a chain discharges at
-its first present value and is total exactly when its final default is.
+A value type carries two independent markers (ADR 0039, ADR 0056): `?`,
+the value may be missing, and `!`, the value may have failed.  Write
+`T[m, f]` for `T` with the markers `m` and `f` each on or off, so that
+`T[on, off]` is `T?` and `T[on, on]` is `T?!`.  Every scalar operator
+joins the markers of its operands, each axis apart:
+
+```
+Gamma |- a : T[m1, f1]    Gamma |- b : T[m2, f2]    op defined on T
+-------------------------------------------------------------- (Lift)
+Gamma |- a op b : U[m1 or m2, f1 or f2]
+```
+
+At evaluation a failed operand makes the result failed, and otherwise a
+missing one makes it missing: failure wins.
+
+`is missing` and `is invalid` apply to values only, lifted results
+included, and return a *total* boolean.  Each tests one state, so a
+failed value is not missing and a missing one is not invalid.  They do
+**not** narrow: flow-sensitive narrowing is deferred (ADR 0039
+alternative 4).  The way to remove a marker is its discharge, and each
+discharge removes its own marker only:
+
+```
+Gamma |- e : T[m1, f1]    Gamma |- d : T[m2, f2]
+------------------------------------------------------ (Coalesce)
+Gamma |- e ?? d : T[m1 and m2, f1 or (m1 and f2)]
+
+Gamma |- e : T[m1, f1]    Gamma |- d : T[m2, f2]
+------------------------------------------------------ (Recover)
+Gamma |- e !! d : T[m1 or (f1 and m2), f1 and f2]
+```
+
+`e ?? d` is the present value or the default, and `e !! d` the value
+unless it failed and the default then; the default has the same domain,
+dimension included.  Both are right-associative, so a chain discharges at
+its first value and is free of the marker exactly when its final default
+is.  `??` leaves a failure failed and `!!` leaves an absence absent.  The
+default's markers arrive only where the default can: a total left operand
+makes the default of `??` unreachable.
+
+The literals `missing` and `invalid` have no type of their own
+(ADR 0056, Decision 9).  As the default of a discharge the literal takes
+the left operand's type, and as one branch of an `if` the other
+branch's, with `missing` typed `T?` and `invalid` typed `T!`.  Anywhere
+else, and as the default of the discharge of its own state, it is an
+error.
+
+`!` has no place outside an expression.  The condition of an `if`, the
+value of a fold or scan, an order key, a lookup key, and the bag of `in`
+demand a value free of `!`.  No column of any table has a `!`: the record
+of a `flat_map` or `map_bags` stage is rejected if a field may have
+failed, at every stage and not only the last, which is why the table
+model of section 3 has no failure qualifier.  A declared type takes no
+`!`, and a const expression has none.  The operations that produce a `!`
+today are the exact cast (section 5.3) and the literal `invalid`.
+
 Testing a *row* for absence (`card 0`) is not an expression-level operation
-for now (`06`, "Known and missing values").
+for now (`06`, "Missing and invalid values").
 
 ### 5.7  Enumerated values
 

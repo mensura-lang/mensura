@@ -1,6 +1,6 @@
 // Rejected at resolve (typing): `exact` fails on a value that is not
-// whole, so the cast's target must say so with `?`: `cast[int?, exact]`
-// (ADR 0053, Decision 2).
+// whole, so the cast's target must say so with `!`: `cast[int!, exact]`
+// (ADR 0053, Decision 2, as ADR 0056 amends it).
 unit Machine {
   id: text
 }

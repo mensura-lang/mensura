@@ -31,6 +31,10 @@ pub enum Value {
     /// out, so storage and the wire only ever see the variant text.
     OrderedEnum(OrderedEnum),
     Missing,
+    /// The failed value of ADR 0056: the runtime image of the `!` marker.
+    /// It exists only inside the evaluator: the checker discharges every
+    /// `!` before a row is built, so no row, storage, or wire value is it.
+    Invalid,
 }
 
 /// A variant of an `ordered` enum: the enum's variants in declaration order
@@ -82,6 +86,7 @@ impl Value {
             Value::Real(x) => x.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Missing => "(missing)".to_string(),
+            Value::Invalid => "(invalid)".to_string(),
         }
     }
 }

@@ -303,7 +303,10 @@ fn single_row_schema(
                     } => (ty, span),
                 };
                 match column_of(&ty) {
-                    Some((domain, opt)) => schema.push(RowColumn { name, domain, opt }),
+                    Some((domain, opt)) => {
+                        errs.extend(super::failing_column(&name, opt, value_span));
+                        schema.push(RowColumn { name, domain, opt })
+                    }
                     None => errs.push(te(
                         format!("field `{name}` is not a single value"),
                         value_span,
@@ -379,11 +382,7 @@ fn unify_row_schema(a: &RowSchema, b: &RowSchema, span: Span) -> Result<RowSchem
                 span,
             ));
         };
-        let opt = if ca.opt == Optionality::Optional || cb.opt == Optionality::Optional {
-            Optionality::Optional
-        } else {
-            Optionality::Total
-        };
+        let opt = ca.opt.join(cb.opt);
         merged.push(RowColumn {
             name: ca.name.clone(),
             domain: ca.domain.clone(),
@@ -398,7 +397,7 @@ fn schema_to_content(schema: RowSchema) -> (Vec<Column>, Totality) {
     let mut columns = Vec::with_capacity(schema.len());
     let mut totality = Totality::all_total();
     for c in schema {
-        if c.opt == Optionality::Optional {
+        if c.opt.may_be_missing() {
             totality.mark_optional(c.name.clone());
         }
         columns.push(Column {
