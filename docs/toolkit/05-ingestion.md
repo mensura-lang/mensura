@@ -52,13 +52,20 @@ The rules, all derived from the schema:
   `text`, `int`, `real`, `bool`, `date`, `instant`, an `enum`, or a
   dimensioned `D[real]`.  A value of the wrong shape is an error, not a
   coercion.
-  In particular **`int` does not widen to `real`**: a payload `300` for a
-  `temperature[real]` column is rejected and must be written `300.0`.
-  This is stricter than most JSON tooling, and deliberately so: ADR 0014
-  keeps the two domains apart in expressions, and a boundary that
-  silently widened would be the one place the distinction did not hold.
-  A JSON number counts as an `int` only when written with no fraction and
-  no exponent.
+  A string where a number is declared is rejected, and so is a number
+  with a fraction or an exponent for an `int` column.
+  **An integer-spelled number reads into a `real` column**
+  (`docs/decisions/0057-format-and-parse.md`, decision 8): the column
+  names the type, so `300` and `300.0` are the same value, and an
+  integer too large to be exact rounds to the nearest real, as `0.1`
+  does.  Programs are unaffected: there the spelling decides the type,
+  and ADR 0014 still forbids widening.
+- **One scalar grammar.**  A value that travels as text (a `date`, an
+  `instant`, an enum variant, a `text`) is read by the same definition
+  the lexer and command-line arguments use.  The grammar is
+  `mensura_syntax::scalar`; `mensura_runtime::scalar::parse_scalar`
+  dispatches it by column type, and is also what the batch loader reads
+  each cell with.
 - **Text is NFC**
   (`docs/decisions/0054-nfc-strings.md`).  Every `text` value, and
   every value naming an `enum` variant, is converted to NFC (the

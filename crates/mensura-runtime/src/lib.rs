@@ -10,6 +10,7 @@ pub mod backend;
 pub mod eval;
 pub mod fingerprint;
 pub mod ingest;
+pub mod scalar;
 pub mod sqlite;
 pub mod temporal;
 pub mod value;

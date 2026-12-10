@@ -71,6 +71,14 @@ point; private-use code points are assigned and accepted.  The pinned
 version is recorded in `docs/toolkit/05-ingestion.md`, whose decoder holds
 ingested strings to the same rule.
 
+A **number literal** follows the scalar grammar of
+`docs/decisions/0057-format-and-parse.md`, without a sign:
+`(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.  A fraction or an exponent
+makes it a `real` (`1.5`, `1e5`, `1.5e-3`); otherwise it is an `int`.  A
+leading zero (`007`) and a value too large for its type are lexical errors.
+`-3` is negation applied to `3`.  A dot or an `e` not followed by digits is
+not part of the number, so `r.x` and `1.id` keep their dot.
+
 `ident` below is a lexer `Ident` token (UAX#31 identifier); `string` is a
 string literal and `template` a backtick template token.  Punctuation tokens
 (`{`, `}`, `(`, `)`, `:`, `,`) are as the lexer produces them.
