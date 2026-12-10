@@ -32,7 +32,7 @@ unicode-xid = "0.2"
 # version, so both are pinned exactly: 0.1.24 and 1.1.0 are Unicode 16.0.0
 # (0.1.25 of unicode-normalization moves to 17.0.0).  Bump them together,
 # with `mensura_syntax::unicode::UNICODE_VERSION`.
-unicode-normalization = "=0.1.24"
+unicode-normalization = "=0.1.26"
 unicode-general-category = "=1.1.0"
 clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
