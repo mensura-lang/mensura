@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Lifts ADR 0039's deferred alternative 4 and ADR 0056's
+Accepted.  Lifts ADR 0039's deferred alternative 4 and ADR 0056's
 alternative 5.  Touches `06-expressions.md`, `09-typing-reference.md`,
 `expr_check` (`type_if`), the row-level `if` of a `flat_map` body
 (`pipe_check/rows.rs`), and the book page "Missing and invalid values".
@@ -90,13 +90,14 @@ row-level `if` already account for completeness.
 
 ### 5.  Formal backing
 
-Two facts, in `formal/`:
+Two facts, in `formal/Mensura/Expr/Missing.lean`:
 
-- **The expression rule.**  For `x : Option α`, the branch taken where
-  `x.isNone` is false receives `x = some v`; typing it with `x : α` is
-  the dependent elimination of `Option`.
-- **The filter rule.**  A multiset of rows filtered on "column `c` is
-  present" has `c` present in every row it keeps.
+- **The expression rule** (`narrowIf_eq`).  For `x : Option α`, the
+  branch taken where `x` is present receives its value; typing it with
+  `x : α` is the dependent elimination of `Option`.
+- **The filter rule** (`filter_isSome_present`).  A multiset of rows
+  filtered on "column `c` is present" has `c` present in every row it
+  keeps.
 
 The checker relies on nothing else: the column optionality of a
 `flat_map` output is computed from the row it forwards, so the table

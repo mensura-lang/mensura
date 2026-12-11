@@ -1,0 +1,36 @@
+// Accepted: a state test narrows the branch it guards (ADR 0059).  Each
+// view uses a narrowed value where only a total one is allowed (an `if`
+// condition), so it is rejected without narrowing.  `dropped` forwards the
+// row after the test, so its `last_service` column is total and the next
+// stage compares it bare.
+unit Machine {
+  id: text
+}
+
+store machines {
+  unit { Machine }
+  attr { last_service: int?  owner: text? }
+}
+
+view guarded {
+  machines
+    |> flat_map |_, r| (
+         .overdue = if r.last_service is missing then 1
+                    else if r.last_service < 2026 then 1 else 0
+       )
+}
+
+view both {
+  machines
+    |> flat_map |_, r| (
+         .flagged = if not (r.last_service is missing) and not (r.owner is missing)
+                    then (if r.last_service < 2026 and r.owner == "ops" then 1 else 0)
+                    else 0
+       )
+}
+
+view dropped {
+  machines
+    |> flat_map |_, r| if r.last_service is missing then () else r
+    |> flat_map |_, r| if r.last_service < 2026 then r else ()
+}
