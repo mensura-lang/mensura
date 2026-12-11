@@ -71,3 +71,4 @@ both rows.
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
+| 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Proposed; amends 0045, 0056, 0058 |
