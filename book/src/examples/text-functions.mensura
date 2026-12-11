@@ -1,0 +1,26 @@
+import unicode
+
+unit Ticket {
+  id: text
+}
+store tickets {
+  unit { Ticket }
+  attr {
+    subject: text
+    body: text
+  }
+}
+view triage {
+  tickets
+  |> flat_map |_, r| (
+       // Compare without case or stray spaces: "  Re: Refund " and
+       // "re: refund" give the same key.
+       .key = unicode.lower (unicode.trim r.subject),
+       .reply = unicode.starts_with "re:" (unicode.lower r.subject),
+       // The needle comes first, so the test reads as a predicate.
+       .refund = unicode.contains "refund" (unicode.lower r.body),
+       // A count says what it counts.
+       .size_bytes = unicode.byte_length r.body,
+       .size_chars = unicode.code_points r.body
+     )
+}

@@ -878,6 +878,7 @@ impl<'a> Evaluator<'a> {
         locals: &mut Vec<(String, ConstValue)>,
     ) -> Option<ConstValue> {
         use crate::math::{self, Outcome};
+        use crate::text;
         let mut values = Vec::new();
         for arg in args {
             values.push(self.eval_expr(arg, locals)?);
@@ -918,6 +919,29 @@ impl<'a> Evaluator<'a> {
             }
             (Builtin::Div, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::div(*a, *b)),
             (Builtin::Mod, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::modulo(*a, *b)),
+            // `unicode` (ADR 0061 decision 9) on constant text.
+            (Builtin::Lower, [ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Str(text::lower(x)))
+            }
+            (Builtin::Upper, [ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Str(text::upper(x)))
+            }
+            (Builtin::Trim, [ConstValue::Str(x)]) => Outcome::Value(ConstValue::Str(text::trim(x))),
+            (Builtin::Contains, [ConstValue::Str(n), ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Bool(text::contains(n, x)))
+            }
+            (Builtin::StartsWith, [ConstValue::Str(n), ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Bool(text::starts_with(n, x)))
+            }
+            (Builtin::EndsWith, [ConstValue::Str(n), ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Bool(text::ends_with(n, x)))
+            }
+            (Builtin::ByteLength, [ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Int(text::byte_length(x)))
+            }
+            (Builtin::CodePoints, [ConstValue::Str(x)]) => {
+                Outcome::Value(ConstValue::Int(text::code_points(x)))
+            }
             _ => {
                 let found: Vec<String> = values.iter().map(|v| v.describe()).collect();
                 return self.fail(

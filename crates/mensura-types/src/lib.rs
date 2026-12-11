@@ -5,6 +5,7 @@
 //! for what a store is and `docs/toolkit/03-storage-backend.md` for how a
 //! `Schema` becomes a table.
 
+pub mod calendar;
 mod consts;
 pub mod expr_check;
 mod lower;
@@ -19,6 +20,7 @@ pub mod resolve;
 mod suggest;
 pub mod table;
 pub mod temporal;
+pub mod text;
 pub mod units;
 
 pub use consts::{Scope, non_finite_reason};

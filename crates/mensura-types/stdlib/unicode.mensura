@@ -1,0 +1,39 @@
+// The `unicode` standard library: functions on text (ADR 0061).
+//
+// Every binding is a toolchain primitive, named here with a reserved `__`
+// name a program cannot spell; a program writes `unicode.lower`.
+//
+// Bundled with the toolchain: a bare `import unicode` resolves here and
+// only here (ADR 0027, Decision 6).  The oracle test in
+// `crates/mensura-types/src/modules.rs` (`unicode_matches_its_oracle`) pins
+// the exported names.
+//
+// Conventions, stated once:
+//
+// - **Text is NFC** (ADR 0054), compared by code point, and every text a
+//   function produces is NFC again.
+// - **Nothing reads a locale.**  The case mappings are Unicode's defaults,
+//   at the Unicode version the toolchain pins.
+// - **A count names its unit.**  There is no `length`: bytes, code points,
+//   and user-perceived characters all differ.
+// - **No concatenation here and no regular expressions**: joining texts
+//   is `format`'s (ADR 0057).
+
+// The default full case mappings: `upper "straße"` is `"STRASSE"`.
+let lower { __lower }
+let upper { __upper }
+
+// The text without `White_Space` at either end.
+let trim { __trim }
+
+// Tests on code points, the needle first so a test reads as a predicate:
+// `contains "error" r.message`.  A needle may match inside a combining
+// sequence: `contains "e" "é"` is false in NFC, but a decomposed accent
+// that NFC cannot compose stays a separate code point.
+let contains { __contains }
+let starts_with { __starts_with }
+let ends_with { __ends_with }
+
+// The length in UTF-8 bytes, and in code points.
+let byte_length { __byte_length }
+let code_points { __code_points }

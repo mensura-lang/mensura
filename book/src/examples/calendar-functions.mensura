@@ -1,0 +1,29 @@
+import calendar
+
+unit Order {
+  id: text
+}
+store orders {
+  unit { Order }
+  attr {
+    placed: instant
+    zone: text
+    due: date
+  }
+}
+view schedule {
+  orders
+  |> flat_map |_, r| (
+       // The civil date where the order was placed.  A zone the database
+       // does not know gives an invalid date, so fall back to the UTC date.
+       .local_day = calendar.date_in r.zone r.placed
+                    !! calendar.date_in "UTC" r.placed !! r.due,
+       .due_year = calendar.year r.due,
+       .due_month = calendar.month r.due,
+       // Monday is 1 and Sunday is 7.
+       .weekend = calendar.weekday r.due > 5,
+       .reminder = calendar.add_days (-3) r.due,
+       // January 31 plus one month is the last day of February.
+       .renewal = calendar.add_months 1 r.due
+     )
+}

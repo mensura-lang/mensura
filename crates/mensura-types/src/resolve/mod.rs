@@ -2064,6 +2064,29 @@ mod tests {
     }
 
     #[test]
+    fn unicode_folds_at_const_time() {
+        // ADR 0061: constant text computes; a calendar call has no
+        // constant date to fold.
+        let program = resolve_program(
+            r#"
+            import unicode
+            let tag { unicode.upper (unicode.trim " straße ") }
+            let width { unicode.code_points tag }
+            unit Machine { id: text }
+            store readings { unit { Machine } attr* { site: text  n: int } }
+            view near {
+              readings |> flat_map |_, r| if r.site == tag and r.n < width then r else ()
+            }
+        "#,
+        )
+        .expect("should resolve");
+        assert_eq!(
+            filter_condition(&program, 0),
+            "((r.site == \"STRASSE\") and (r.n < 7))"
+        );
+    }
+
+    #[test]
     fn math_folds_at_const_time() {
         // ADR 0061: a const application computes, with the same rules.
         let program = resolve_program(

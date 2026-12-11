@@ -300,7 +300,7 @@ slowly and invisibly.  A result outside the representable range (years
 0001-9999) is likewise unrepresentable.  The extents that matter most are const expressions, so the M5
 windows slice moves their check to compile time (ADR 0030).
 
-### Scalar functions: `math` (ADR 0061)
+### Scalar functions: `math`, `calendar`, `unicode` (ADR 0061)
 
 Functions on numbers live in the bundled `math` module, imported like
 any other: `math.abs`, `math.sqrt`, `math.exp`, `math.ln`, `math.div`
@@ -315,6 +315,15 @@ and rounding a `real` stays `cast[int, mode]`.  Closeness is never an
 equality: it is not transitive, so it is no key and no `lookup`
 criterion, and it has no default tolerance.  `09-typing-reference.md`
 section 5.6 tabulates the rules.
+
+The bundled `calendar` module holds the functions on dates
+(`calendar.year`, `calendar.weekday`, `calendar.add_months`, and
+`calendar.date_in zone t`, the civil date of an instant in an IANA zone,
+which fails on an unknown zone), and `unicode` those on text
+(`unicode.lower`, `unicode.trim`, `unicode.contains needle s`, and the
+two counts `unicode.byte_length` and `unicode.code_points`).  None reads
+a locale, the clock, or an ambient zone, and the same section tabulates
+them.
 
 ### Conversions: `cast` (ADR 0053)
 

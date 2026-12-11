@@ -161,6 +161,18 @@ written in Mensura.  The other three are definitions over them.  The
 module source (`crates/mensura-types/stdlib/math.mensura`) states each
 function's rule for markers, failure, and dimensions.
 
+The bundled `calendar` and `unicode` modules follow the same pattern.
+`calendar` holds the functions on civil dates: the primitives `year`,
+`month`, `day`, `add_days`, `add_months`, and `date_in`, and `weekday`
+(ISO 8601, Monday `1`) and `day_of_year` written in Mensura over them.
+`date_in` takes its zone as an argument and reads it from the IANA
+database bundled with the toolchain (`jiff-tzdb`, release 2026f), never
+the machine's.  `unicode` holds the functions on text, all primitives:
+`lower`, `upper`, `trim`, `contains`, `starts_with`, `ends_with`,
+`byte_length`, and `code_points`, at the pinned Unicode version
+(`docs/toolkit/05-ingestion.md`).  Each module's source states its
+conventions; the ADR gives every signature.
+
 Two properties of the module language shape how `stats` is written.  A
 module binding cannot name a sibling: a module closure's free names
 resolve at the call site (ADR 0030), where only the qualified

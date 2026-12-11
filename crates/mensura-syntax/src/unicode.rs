@@ -57,6 +57,15 @@ mod tests {
     }
 
     #[test]
+    fn the_standard_library_implements_the_pinned_unicode_version() {
+        // The `unicode` module's case mapping and `White_Space` come from
+        // the standard library (ADR 0061 decision 6), so a toolchain whose
+        // tables differ must not build a release.
+        let (ma, mi, pa) = char::UNICODE_VERSION;
+        assert_eq!((ma, mi, pa), UNICODE_VERSION);
+    }
+
+    #[test]
     fn composed_and_decomposed_normalize_to_the_composed_form() {
         assert_eq!(to_nfc("e\u{301}"), "\u{e9}");
         assert_eq!(to_nfc("\u{e9}"), "\u{e9}");

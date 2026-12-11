@@ -1,0 +1,65 @@
+// The `calendar` standard library: functions on civil dates (ADR 0061).
+//
+// Six bindings are the toolchain's primitives, named here with reserved
+// `__` names a program cannot spell; a program writes `calendar.year`.  The
+// rest are definitions over them, readable below.
+//
+// Bundled with the toolchain: a bare `import calendar` resolves here and
+// only here (ADR 0027, Decision 6).  The oracle test in
+// `crates/mensura-types/src/modules.rs` (`calendar_matches_its_oracle`)
+// pins the exported names.
+//
+// Conventions, stated once:
+//
+// - **The calendar is proleptic Gregorian**, years 0001 to 9999.  A result
+//   outside them is unrepresentable (ADR 0060): it keeps the plain type and
+//   is caught with `try`.
+// - **Nothing reads the clock or an ambient zone.**  A zone is data, an
+//   argument of `date_in`, looked up in the IANA database the toolchain
+//   bundles.
+// - **There is no date difference yet**: `date - date` waits for the
+//   `period` domain (ADR 0036), and nothing here commits to a day count.
+
+// The year, the month (1 to 12), and the day of the month.
+let year { __year }
+let month { __month }
+let day { __day }
+
+// `add_days n d` is the date `n` days after `d` (before, for a negative
+// `n`).  `add_months n d` moves by calendar months, the day clamped to the
+// target month's last: `add_months 1` of January 31 is February 28 or 29.
+// Months are not a group, so `add_months (-1)` does not undo it.
+let add_days { __add_days }
+let add_months { __add_months }
+
+// `date_in zone t`: the civil date at instant `t` in the IANA zone `zone`
+// (`"America/Sao_Paulo"`, or an alias the database lists).  An unknown zone
+// is invalid, so the result is a `date!`.
+let date_in { __date_in }
+
+// The ISO 8601 day of the week, Monday 1 to Sunday 7, by Sakamoto's method:
+// a month offset and the year's leap-day count give the day modulo 7, with
+// Sunday 0 before the ISO renumbering.
+let weekday {
+  let offset = |m| if m == 1 then 0 else if m == 2 then 3 else if m == 3 then 2
+    else if m == 4 then 5 else if m == 5 then 0 else if m == 6 then 3
+    else if m == 7 then 5 else if m == 8 then 1 else if m == 9 then 4
+    else if m == 10 then 6 else if m == 11 then 2 else 4;
+  let y = |d| if __month d < 3 then __year d - 1 else __year d;
+  let from_sunday = |d|
+    __mod (y d + __div (y d) 4 - __div (y d) 100 + __div (y d) 400
+           + offset (__month d) + __day d) 7;
+  |d| if from_sunday d == 0 then 7 else from_sunday d
+}
+
+// The day of the year, 1 to 366: the days in the months before, the day of
+// the month, and February 29 once it has passed in a leap year.
+let day_of_year {
+  let leap = |y| __mod y 4 == 0 and (not (__mod y 100 == 0) or __mod y 400 == 0);
+  let before = |m| if m == 1 then 0 else if m == 2 then 31 else if m == 3 then 59
+    else if m == 4 then 90 else if m == 5 then 120 else if m == 6 then 151
+    else if m == 7 then 181 else if m == 8 then 212 else if m == 9 then 243
+    else if m == 10 then 273 else if m == 11 then 304 else 334;
+  |d| before (__month d) + __day d
+      + (if __month d > 2 and leap (__year d) then 1 else 0)
+}

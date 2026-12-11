@@ -90,7 +90,10 @@ The rules, all derived from the schema:
   The normalization tables (`unicode-normalization` 0.1.26) and the
   general-category table (`unicode-properties` 0.1.5) implement
   the same version, and both crates are pinned exactly in the workspace
-  `Cargo.toml`.  No store records the version: Unicode's normalization
+  `Cargo.toml`.  The `unicode` module's case mapping and `White_Space`
+  come from the Rust standard library, whose version a test also holds
+  to the pinned one, so a compiler upgrade cannot move it silently.  No
+  store records the version: Unicode's normalization
   stability policy keeps text normalized under one version normalized
   under every later one for assigned characters, so an upgrade is a
   release note, not a migration.

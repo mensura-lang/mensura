@@ -209,9 +209,12 @@ mensura/
   overflow) is caught by `try`, or else its output is dropped and
   reported: a service stays live and flags the degraded views, and a
   batch run stops unless `--keep-going` (ADR 0060).
-- **Scalar functions have begun** (ADR 0061): the `math` module (`abs`,
-  `sqrt`, `exp`, `ln`, `div`, `mod`, `sign`, closeness), with `stats`
-  rewritten on it; `calendar` and `unicode` are next.  Every `+` over
+- **Scalar functions** (ADR 0061): the `math` module (`abs`, `sqrt`,
+  `exp`, `ln`, `div`, `mod`, `sign`, closeness), with `stats` rewritten
+  on it; `calendar` (date parts, weekday, day and month arithmetic, the
+  civil date in a zone from the bundled IANA database); and `unicode`
+  (locale-free case mapping, trimming, substring tests, and counts in
+  named units).  Every `+` over
   `real` is exact and rounded once, so a sum does not depend on order or
   split (ADR 0062).
 - **Design docs still to write** (each ahead of its milestone, per specs
