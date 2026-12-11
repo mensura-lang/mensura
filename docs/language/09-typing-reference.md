@@ -1006,8 +1006,11 @@ value `r`) to the right table's key: a labelled record whose flattened fields
 are exactly the right table's key columns, each total and of that column's
 domain, so a unit reference (the record of its unit's key) qualifies and a
 bare value does not (ADR 0051).  Content: the right table's non-key columns
-are added.  Reach treats only a one-label record `(.g = k.f)` as a
-projection for the aligned rule; every other key is unaligned.  Cardinality: preserved when the right table is functional (`singletons`);
+are added.  For the aligned rule of reach, a key record carries the
+labels `.f = k.f` whose value is the left key field of the same name,
+unchanged; the lookup is aligned along those of them that are intact on
+the left and in the right table's gather (ADR 0066), and a key carrying
+none is unaligned.  Cardinality: preserved when the right table is functional (`singletons`);
 a non-functional right table multiplies rows in, raising the bound to `bag`.
 Totality:
 `lookup` makes the added right columns **optional** (an unmatched left row is

@@ -145,13 +145,17 @@ view train_features in by_patient.train {
 ```text
 error: this view is in part `train`, and it depends on rows of part `test`
 of `by_patient`, which does not flow into `train`; compute the statistic
-from part `train` and look it up where it is needed
+from part `train`, or key it by `id`, which the partition's predicate
+reads, and carry that field in the lookup key (`.id = k.id`)
 error: this stage made the table depend on part `test`
 ```
 
 The first points at the `in` clause, the second at the `lookup_total`, the
-stage that brought test rows in.  The fix is the one the message names:
-compute the mean from `by_patient.train`, as `train_mean` does above.
+stage that brought test rows in.  Here the fix is the first one the
+message names: compute the mean from `by_patient.train`, as `train_mean`
+does above.  A per-cohort mean keyed by `id` as well would be a mean of
+one patient, so the second fix does not help this program; the next
+section shows where it does.
 Without the `in`, the view is still rejected, since its rows come from
 `train`; the first message then points at the view's name and begins
 "this view's rows come from part `train`".
@@ -160,6 +164,40 @@ The flow, not the pipeline, decides what is allowed.  With `flow { }` in
 place of `flow { train -> test }`, the program above is rejected at
 `test_features`: applying a training statistic to the test part is then
 not permitted.
+
+## A statistic keyed by the part's field
+
+Under a split by time, a statistic of each year is computed from that
+year's rows, and every year lies in one part.  Such a statistic may be
+computed once, over the whole source, and read by every part:
+
+```mensura
+{{#include ../examples/partition-by-year.mensura}}
+```
+
+`continent_year` is keyed by `(continent, year)` and reads every row of
+`gapminder`, yet both views check.  Two things make it safe, and the
+checker looks for both:
+
+- **The statistic keeps the predicate's fields in its key.**  The
+  predicate reads `year`, and `year` stays in `continent_year`'s key,
+  carried unchanged from the store: no stage rewrites it.  The value at a
+  key `(c, y)` is computed only from rows of year `y`.
+- **The lookup copies those fields from the reading row.**  The key
+  record says `.year = k.year`, so a training row reads the statistic of
+  its own year, which lies in `train`.  Its other labels, such as
+  `.continent = r.continent`, may be anything.
+
+If either fails, the lookup brings in values of the other part.  A
+continent's mean over every year, keyed by `continent` alone, is the
+leak of the previous section; so is a lookup with `.year = k.year + 1`,
+with which the training row of 1989 reads 1990, a test year.  The
+checker rejects any key that computes the field rather than copying it,
+even one that happens to stay on the side.
+
+Computing the statistic from `by_time.train` alone would also satisfy
+`train_features`, but then it holds no test year, and a `lookup_total`
+from `test_features` would match none of its rows.
 
 ## Train, validation, and test
 
@@ -195,9 +233,11 @@ parts.  Fix the first and the second goes with it.
   or ``this view's rows come from part `train`, and it depends on rows of
   part `test` ``: a value of the view was computed from rows of a part
   that does not flow into its own, declared or inferred.  The second
-  message names the stage.  Compute the statistic from the part itself;
-  if the dependence is intended, add the edge to the flow; if the view is
-  not meant to stand in for the part, read the source instead.
+  message names the stage.  Compute the statistic from the part itself,
+  or keep the fields the predicate reads in its key and copy them in the
+  lookup key; if the dependence is intended, add the edge to the flow; if
+  the view is not meant to stand in for the part, read the source
+  instead.
 - ``this view is in part `train` of `by_patient`, but it has rows outside
   it``, followed by the cause: the view reads the source directly; its
   rows come from the other part; or a union brought in rows of another

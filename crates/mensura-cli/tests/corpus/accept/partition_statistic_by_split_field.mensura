@@ -1,0 +1,52 @@
+// Accepted: a continent's mean GDP in each year is computed over every
+// row and looked up from both parts of a split by year.  The statistic is
+// keyed by `year`, the field the predicate reads, and the lookup carries
+// it from the reading row (`.year = k.year`), so each part reads only its
+// own years (ADR 0066).
+import stats
+
+unit Observation {
+  country_id: int
+  year: int
+}
+
+store gapminder {
+  unit { Observation }
+  attr {
+    continent: text
+    gdppercap: real?
+    lifeexp: real
+  }
+}
+
+partition by_time {
+  source { gapminder }
+  parts {
+    train { |k| k.year < 1990 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view continent_year {
+  gapminder
+    |> flat_map |_, r|
+         if r.gdppercap is missing then ()
+         else (.continent = r.continent, .gdp = r.gdppercap ?? 0.0)
+    |> promote continent
+    |> demote country_id
+    |> assume { complete }
+    |> map_bags |_, b| (.continent_gdp = stats.mean b.gdp)
+}
+
+view train_features in by_time.train {
+  by_time.train
+    |> lookup_total continent_year |k, r| (.continent = r.continent, .year = k.year)
+    |> flat_map |_, r| (.gdp_filled = r.gdppercap ?? r.continent_gdp)
+}
+
+view test_features in by_time.test {
+  by_time.test
+    |> lookup_total continent_year |k, r| (.continent = r.continent, .year = k.year)
+    |> flat_map |_, r| (.gdp_filled = r.gdppercap ?? r.continent_gdp)
+}

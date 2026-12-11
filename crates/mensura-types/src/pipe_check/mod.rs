@@ -1275,27 +1275,42 @@ mod tests {
     }
 
     #[test]
-    fn only_a_one_label_projection_is_an_aligned_lookup() {
+    fn a_key_record_is_aligned_along_the_fields_it_carries() {
         // A statistic at the full `(cohort, id)` key, read back with a
-        // two-field record: not a one-label projection, so the checker
-        // conservatively records an opaque group (ADR 0051 decision 5) and
-        // the split by `cohort` touches both sides.  The one-label case is
-        // `a_split_aligned_with_the_statistic_confines_each_side`.
+        // record: it is aligned along the labels `.f = k.f` that carry an
+        // intact left field (ADR 0066), so a split reading only those
+        // fields confines each side, and one reading a computed label does
+        // not.
         let s = patient_sources();
-        let north = view_side(
-            &s,
-            "let stat = patients |> assume { complete } \
-             |> map_bags |k, b| (.total_age = bag.sum b.age); \
-             let (north, _) = patients \
-             |> lookup stat |k, _| (.cohort = k.cohort, .id = k.id) \
-             |> split |k| k.cohort == \"north\"; \
-             north",
-        );
+        let side = |key: &str, pred: &str| {
+            view_side(
+                &s,
+                &format!(
+                    "let stat = patients |> assume {{ complete }} \
+                     |> map_bags |k, b| (.total_age = bag.sum b.age); \
+                     let (north, _) = patients \
+                     |> lookup stat |k, _| {key} \
+                     |> split |k| {pred}; \
+                     north"
+                ),
+            )
+        };
+        let both = "(.cohort = k.cohort, .id = k.id)";
+        let north = side(both, "k.cohort == \"north\"");
         assert_eq!(
             north.qualifiers.reach.groups,
-            BTreeSet::from([Group::Opaque])
+            BTreeSet::from([Group::Fields(BTreeSet::from([
+                "cohort".to_string(),
+                "id".to_string()
+            ]))])
         );
-        assert_eq!(only_split(&north).1, Touched::Both);
+        assert_eq!(only_split(&north).1, Touched::Left);
+        let computed = "(.cohort = k.cohort, .id = k.id + 0)";
+        assert_eq!(
+            only_split(&side(computed, "k.cohort == \"north\"")).1,
+            Touched::Left
+        );
+        assert_eq!(only_split(&side(computed, "k.id < 500")).1, Touched::Both);
     }
 
     /// A homogeneous wide source, the shape `unpivot` folds: all attributes

@@ -262,7 +262,13 @@ a side of a split when its values depend on that side's rows only.
   statistic computed upstream of the split and looked up into one side.
   The exception is a statistic aligned with the split, looked up into a
   side whose rows all lie on it; a union with a foreign table keeps the
-  confinement but not that last fact.  A store a table reads only for
+  confinement but not that last fact.  Aligned means that the statistic
+  keeps in its key, carried unchanged from the store, every field the
+  predicate reads, and that the lookup's key record copies each of them
+  from the reading row (`.year = k.year`), whatever its other labels
+  (`docs/decisions/0066-aligned-lookup-key-records.md`): a matched row
+  then has the reader's values at those fields, so it lies on the
+  reader's side and was computed from that side's rows only.  A store a table reads only for
   values, through a lookup, is cut by no split of that table's rows, so
   a statistic reading one is not aligned with any split, and a union
   that puts such a store's rows beside the table makes every split of

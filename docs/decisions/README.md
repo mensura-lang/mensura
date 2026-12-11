@@ -59,10 +59,10 @@ both rows.
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted; unrepresentable outputs dropped per 0060 |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
-| 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted; `supported` refined by 0050 |
+| 0048 | Reach: confinement to a split side; self-derived lookups safe only on aligned splits | Accepted; `supported` refined by 0050; aligned lookup widened by 0066 |
 | 0049 | The bridged demonstration: floor by data clock, `dense` through a reference | Accepted; the undecodable value per 0057 |
 | 0050 | Named `partition`s with a flow between parts; a view is in a part | Accepted |
-| 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted |
+| 0051 | Lookup keys are always labelled records of the right table's full key (the bare `\|k, r\| key` form is withdrawn); unit references as keys; alignment unchanged | Accepted; record keys aligned per 0066 |
 | 0052 | `#` counts the fiber only; `bag.count_known` counts present values | Accepted |
 | 0053 | `cast[T] x`: one closed conversion table for numbers and time; retires `to_real` | Accepted; the exact cast is `int!` per 0056 |
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
@@ -77,3 +77,4 @@ both rows.
 | 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
 | 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |
+| 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051 |

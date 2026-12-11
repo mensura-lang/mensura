@@ -1,0 +1,42 @@
+// Rejected at resolve: a continent's mean life expectancy over every year
+// is not keyed by `year`, the field the predicate reads, so the training
+// features read rows of the test years, which do not flow into `train`
+// (ADR 0050, ADR 0066).  `partition_statistic_by_split_field` keeps
+// `year` in the key and is accepted.
+import stats
+
+unit Observation {
+  country_id: int
+  year: int
+}
+
+store gapminder {
+  unit { Observation }
+  attr {
+    continent: text
+    lifeexp: real
+  }
+}
+
+partition by_time {
+  source { gapminder }
+  parts {
+    train { |k| k.year < 1990 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+view continent_level {
+  gapminder
+    |> flat_map |_, r| (.continent = r.continent, .lifeexp = r.lifeexp)
+    |> promote continent
+    |> demote country_id year
+    |> assume { complete }
+    |> map_bags |_, b| (.continent_lifeexp = stats.mean b.lifeexp)
+}
+
+view train_features in by_time.train {
+  by_time.train
+    |> lookup_total continent_level |_, r| (.continent = r.continent)
+}

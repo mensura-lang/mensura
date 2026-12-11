@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
+use mensura_syntax::{Expr, ExprKind, Span};
 
-use crate::reach::{Reach, Shape, key_reads, single_projection};
+use crate::reach::{Reach, Shape, carried_fields, key_reads};
 
 use crate::refs::table_name;
 
@@ -66,25 +66,15 @@ pub(super) fn propagate_reach(
                 "union" => Reach::union(&input, second.as_ref().unwrap_or(&input), &shape),
                 "lookup" | "lookup_total" => {
                     let right = named(args.first()).unwrap_or_default();
-                    // Aligned only for a one-label record `(.g = k.f)`
-                    // (ADR 0051 decision 5); wider keys stay unaligned.
-                    let projected = match args.get(1).map(|a| &a.kind) {
+                    // Aligned along the labels `.f = k.f` the key record
+                    // carries from the left (ADR 0066).
+                    let carried = match args.get(1).map(|a| &a.kind) {
                         Some(ExprKind::Lambda { params, body, .. }) if params.len() == 2 => {
-                            match &body.kind {
-                                ExprKind::Record(items) => match items.as_slice() {
-                                    [RecordItem::Field(f)] => single_projection(
-                                        &params[0].name,
-                                        &f.value,
-                                        &key_columns(&t),
-                                    ),
-                                    _ => None,
-                                },
-                                _ => None,
-                            }
+                            carried_fields(&params[0].name, body, &key_columns(&t))
                         }
-                        _ => None,
+                        _ => BTreeSet::new(),
                     };
-                    Reach::lookup(&input, &right, projected.as_deref(), &shape)
+                    Reach::lookup(&input, &right, &carried, &shape)
                 }
                 "dense" => {
                     let population = named(args.get(1)).unwrap_or_default();

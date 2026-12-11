@@ -29,6 +29,27 @@ fn confinement_errors(
         Some(s) => vec![info.part_at(s)],
         None => info.parts.iter().map(String::as_str).collect(),
     };
+    // A statistic keyed by the predicate's fields and looked up with them
+    // carried reads only the reader's part (ADR 0066), and serves every
+    // part; one computed from `part` alone has none of the other parts' keys.
+    let reads: Vec<&String> = entry.map(|s| s.reads.iter().collect()).unwrap_or_default();
+    let aligned_fix = if reads.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = reads.iter().map(|f| format!("`{f}`")).collect();
+        let carry: Vec<String> = reads.iter().map(|f| format!(".{f} = k.{f}")).collect();
+        format!(
+            ", or key it by {}, which the partition's predicate reads, and carry {} \
+             in the lookup key (`{}`)",
+            names.join(" and "),
+            if reads.len() == 1 {
+                "that field"
+            } else {
+                "those fields"
+            },
+            carry.join(", ")
+        )
+    };
     let mut errs = Vec::new();
     for q in touched {
         if info.flows(q, part) {
@@ -37,8 +58,7 @@ fn confinement_errors(
         errs.push(te(
             format!(
                 "{subject} depends on rows of part `{q}` of `{partition}`, which does not \
-                 flow into `{part}`; compute the statistic from part `{part}` and look it \
-                 up where it is needed"
+                 flow into `{part}`; compute the statistic from part `{part}`{aligned_fix}"
             ),
             at,
         ));
