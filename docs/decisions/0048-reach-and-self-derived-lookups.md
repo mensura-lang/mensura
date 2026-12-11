@@ -23,6 +23,9 @@ rather than changes.  Backed by `formal/Mensura/SelfLookup.lean`,
 pipeline (see "Formal status"), and `formal/Mensura/ReachFields.lean`,
 which mechanizes its field-level part.  Amended again by those proofs,
 which refuted six rules as first implemented ("Amendments at proof").
+The aligned lookup of decision 3 is widened from a single projection to
+the fields a key record copies by
+`0066-aligned-lookup-key-records.md`.
 
 ## Context
 

@@ -27,6 +27,8 @@ table and as a key, in `docs/language/07-pipelines.md` and
 `docs/language/09-typing-reference.md` section 6.4.  The aligned-lookup
 rule of `docs/decisions/0048-reach-and-self-derived-lookups.md` is
 unchanged and is not extended to the new keys (decision 5).
+`docs/decisions/0066-aligned-lookup-key-records.md` extends it, with its
+proof, to the fields a key record copies from the left row.
 
 ## Context
 

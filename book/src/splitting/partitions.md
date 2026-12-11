@@ -145,13 +145,17 @@ view train_features in by_patient.train {
 ```text
 error: this view is in part `train`, and it depends on rows of part `test`
 of `by_patient`, which does not flow into `train`; compute the statistic
-from part `train` and look it up where it is needed
+from part `train`, or key it by `id`, which the partition's predicate
+reads, and carry that field in the lookup key (`.id = k.id`)
 error: this stage made the table depend on part `test`
 ```
 
 The first points at the `in` clause, the second at the `lookup_total`, the
-stage that brought test rows in.  The fix is the one the message names:
-compute the mean from `by_patient.train`, as `train_mean` does above.
+stage that brought test rows in.  Here the fix is the first one the
+message names: compute the mean from `by_patient.train`, as `train_mean`
+does above.  A per-cohort mean keyed by `id` as well would be a mean of
+one patient, so the second fix does not help this program; the next
+section shows where it does.
 Without the `in`, the view is still rejected, since its rows come from
 `train`; the first message then points at the view's name and begins
 "this view's rows come from part `train`".
@@ -160,6 +164,38 @@ The flow, not the pipeline, decides what is allowed.  With `flow { }` in
 place of `flow { train -> test }`, the program above is rejected at
 `test_features`: applying a training statistic to the test part is then
 not permitted.
+
+## A statistic keyed by the part's field
+
+When the parts are split by machine, a statistic of each machine is
+computed from that machine's readings only, and every machine lies in one
+part.  Such a statistic may be computed once, over the whole source, and
+read by every part.  Here each reading is compared with its machine's
+mean temperature:
+
+```mensura
+{{#include ../examples/partition-by-machine.mensura}}
+```
+
+`machine_mean` is keyed by `machine` and reads every row of `readings`,
+yet both views check.  Two things make it safe, and the checker looks for
+both:
+
+- **The statistic keeps the predicate's fields in its key.**  The
+  predicate reads `machine`, and `machine` stays in `machine_mean`'s key,
+  carried unchanged from the store: no stage rewrites it.  The value at a
+  key `m` is computed only from the readings of machine `m`.
+- **The lookup copies those fields from the reading row.**  The key
+  record says `.machine = k.machine`, so a training reading looks up the
+  statistic of its own machine, which lies in `train`.  A key record may
+  have other labels besides, computed in any way.
+
+If either fails, the lookup brings in values of the other part.  The mean
+of each day over every machine, keyed by `day` alone, is the leak of the
+previous section; so is a lookup with `.machine = k.machine + 1`, with
+which the readings of machine 499 look up machine 500, a test machine.
+The checker rejects any key that computes the field rather than copying
+it, even one that happens to stay on the same side.
 
 ## Train, validation, and test
 
@@ -195,9 +231,11 @@ parts.  Fix the first and the second goes with it.
   or ``this view's rows come from part `train`, and it depends on rows of
   part `test` ``: a value of the view was computed from rows of a part
   that does not flow into its own, declared or inferred.  The second
-  message names the stage.  Compute the statistic from the part itself;
-  if the dependence is intended, add the edge to the flow; if the view is
-  not meant to stand in for the part, read the source instead.
+  message names the stage.  Compute the statistic from the part itself,
+  or keep the fields the predicate reads in its key and copy them in the
+  lookup key; if the dependence is intended, add the edge to the flow; if
+  the view is not meant to stand in for the part, read the source
+  instead.
 - ``this view is in part `train` of `by_patient`, but it has rows outside
   it``, followed by the cause: the view reads the source directly; its
   rows come from the other part; or a union brought in rows of another

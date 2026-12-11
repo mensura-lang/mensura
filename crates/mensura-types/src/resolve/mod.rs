@@ -2793,9 +2793,11 @@ mod tests {
                  by_patient.train |> lookup cohort_mean |k, r| (.cohort = k.cohort)
                }";
         let ms = messages(&src);
+        // The hint offers the aligned statistic, which serves every part.
         assert!(
             ms.iter().any(|m| m.contains("rows come from part `train`")
-                && m.contains("does not flow into `train`")),
+                && m.contains("does not flow into `train`")
+                && m.contains("`.id = k.id`")),
             "{ms:?}"
         );
         // The note points at the stage that brought the dependency in.

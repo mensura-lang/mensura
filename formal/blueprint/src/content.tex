@@ -919,9 +919,11 @@ holds the same rows on the side, and every other store the same data.
 \begin{proof}\leanok
   Induction on the pipeline.  Each stage commutes with the side; a
   lookup's right side is fixed when it shares no root with the left, and
-  agrees on the side when it is gathered along the field a one-label key
-  projects, since a gathered table has no group and reads every root for
-  its rows.  Every other key is the two-input merge.
+  agrees on the side when it is gathered along the fields the key record
+  copies from the left row (\texttt{.f = k.f}), whatever its other
+  labels, since a gathered table has no group and reads every root for
+  its rows, and a matched right row agrees with its left row on those
+  fields.  A key copying none is the two-input merge.
 \end{proof}
 
 \begin{theorem}[The view is the record at one split]

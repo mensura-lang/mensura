@@ -394,19 +394,26 @@ impl Reach {
         out
     }
 
-    /// `lookup` and `lookup_total` (decision 3).  `projected` is the left
-    /// key field the key lambda projects, when it is a single projection
-    /// `k.f`.
-    pub fn lookup(left: &Reach, right: &Reach, projected: Option<&str>, shape: &Shape) -> Reach {
-        // The field the right table was gathered along, when it is the one
-        // the lookup projects and that field is intact on the left.
-        let gathered = projected.filter(|f| {
-            left.intact.contains(*f) && right.gather.as_ref().is_some_and(|g| g.contains(*f))
+    /// `lookup` and `lookup_total` (decision 3, widened by ADR 0066).
+    /// `carried` is the set of labels `f` of the key record whose value is
+    /// `k.f`, the left key field of the same name, carried unchanged.
+    pub fn lookup(left: &Reach, right: &Reach, carried: &BTreeSet<String>, shape: &Shape) -> Reach {
+        // The fields the right table was gathered along that the lookup
+        // carries from an intact left field (`gatheredAlong` in
+        // `formal/Mensura/ReachFields.lean`).  A matched right row agrees
+        // with its left row on them.
+        let gathered: Option<BTreeSet<String>> = right.gather.as_ref().and_then(|g| {
+            let fields: BTreeSet<String> = carried
+                .iter()
+                .filter(|f| left.intact.contains(*f) && g.contains(*f))
+                .cloned()
+                .collect();
+            (!fields.is_empty()).then_some(fields)
         });
-        let mut out = Reach::binary(left, right, gathered);
+        let mut out = Reach::binary(left, right, gathered.as_ref());
         if right.shares_root(&left.roots) {
             out.groups.insert(match gathered {
-                Some(f) => Group::Fields(BTreeSet::from([f.to_string()])),
+                Some(fields) => Group::Fields(fields),
                 None => Group::Opaque,
             });
         }
@@ -453,10 +460,11 @@ impl Reach {
     /// sharing a root with the other touches both sides.  The exception is
     /// a split at which the left is confined, whose rows all lie on the
     /// side it touches (`supported` names that side), and which the right
-    /// was computed upstream of while gathered along the lookup's field,
-    /// the split reading only that field (`lookup_upstream_confined` in
-    /// `formal/Mensura/ReachSound.lean`).
-    fn binary(left: &Reach, right: &Reach, gathered: Option<&str>) -> Reach {
+    /// was computed upstream of while gathered along fields the lookup
+    /// carries, the split reading only those fields
+    /// (`lookup_upstream_confined` in `formal/Mensura/ReachSound.lean`,
+    /// `join_side` in `formal/Mensura/ReachFields.lean`).
+    fn binary(left: &Reach, right: &Reach, gathered: Option<&BTreeSet<String>>) -> Reach {
         let aligned: BTreeSet<SplitId> = left
             .splits
             .iter()
@@ -464,7 +472,7 @@ impl Reach {
                 s.touched != Touched::Both
                     && s.supported == s.touched.side()
                     && !right.splits.contains_key(id)
-                    && gathered.is_some_and(|f| s.reads.iter().all(|r| r == f))
+                    && gathered.is_some_and(|g| s.reads.is_subset(g))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -485,12 +493,24 @@ pub fn key_reads(param: &str, body: &Expr, key: &[String]) -> BTreeSet<String> {
     reads
 }
 
-/// The left key field a join's key lambda projects, when the body is
-/// exactly `k.f` (or a path to one flattened compound component) naming a
-/// key column.
-pub fn single_projection(param: &str, body: &Expr, key: &[String]) -> Option<String> {
-    let path = member_path(param, body)?;
-    key.iter().find(|c| **c == path).cloned()
+/// The labels of a join's key record that carry the left key field of the
+/// same name unchanged: each `.f = k.f` with `f` a key column (ADR 0066).
+/// A label computed from the key, renamed (`.g = k.f`), or read from the
+/// row carries nothing, and a record with a spread is not looked into.
+pub fn carried_fields(param: &str, body: &Expr, key: &[String]) -> BTreeSet<String> {
+    let ExprKind::Record(items) = &body.kind else {
+        return BTreeSet::new();
+    };
+    let mut carried = BTreeSet::new();
+    for item in items {
+        let RecordItem::Field(f) = item else {
+            return BTreeSet::new();
+        };
+        if member_path(param, &f.value).is_some_and(|p| p == f.name.name && key.contains(&p)) {
+            carried.insert(f.name.name.clone());
+        }
+    }
+    carried
 }
 
 /// The dotted path of a member chain rooted at `param`: `k.a.b` is `a.b`.
@@ -610,19 +630,26 @@ mod tests {
     }
 
     #[test]
-    fn a_join_key_is_a_single_projection_only_when_it_is_exactly_one() {
+    fn a_key_record_carries_only_same_named_key_projections() {
         let key: Vec<String> = vec!["cohort".into(), "id".into()];
-        let proj = |src: &str| {
+        let carried = |src: &str| {
             let toks = mensura_syntax::tokenize(src).expect("lex");
             let expr = mensura_syntax::parse_expr(&toks).expect("parse");
             let ExprKind::Lambda { params, body, .. } = expr.kind else {
                 panic!("expected a lambda")
             };
-            single_projection(&params[0].name, &body, &key)
+            carried_fields(&params[0].name, &body, &key)
         };
-        assert_eq!(proj("|k, r| k.cohort"), Some("cohort".to_string()));
-        assert_eq!(proj("|k, r| r.cohort"), None);
-        assert_eq!(proj("|k, r| f k.cohort"), None);
+        assert_eq!(carried("|k, r| (.cohort = k.cohort)"), set(&["cohort"]));
+        assert_eq!(
+            carried("|k, r| (.cohort = k.cohort, .site = r.site)"),
+            set(&["cohort"])
+        );
+        assert_eq!(carried("|k, r| (.cohort = r.cohort)"), set(&[]));
+        assert_eq!(carried("|k, r| (.other = k.cohort)"), set(&[]));
+        assert_eq!(carried("|k, r| (.cohort = f k.cohort)"), set(&[]));
+        assert_eq!(carried("|k, r| (...r, .cohort = k.cohort)"), set(&[]));
+        assert_eq!(carried("|k, r| k"), set(&[]));
     }
 
     #[test]
