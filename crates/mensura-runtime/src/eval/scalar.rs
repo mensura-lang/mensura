@@ -251,7 +251,7 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             };
             return Ok(RtVal::Bag(eval_mapped(scope, mapper, bag)?));
         }
-        "prim_abs" | "prim_sqrt" | "prim_exp" | "prim_ln" | "prim_div" | "prim_mod" => {
+        "__abs" | "__sqrt" | "__exp" | "__ln" | "__div" | "__mod" => {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
                 values.push(eval_value(scope, arg)?);
@@ -300,13 +300,13 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
     };
     Ok(match (name, args) {
-        ("prim_abs", [Value::Int(n)]) => int(math::abs_int(*n)),
-        ("prim_abs", [Value::Real(x)]) => Value::Real(math::abs_real(*x)),
-        ("prim_sqrt", [Value::Real(x)]) => real(math::sqrt(*x)),
-        ("prim_exp", [Value::Real(x)]) => real(math::exp(*x)),
-        ("prim_ln", [Value::Real(x)]) => real(math::ln(*x)),
-        ("prim_div", [Value::Int(a), Value::Int(b)]) => int(math::div(*a, *b)),
-        ("prim_mod", [Value::Int(a), Value::Int(b)]) => int(math::modulo(*a, *b)),
+        ("__abs", [Value::Int(n)]) => int(math::abs_int(*n)),
+        ("__abs", [Value::Real(x)]) => Value::Real(math::abs_real(*x)),
+        ("__sqrt", [Value::Real(x)]) => real(math::sqrt(*x)),
+        ("__exp", [Value::Real(x)]) => real(math::exp(*x)),
+        ("__ln", [Value::Real(x)]) => real(math::ln(*x)),
+        ("__div", [Value::Int(a), Value::Int(b)]) => int(math::div(*a, *b)),
+        ("__mod", [Value::Int(a), Value::Int(b)]) => int(math::modulo(*a, *b)),
         _ => return internal(format!("`{name}` applied to values the checker rejects")),
     })
 }

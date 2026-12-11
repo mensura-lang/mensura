@@ -250,9 +250,9 @@ pub enum Builtin {
     /// `try : T -> T!` (ADR 0060 decision 2): an unrepresentable result
     /// anywhere in the evaluation of its argument is a failed value.
     Try,
-    /// The `math` module's primitives (ADR 0061 decision 7).  Private:
-    /// only a bundled module's body can name them ([`Builtin::is_private`]),
-    /// so a program reaches them as `math.abs` and the rest.
+    /// The `math` module's primitives (ADR 0061 decision 7).  Their names
+    /// are reserved (`__sqrt`), which only a bundled module's source can
+    /// spell, so a program reaches them as `math.sqrt` and the rest.
     Abs,
     Sqrt,
     Exp,
@@ -277,14 +277,15 @@ impl Builtin {
         Builtin::Mod,
     ];
 
-    /// Whether only a bundled module's source may name this primitive
-    /// (ADR 0061 decision 1).  A program's own name lookup does not see it.
-    pub fn is_private(self) -> bool {
-        self.surface() != self.name()
+    /// Whether this is a module's primitive, named with a reserved `__`
+    /// name that only a bundled module's source can spell (ADR 0061
+    /// decision 1).
+    pub fn is_reserved(self) -> bool {
+        mensura_syntax::is_reserved(self.name())
     }
 
     /// The spelling a program uses, for diagnostics: the module member
-    /// for a private primitive.
+    /// for a module's primitive.
     pub fn surface(self) -> &'static str {
         match self {
             Builtin::Abs => "math.abs",
@@ -305,12 +306,12 @@ impl Builtin {
             Builtin::Prescan => "prescan",
             Builtin::Map => "map",
             Builtin::Try => "try",
-            Builtin::Abs => "prim_abs",
-            Builtin::Sqrt => "prim_sqrt",
-            Builtin::Exp => "prim_exp",
-            Builtin::Ln => "prim_ln",
-            Builtin::Div => "prim_div",
-            Builtin::Mod => "prim_mod",
+            Builtin::Abs => "__abs",
+            Builtin::Sqrt => "__sqrt",
+            Builtin::Exp => "__exp",
+            Builtin::Ln => "__ln",
+            Builtin::Div => "__div",
+            Builtin::Mod => "__mod",
         }
     }
 
@@ -879,14 +880,8 @@ impl Context {
         }
     }
 
-    /// A name in scope.  A private primitive is in scope only inside a
-    /// bundled module's body (ADR 0061 decision 1), so to a program it is
-    /// an unknown name.
     pub fn lookup(&self, name: &str) -> Option<&Ty> {
-        match self.names.get(name) {
-            Some(Ty::Builtin(p)) if p.which.is_private() && !self.foreign => None,
-            found => found,
-        }
+        self.names.get(name)
     }
 
     /// The context a branch guarded by `cond` types in: where `cond` is
@@ -5441,8 +5436,6 @@ mod tests {
             ("math.exp (r.temperature * meter)", "dimensionless"),
             ("math.div r.temperature 2.0", "takes two `int`s"),
             ("math.abs r.note", "`math.abs` takes"),
-            // The primitives are the module's alone.
-            ("prim_sqrt", "unknown name `prim_sqrt`"),
         ] {
             let errs = ty_of(&row, src).expect_err(src);
             assert!(

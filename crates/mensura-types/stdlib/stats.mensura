@@ -45,7 +45,7 @@
 // sibling (a module closure resolves free names at the call site, where
 // only `stats.mean` exists), so each defines the helpers it needs as block
 // locals, which its closure captures.  For the same reason the square root
-// is the `math` module's primitive, `prim_sqrt`, which only a bundled
+// is the `math` module's primitive, `__sqrt`, which only a bundled
 // module can name: it is `math.sqrt`, and it halves a dimension, so the
 // formulas below are the textbook ones (ADR 0061 decision 10).
 
@@ -72,13 +72,13 @@ let std_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  |xs| prim_sqrt (var xs)
+  |xs| __sqrt (var xs)
 }
 let std_samp {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0);
-  |xs| if n xs > 1.0 then prim_sqrt (var xs) else invalid
+  |xs| if n xs > 1.0 then __sqrt (var xs) else invalid
 }
 
 // Covariance of two columns of the fiber, read by row mappers:
@@ -102,7 +102,7 @@ let corr {
   let n = |rows| cast[real] (fold `+` (|_| 1) rows);
   let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
   let s = |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows;
-  |x| |y| |rows| s x y rows / prim_sqrt (s x x rows * s y y rows)
+  |x| |y| |rows| s x y rows / __sqrt (s x x rows * s y y rows)
 }
 
 // Skewness from the central moments `m2` and `m3` (sums of powers of the
@@ -116,16 +116,16 @@ let skew_pop {
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
   let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  |xs| m3 xs / (m2 xs * prim_sqrt (m2 xs))
+  |xs| m3 xs / (m2 xs * __sqrt (m2 xs))
 }
 let skew_samp {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
   let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  let g1 = |xs| m3 xs / (m2 xs * prim_sqrt (m2 xs));
+  let g1 = |xs| m3 xs / (m2 xs * __sqrt (m2 xs));
   |xs| if n xs > 2.0
-       then g1 xs * prim_sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
+       then g1 xs * __sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
        else invalid
 }
 

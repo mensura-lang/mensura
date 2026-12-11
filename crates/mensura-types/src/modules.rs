@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use mensura_syntax::{Item, LetKind, parse, tokenize};
+use mensura_syntax::{Item, LetKind, parse, tokenize_bundled};
 
 use crate::consts::{ConstDecl, ConstValue, eval_const_bindings};
 use crate::model::ColumnType;
@@ -97,7 +97,9 @@ pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<Strin
 /// Compile one bundled module's source into its environment.
 fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
     let prefixed = |msg: &str| format!("in module `{name}`: {msg}");
-    let tokens = tokenize(src).map_err(|e| vec![prefixed(&e.message)])?;
+    // A bundled source alone may spell a reserved `__` name: the
+    // primitives it binds (ADR 0061 decision 1).
+    let tokens = tokenize_bundled(src).map_err(|e| vec![prefixed(&e.message)])?;
     let program = parse(&tokens).map_err(|e| vec![prefixed(&e.message)])?;
 
     let mut decls = Vec::new();
@@ -133,7 +135,7 @@ fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
         crate::resolve::resolve_type_builtin(ty)
     };
     let modules = BTreeMap::new();
-    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names, true);
+    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names);
     if errs.is_empty() {
         Ok(ModuleEnv { values })
     } else {
@@ -384,7 +386,7 @@ mod tests {
                 "`{dual}` must order by the dual key to be `{of}` reversed: {rendered}"
             );
             // No eta machinery leaked: this body was written, not synthesized.
-            assert!(!rendered.contains("x__"), "unexpected eta parameter");
+            assert!(!rendered.contains("__x"), "unexpected eta parameter");
         }
     }
 

@@ -313,7 +313,10 @@ fn shadow_params(params: &mut [mensura_syntax::Ident], env: &mut Vec<Binding>, f
         });
         if captures {
             *fresh += 1;
-            let renamed = format!("{}__{fresh}", p.name);
+            // Reserved, so it cannot capture a program's name: the digits
+            // and the `_` after them delimit the counter, so two renames
+            // never collide either.
+            let renamed = format!("__{fresh}_{}", p.name);
             env.push(Binding::Subst(
                 p.name.clone(),
                 Expr {
@@ -414,7 +417,7 @@ fn reduce_spine(
         args.push(input); // already reduced by the caller
     }
     // A head bound to a non-lambda payload is an alpha-renamed parameter
-    // (`x` to `x__1`, by `shadow_params`): rename the head too, or the
+    // (`x` to `__1_x`, by `shadow_params`): rename the head too, or the
     // application keeps a name nothing binds any more.  This arises when a
     // captured helper is applied to its enclosing closure's function-valued
     // parameter (`let m = |x| ...; |x| m x`).

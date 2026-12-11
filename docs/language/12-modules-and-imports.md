@@ -150,11 +150,12 @@ gives the typing rules every member inherits.
 The scalar functions on numbers live in the bundled `math` module
 (`docs/decisions/0061-scalar-modules.md`): `abs`, `sqrt`, `exp`, `ln`,
 `div`, `mod`, `sign`, `close_abs`, and `close_rel`.  The first six are
-the toolchain's **private primitives**: they are in the initial
-environment under the names `prim_abs` and so on, but a name lookup sees
-them only inside a bundled module's body, and a program cannot declare
-those names, so a program reaches them only as `math.sqrt` and the rest.
-That keeps the initial environment as small as a program sees it while
+the toolchain's **primitives**, in the initial environment under the
+names `__abs` and so on.  A name starting with `__` is reserved for the
+toolchain (`04-grammar.md`): a program cannot spell one, and only a
+bundled module's source may, so a program reaches them only as
+`math.sqrt` and the rest.  That keeps the initial environment as small
+as a program sees it while
 letting `math` (and `stats`, which takes the root of a variance) be
 written in Mensura.  The other three are definitions over them.  The
 module source (`crates/mensura-types/stdlib/math.mensura`) states each

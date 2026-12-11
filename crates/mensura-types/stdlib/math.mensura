@@ -1,7 +1,7 @@
 // The `math` standard library: scalar functions on numbers (ADR 0061).
 //
 // Six bindings are the toolchain's primitives, named here and only here: a
-// program cannot write `prim_sqrt`, and reaches each as `math.sqrt` (ADR 0061
+// program cannot write `__sqrt`, and reaches each as `math.sqrt` (ADR 0061
 // decision 1).  The rest are definitions over them, readable below.
 //
 // Bundled with the toolchain: a bare `import math` resolves here and only
@@ -24,21 +24,21 @@
 //   `exp` and `ln` take dimensionless values only.
 
 // The absolute value of an `int`, a `real`, or a quantity.
-let abs { prim_abs }
+let abs { __abs }
 
 // The square root, correctly rounded.
-let sqrt { prim_sqrt }
+let sqrt { __sqrt }
 
 // `e` raised to a dimensionless value, and the natural logarithm.
-let exp { prim_exp }
-let ln { prim_ln }
+let exp { __exp }
+let ln { __ln }
 
 // Floor division of `int`s and its remainder: `div a b` rounds toward
 // negative infinity, and `mod a b` has the divisor's sign, so
 // `div a b * b + mod a b == a` and `mod a b` is in `[0, b)` for a positive
 // `b`.  `int / int` stays undefined; round a `real` with `cast[int, mode]`.
-let div { prim_div }
-let mod { prim_mod }
+let div { __div }
+let mod { __mod }
 
 // `-1.0`, `0.0`, or `1.0`, of any quantity: comparing `x` with `-x` needs no
 // zero of `x`'s dimension.
@@ -48,9 +48,9 @@ let sign { |x| if x < -x then -1.0 else if -x < x then 1.0 else 0.0 }
 // a `lookup` criterion.  There is no default tolerance.
 //
 // `close_abs tol a b`: within `tol`, which has the operands' dimension.
-let close_abs { |tol| |a| |b| prim_abs (a - b) <= tol }
+let close_abs { |tol| |a| |b| __abs (a - b) <= tol }
 
 // `close_rel r a b`: within the fraction `r` of the larger magnitude.
 // Nothing is relatively close to zero but zero; `close_abs t a b or
 // close_rel r a b` is Python's `isclose`.
-let close_rel { |r| |a| |b| prim_abs (a - b) <= r * (prim_abs a >> prim_abs b) }
+let close_rel { |r| |a| |b| __abs (a - b) <= r * (__abs a >> __abs b) }

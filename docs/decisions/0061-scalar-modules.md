@@ -4,8 +4,10 @@
 
 Accepted.  `math` is implemented, with `stats` rewritten on it
 (decision 10); `calendar` and `unicode` come next.  Three refinements
-came with the implementation: the primitives are spelled `prim_abs` and
-so on, names a program cannot see or declare; a const expression
+came with the implementation: the primitives are spelled `__abs` and
+so on, under a new rule that a name starting with `__` is reserved for
+the toolchain, a lex error in a program and allowed in a bundled
+module's source (`04-grammar.md`); a const expression
 computes a `math` call, a failure there being a diagnostic; and the
 facts table gains two rows, each proved in `Sign.lean`: `abs` and
 `sqrt` also keep exactly one, and `mod` by a positive divisor is

@@ -317,19 +317,6 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // shadowed by a binding a reader would mistake for it.  ADR 0060
         // adds `try`.
         const EXPR_BUILTINS: [&str; 7] = ["cast", "fold", "map", "scan", "prescan", "desc", "try"];
-        // A private primitive is looked up at a module function's call
-        // site (ADR 0061 decision 1), so a program's binding of its name
-        // would replace it inside `math`.
-        if crate::expr_check::Builtin::from_name(&name.name).is_some_and(|b| b.is_private()) {
-            errors.push(ResolveError::new(
-                format!(
-                    "`{}` is reserved for the bundled modules and cannot be declared",
-                    name.name
-                ),
-                name.span,
-            ));
-            continue;
-        }
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
                 format!(
@@ -414,8 +401,7 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
     let ascription = |ty: &TypeExpr| -> Result<ColumnType, ResolveError> {
         resolve_type(ty, units, enums, dim_aliases)
     };
-    let (const_values, const_errors) =
-        eval_const_bindings(const_decls, &modules, &ascription, false);
+    let (const_values, const_errors) = eval_const_bindings(const_decls, &modules, &ascription);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -2078,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn math_folds_at_const_time_and_keeps_its_primitives() {
+    fn math_folds_at_const_time() {
         // ADR 0061: a const application computes, with the same rules.
         let program = resolve_program(
             r#"
@@ -2119,9 +2105,6 @@ mod tests {
                 "import math\nlet bad { math.sqrt (2.0 * meter) }",
                 "every exponent even",
             ),
-            // The primitives are the module's alone.
-            ("let bad { prim_sqrt 4.0 }", "unknown name `prim_sqrt`"),
-            ("let prim_sqrt { 1.0 }", "reserved for the bundled modules"),
         ] {
             let errs = errors(src);
             assert!(

@@ -13,8 +13,9 @@ explain it.
 ## Declarations
 
 A program is a sequence of declarations.  Names are `snake_case`, except
-units, enums, and shapes, which are `PascalCase`.  A comment runs from
-`//` to the end of the line.
+units, enums, and shapes, which are `PascalCase`.  A name may not start
+with `__`, which is reserved for the toolchain.  A comment runs from `//`
+to the end of the line.
 
 | Declaration | Form |
 |---|---|
