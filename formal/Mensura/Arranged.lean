@@ -344,6 +344,20 @@ theorem keyInjOn_demote_tag [Fintype D] [LinearOrder D] [Inhabited D]
   -- so they are the same row and their elim-images agree.
   rw [eq_of_mem_card_le_one (hT (k, da)) hra hrb]
 
+/-- **The same discharge over a side of a `split`.**  A part of a functional
+table keyed by `(entity, time)`, demoted to `entity`, may be arranged by the
+demoted column with no assumption: the part is functional
+(`split_functional`), so `keyInjOn_demote_tag` applies to it.  This is the
+window over a part of a partition. -/
+theorem keyInjOn_demote_tag_split [Fintype D] [LinearOrder D] [Inhabited D]
+    (s : K × D → Bool) {T : Table (K × D) H σ} (hT : Functional T) :
+    KeyInjOn (K := K) (ω := D)
+        (fun _ r => (r (Sum.inr ()) : Cell D).getD default) (demote (split s T).1) ∧
+      KeyInjOn (K := K) (ω := D)
+        (fun _ r => (r (Sum.inr ()) : Cell D).getD default) (demote (split s T).2) :=
+  ⟨keyInjOn_demote_tag (split_functional s hT).1,
+   keyInjOn_demote_tag (split_functional s hT).2⟩
+
 /-! ## The bridge to the algebra: an arranged verb is a safe fiber action
 
 The blueprint's reserved node called arranged verbs "deliberately not

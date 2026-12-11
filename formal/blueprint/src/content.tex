@@ -1295,6 +1295,33 @@ the same elements.
   which holds at most one row, so they are the same row.
 \end{proof}
 
+\begin{theorem}[Both sides of a split of a functional table are functional]
+  \label{thm:split-functional}\lean{Mensura.split_functional}\leanok
+  \uses{def:split, def:functional}
+  A \ref{def:split} gives each side, at every key, the source's bag or the
+  empty bag, so a side holds at most one row per key whenever the source
+  does.  This is the propagation row behind the cardinality and the gradings
+  of a split side and of a part of a partition, which is a split of its
+  source; nested partitions follow by applying it again to a side.
+\end{theorem}
+\begin{proof}\leanok
+  A table that holds a sub-bag of a functional table's rows at every key is
+  functional, and each side of a split is such a table.
+\end{proof}
+
+\begin{theorem}[A projected key component is injective over a split side]
+  \label{thm:keyinjon-demote-tag-split}\lean{Mensura.keyInjOn_demote_tag_split}\leanok
+  \uses{thm:keyinjon-demote-tag, thm:split-functional}
+  A side of a split of a functional table keyed by $(k,d)$, projected to
+  $k$, may be arranged by the projected component with no assumption.  This
+  is the window over a part of a partition: a history keyed by entity and
+  time, divided by entity, scanned in time order within one part.
+\end{theorem}
+\begin{proof}\leanok
+  The side is functional by \ref{thm:split-functional}, so
+  \ref{thm:keyinjon-demote-tag} applies to it.
+\end{proof}
+
 \chapter{Physical dimensions}
 
 This chapter is standalone: it backs ADR 0026's dimensional-unit model and
