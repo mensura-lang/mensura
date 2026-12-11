@@ -1620,7 +1620,7 @@ fn split_template(raw: &str, span: Span) -> Result<NameTemplate, ParseError> {
                     });
                 }
                 segments.push(NameSeg::Param(Ident {
-                    name,
+                    name: crate::unicode::to_nfc(&name),
                     span: name_span,
                 }));
             }

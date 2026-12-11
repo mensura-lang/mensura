@@ -86,14 +86,18 @@ The rules, all derived from the schema:
   normalize differently once a later Unicode version assigns it, so the
   text would not keep its meaning across an upgrade.  Private-use code
   points are assigned (`Co`) and are accepted.
-- **The Unicode version is pinned by the toolchain: Unicode 16.0.0.**
-  The normalization tables (`unicode-normalization` 0.1.24) and the
-  general-category table (`unicode-general-category` 1.1.0) implement
+- **The Unicode version is pinned by the toolchain: Unicode 18.0.0.**
+  The normalization tables (`unicode-normalization` 0.1.26) and the
+  general-category table (`unicode-properties` 0.1.5) implement
   the same version, and both crates are pinned exactly in the workspace
   `Cargo.toml`.  No store records the version: Unicode's normalization
   stability policy keeps text normalized under one version normalized
   under every later one for assigned characters, so an upgrade is a
   release note, not a migration.
+- **Field names are NFC.**  A record's field names are normalized
+  before they are matched to columns; two names equal after it are an
+  error.  Which characters an identifier may hold follows `unicode-xid`
+  0.2.6, at Unicode 16.0.0.
 - **Enums.**  The value must be one of the type's declared variants,
   compared after normalization (the declared spellings are NFC too, see
   `docs/language/04-grammar.md`).

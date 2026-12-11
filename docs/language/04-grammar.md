@@ -54,6 +54,12 @@ contextual**: the parser recognizes words such as `unit`, `store`, `shape`,
 `attr`, `domain`, `enum`, and `view` by their text *in the position where
 they are expected*, not by reserving them globally.
 
+An **identifier** is a UAX#31 identifier, with a leading `_` allowed.
+The lexer converts it to NFC, so two spellings equal by canonical
+equivalence are one name (`docs/decisions/0054-nfc-strings.md`).  Which
+characters may appear follows the `unicode-xid` tables, whose Unicode
+version can trail the pinned one of `docs/toolkit/05-ingestion.md`.
+
 A backtick-delimited **template** (`` `{col}_z` ``) lexes to a single token
 carrying its raw inner text; the parser splits it into literal and `{param}`
 segments.  Template tokens appear only as shape attribute names.

@@ -803,6 +803,7 @@ fn literal_field_name(name: &NameTemplate) -> Result<String, ResolveError> {
             }
         }
     }
+    let rendered = mensura_syntax::unicode::to_nfc(&rendered);
     if !is_identifier(&rendered) {
         return Err(ResolveError::new(
             format!("`{rendered}` is not a valid attribute name"),

@@ -7,7 +7,8 @@ Accepted.  Touches the ingestion decoder (`crates/mensura-runtime`,
 `docs/toolkit/05-ingestion.md`, `docs/language/02-stores.md`, and
 `docs/language/04-grammar.md`.  No `formal/` work.  Amended: the type is
 named `text` (see "Amendment: the type is `text`" below); the decisions
-keep the old name as written.
+keep the old name as written.  Amended again: identifiers are NFC (see
+"Amendment 2: identifiers are NFC").
 
 ## Context
 
@@ -136,3 +137,19 @@ checker does not reserve it yet.  A bundled module never takes the name of a typ
 because a type in expression position (`cast[real]` already puts one
 there) would make `text.lower` ambiguous; the text operations of #112
 take another module name.
+
+## Amendment 2: identifiers are NFC
+
+Field names become column names and the keys ingested records are
+matched by, so they need the same canonical equality as text.  The lexer
+converts every identifier, and every `{param}` in a name template, to
+NFC; a rendered template name is normalized after interpolation.  The
+ingestion decoder normalizes record field names before matching them;
+two names equal after normalization are an error.
+
+Which characters may form an identifier is UAX#31 at the version of the
+`unicode-xid` tables, which may trail the pinned version of decision 4.
+A character newly assigned there is accepted in text and rejected in an
+identifier; an upgrade of the tables only admits more identifiers, since
+`XID_Start` and `XID_Continue` are stable.  Both versions are recorded in
+`docs/toolkit/05-ingestion.md`.

@@ -651,7 +651,8 @@ fn render_template(name: &NameTemplate, str_bind: &HashMap<&str, &str>) -> Strin
             NameSeg::Param(p) => out.push_str(str_bind.get(p.name.as_str()).copied().unwrap_or("")),
         }
     }
-    out
+    // A concatenation of NFC strings need not be NFC.
+    mensura_syntax::unicode::to_nfc(&out)
 }
 
 /// Render a conformance claim for diagnostics: `Tabular[Person]`,
