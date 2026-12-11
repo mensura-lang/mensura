@@ -1,0 +1,41 @@
+import stats
+
+// One temperature reading per machine and day.
+unit Reading {
+  machine: int
+  day: int
+}
+store readings {
+  unit { Reading }
+  attr { temperature: real }
+}
+
+// The model is trained on some machines and used on others.
+partition by_machine {
+  source { readings }
+  parts {
+    train { |k| k.machine < 500 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+// Mean temperature of each machine, over every reading.
+view machine_mean {
+  readings
+    |> demote day
+    |> assume { complete }
+    |> map_bags |_, b| (.mean_temperature = stats.mean b.temperature)
+}
+
+view train_features in by_machine.train {
+  by_machine.train
+    |> lookup_total machine_mean |k, _| (.machine = k.machine)
+    |> flat_map |_, r| (.excess = r.temperature - r.mean_temperature)
+}
+
+view test_features in by_machine.test {
+  by_machine.test
+    |> lookup_total machine_mean |k, _| (.machine = k.machine)
+    |> flat_map |_, r| (.excess = r.temperature - r.mean_temperature)
+}

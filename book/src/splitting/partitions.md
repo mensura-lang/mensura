@@ -167,38 +167,35 @@ not permitted.
 
 ## A statistic keyed by the part's field
 
-Under a split by time, a statistic of each day is computed from that
-day's rows, and every day lies in one part.  Such a statistic may be
-computed once, over the whole source, and read by every part.  Here each
-machine's reading is compared with the mean of its site on the same day:
+When the parts are split by machine, a statistic of each machine is
+computed from that machine's readings only, and every machine lies in one
+part.  Such a statistic may be computed once, over the whole source, and
+read by every part.  Here each reading is compared with its machine's
+mean temperature:
 
 ```mensura
-{{#include ../examples/partition-by-day.mensura}}
+{{#include ../examples/partition-by-machine.mensura}}
 ```
 
-`site_day` is keyed by `(site, day)` and reads every row of `readings`,
+`machine_mean` is keyed by `machine` and reads every row of `readings`,
 yet both views check.  Two things make it safe, and the checker looks for
 both:
 
 - **The statistic keeps the predicate's fields in its key.**  The
-  predicate reads `day`, and `day` stays in `site_day`'s key, carried
-  unchanged from the store: no stage rewrites it.  The value at a key
-  `(s, d)` is computed only from readings of day `d`.
+  predicate reads `machine`, and `machine` stays in `machine_mean`'s key,
+  carried unchanged from the store: no stage rewrites it.  The value at a
+  key `m` is computed only from the readings of machine `m`.
 - **The lookup copies those fields from the reading row.**  The key
-  record says `.day = k.day`, so a training reading looks up the
-  statistic of its own day, which lies in `train`.  Its other labels,
-  such as `.site = r.site`, may be anything.
+  record says `.machine = k.machine`, so a training reading looks up the
+  statistic of its own machine, which lies in `train`.  A key record may
+  have other labels besides, computed in any way.
 
-If either fails, the lookup brings in values of the other part.  A
-site's mean over every day, keyed by `site` alone, is the leak of the
-previous section; so is a lookup with `.day = k.day + 1`, with which the
-training reading of day 299 looks up day 300, a test day.  The checker
-rejects any key that computes the field rather than copying it, even one
-that happens to stay on the same side.
-
-Computing the statistic from `by_day.train` alone would also satisfy
-`train_features`, but then it holds no test day, and a `lookup_total`
-from `test_features` would match none of its rows.
+If either fails, the lookup brings in values of the other part.  The mean
+of each day over every machine, keyed by `day` alone, is the leak of the
+previous section; so is a lookup with `.machine = k.machine + 1`, with
+which the readings of machine 499 look up machine 500, a test machine.
+The checker rejects any key that computes the field rather than copying
+it, even one that happens to stay on the same side.
 
 ## Train, validation, and test
 
