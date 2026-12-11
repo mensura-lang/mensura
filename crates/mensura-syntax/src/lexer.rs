@@ -165,7 +165,9 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        TokenKind::Ident(self.src[start..self.pos].to_string())
+        // Identifiers are NFC like text, so names equal by canonical
+        // equivalence are one name (ADR 0054, amendment 2).
+        TokenKind::Ident(crate::unicode::to_nfc(&self.src[start..self.pos]))
     }
 
     fn lex_number(&mut self) -> Result<TokenKind, LexError> {
@@ -602,6 +604,18 @@ mod tests {
             vec![
                 TokenKind::Str("caf\u{e9}".into()),
                 TokenKind::Str("caf\u{e9}".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_identifier_is_normalized_to_nfc() {
+        let src = "caf\u{65}\u{301} caf\u{e9}";
+        assert_eq!(
+            kinds(src),
+            vec![
+                TokenKind::Ident("caf\u{e9}".into()),
+                TokenKind::Ident("caf\u{e9}".into()),
             ]
         );
     }

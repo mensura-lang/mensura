@@ -74,6 +74,19 @@ pub fn decode_record(schema: &Schema, record: &Record, at: usize) -> Result<Row,
         message,
     };
 
+    // Field names match column names after NFC, as identifiers are NFC
+    // (ADR 0054, amendment 2); two keys equal after it name one field twice.
+    let mut normalized = Record::new();
+    for (name, value) in record {
+        let key = mensura_syntax::unicode::to_nfc(name);
+        if normalized.insert(key, value.clone()).is_some() {
+            return Err(err(format!(
+                "field `{name}` appears twice once normalized to NFC"
+            )));
+        }
+    }
+    let record = &normalized;
+
     // The column set is closed, so an unrecognized field is an error rather
     // than something to drop: a typo'd field name is exactly the class of
     // mistake silence would hide (ADR 0034 decision 3).
@@ -417,6 +430,23 @@ mod tests {
             read("9007199254740993"),
             Value::Real(9_007_199_254_740_992.0)
         );
+    }
+
+    #[test]
+    fn field_names_match_after_nfc() {
+        let s = schema(
+            "unit K { id: text }\nregistry r { unit { K } attr { caf\u{e9}: int } }",
+            "r",
+        );
+        let r = Record::from([
+            ("id".into(), Scalar::Text("k".into())),
+            ("cafe\u{301}".into(), Scalar::Int(1)),
+        ]);
+        decode_record(&s, &r, 1).expect("decodes");
+        let mut twice = r.clone();
+        twice.insert("caf\u{e9}".into(), Scalar::Int(2));
+        let e = decode_record(&s, &twice, 1).expect_err("twice");
+        assert!(e.message.contains("appears twice"), "{e:?}");
     }
 
     /// date and instant rules are tested in `temporal.rs`.

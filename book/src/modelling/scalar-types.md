@@ -103,9 +103,11 @@ into a store, is converted to NFC, the composed form, so equality, keys, and
 `lookup` agree with what you see.  The conversion is silent: it never rejects
 text for being decomposed, and two payloads that differ only in this way land
 on the same row.  Enum variants are normalized too, so two variants that
-differ only in normalization are reported as a duplicate.
+differ only in normalization are reported as a duplicate.  Names (fields,
+units, stores, views) are normalized the same way, and a field name in
+ingested data matches its column after normalization.
 
-The toolchain pins one Unicode version (16.0) for this.  Text holding a
+The toolchain pins one Unicode version (18.0) for this.  Text holding a
 code point that version leaves unassigned is rejected, in source and at
 ingestion alike, with an error naming the code point (`U+0378`, say): its
 meaning could change once a later version assigns it.  Private-use code

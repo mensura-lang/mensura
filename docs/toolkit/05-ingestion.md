@@ -94,6 +94,10 @@ The rules, all derived from the schema:
   stability policy keeps text normalized under one version normalized
   under every later one for assigned characters, so an upgrade is a
   release note, not a migration.
+- **Field names are NFC.**  A record's field names are normalized
+  before they are matched to columns; two names equal after it are an
+  error.  Which characters an identifier may hold follows `unicode-xid`
+  0.2.6, at Unicode 16.0.0.
 - **Enums.**  The value must be one of the type's declared variants,
   compared after normalization (the declared spellings are NFC too, see
   `docs/language/04-grammar.md`).
