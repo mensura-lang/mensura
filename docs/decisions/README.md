@@ -72,3 +72,4 @@ both rows.
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Proposed; amends 0045, 0056, 0058 |
+| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Proposed |
