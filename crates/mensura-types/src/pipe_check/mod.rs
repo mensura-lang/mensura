@@ -325,7 +325,7 @@ fn dispatch_op(
         "split" => op_split(sources, input, args, span),
         "union" => op_union(input, args, span),
         "lookup" => op_join(sources, input, args, span, JoinKind::Left),
-        "lookup_total" => op_join(sources, input, args, span, JoinKind::Inner),
+        "lookup_total" => op_join(sources, input, args, span, JoinKind::Total),
         "unpivot" => op_unpivot(input, args, span),
         "pivot" => op_pivot(input, args, span),
         "assume" => op_assume(input, args, span),
@@ -2184,8 +2184,9 @@ mod tests {
             .with("wide", wide)
             .with("machines", machines)
             .with_ambient(ambient_with_bag());
-        // An unmatched row drops out of its fiber; `lookup` keeps it
-        // (`lookup_exhaustive`), `lookup_total` does not.
+        // `lookup` keeps every row (`lookup_exhaustive`); `lookup_total`
+        // keeps the facts of the filter the formal model proves, so it
+        // does not carry the axis (ADR 0065 decision 4).
         let kept = table_of(
             pipe_ty(
                 &s,

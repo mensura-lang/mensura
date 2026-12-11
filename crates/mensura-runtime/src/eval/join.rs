@@ -15,14 +15,15 @@ use super::{
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinKind {
+    /// `lookup`: an unmatched row is kept with the added columns missing.
     Left,
-    Inner,
+    /// `lookup_total`: an unmatched row fails the view (ADR 0065).
+    Total,
 }
 
 /// `lookup` / `lookup_total right |k, r| (.f = ...)` (section 6.4): join a fixed
-/// right table by a key computed over the left row.  The right table has a
-/// single key column; each of its rows at the key matches, so a bag right
-/// table yields one output row per match.
+/// right table by a key computed over the left row.  Each right row at the
+/// key matches, so a bag right table yields one output row per match.
 pub(super) fn eval_join(
     env: &BTreeMap<String, TableVal>,
     input: SourceTable,
@@ -50,18 +51,26 @@ pub(super) fn eval_join(
     // in the right key's column order.
     let (params, key_body) = lambda_parts(&[key_arg], 2)?;
     let mut rows = Vec::new();
+    // For `lookup_total`: the first key that found nothing, and how many
+    // rows found nothing.
+    let mut unmatched: Option<Vec<(String, String)>> = None;
+    let mut unmatched_rows = 0usize;
     for row in &input.rows {
         let scope = row_scope(&input, params[0], params[1], row);
         let RtVal::Rec(record) = eval_key(&scope, key_body)? else {
             return internal("a join key is not a record");
         };
-        let key = right
+        let values = right
             .key
             .iter()
             .map(|c| match field_at(&record, &c.name) {
-                Some(v) => key_of(v),
+                Some(v) => Ok(v),
                 None => internal(format!("the join key has no field `{}`", c.name)),
             })
+            .collect::<Result<Vec<_>, _>>()?;
+        let key = values
+            .iter()
+            .map(|v| key_of(v))
             .collect::<Result<Vec<_>, _>>()?;
         match (by_key.get(&key), kind) {
             (Some(matches), _) => {
@@ -76,8 +85,37 @@ pub(super) fn eval_join(
                 out.extend(std::iter::repeat_n(Value::Missing, right.attrs.len()));
                 rows.push(out);
             }
-            (None, JoinKind::Inner) => {}
+            (None, JoinKind::Total) => {
+                unmatched_rows += 1;
+                unmatched.get_or_insert_with(|| {
+                    right
+                        .key
+                        .iter()
+                        .zip(&values)
+                        .map(|(c, v)| (c.name.clone(), v.grain_key()))
+                        .collect()
+                });
+            }
         }
+    }
+    if let Some(key) = unmatched {
+        // No single output carries the failure: a later stage may coarsen
+        // the key or filter the row, so the view's output is dropped.
+        let key: Vec<String> = key.iter().map(|(c, v)| format!("{c} = {v}")).collect();
+        let others = match unmatched_rows - 1 {
+            0 => String::new(),
+            1 => " (and 1 more row)".to_string(),
+            n => format!(" (and {n} more rows)"),
+        };
+        return Err(EvalError {
+            message: format!(
+                "`lookup_total` found no row of `{right_name}` at ({}){others}; \
+                 every row must find one: use `lookup` to keep unmatched rows \
+                 with the looked-up columns missing",
+                key.join(", ")
+            ),
+            drops_output: true,
+        });
     }
     let mut attrs = input.attrs;
     attrs.extend(right.attrs.iter().cloned());

@@ -59,27 +59,28 @@ use windows::window_starts;
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvalError {
     pub message: String,
-    /// Whether an unrepresentable result reached a place that needs a
-    /// concrete value (a key, a condition that shapes the table, an order),
-    /// so no single output can carry it: the view's whole output is then
-    /// dropped and reported (ADR 0060 decision 3).
-    pub unrepresentable: bool,
+    /// Whether the failure comes from the data and no single output can
+    /// carry it, so the view's whole output is dropped and reported: an
+    /// unrepresentable result at a place that needs a concrete value (a
+    /// key, a condition that shapes the table, an order; ADR 0060
+    /// decision 3), or a `lookup_total` row with no match (ADR 0065).
+    pub drops_output: bool,
 }
 
 impl From<String> for EvalError {
     fn from(message: String) -> Self {
         EvalError {
             message,
-            unrepresentable: false,
+            drops_output: false,
         }
     }
 }
 
-/// An unrepresentable result that no single output can carry.
+/// A failure caused by the data that no single output can carry.
 fn unattributable<T>(reason: &str) -> Result<T, EvalError> {
     Err(EvalError {
         message: reason.to_string(),
-        unrepresentable: true,
+        drops_output: true,
     })
 }
 
@@ -486,7 +487,7 @@ fn apply_op(
             env,
             expect_table(input)?,
             args,
-            JoinKind::Inner,
+            JoinKind::Total,
         )?)),
         "unpivot" => Ok(TableVal::Table(eval_unpivot(expect_table(input)?, args)?)),
         "pivot" => Ok(TableVal::Table(eval_pivot(expect_table(input)?, args)?)),
@@ -1792,7 +1793,9 @@ mod tests {
         let rows = eval_over(
             stores,
             r#"view crewed {
-              visits |> lookup_total slots |k, _| (.day = k.day, .code = k.site.code)
+              visits
+                |> lookup slots |k, _| (.day = k.day, .code = k.site.code)
+                |> flat_map |_, r| if r.crew is missing then () else r
             }"#,
             &data,
         );
@@ -1819,16 +1822,17 @@ mod tests {
     }
 
     #[test]
-    fn lookup_total_drops_unmatched_rows() {
-        let rows = eval_over(
+    fn lookup_total_fails_on_an_unmatched_row() {
+        // ADR 0065: an unmatched row is not dropped; it fails the view,
+        // naming the key, and the whole output is dropped.
+        let error = try_eval_over(
             FLEET,
             r#"view located { machines |> lookup_total sites |_, r| (.code = r.site) }"#,
             &fleet_rows(),
-        );
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][0], Value::Text("m1".into()));
-        // By name: hours, region, site.
-        assert_eq!(rows[0][2], Value::Text("north".into()));
+        )
+        .expect_err("m2's site is not in sites");
+        assert!(error.drops_output);
+        assert!(error.message.contains("code = sX"), "{error}");
     }
 
     #[test]
@@ -1864,12 +1868,6 @@ mod tests {
                 (Value::Text("m2".into()), Value::Missing),
             ]
         );
-        let total = eval_over(
-            &stores,
-            r#"view logged { machines |> lookup_total site_log |_, r| (.code = r.site) }"#,
-            &data,
-        );
-        assert_eq!(total.len(), 2);
     }
 
     const READINGS: &str = r#"
