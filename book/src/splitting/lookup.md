@@ -155,9 +155,8 @@ unmatched rows with the looked-up columns missing
 ```
 
 A lookup that finds nothing is often a sign that the table looked into was
-computed from the wrong rows, such as a statistic per year fitted on
-earlier years and looked up from later ones.  `lookup_total` says so at the
-first key it cannot find, rather than handing on a smaller table.  When some
+computed from the wrong rows.  `lookup_total` says so at the first key it
+cannot find, rather than handing on a smaller table.  When some
 rows are expected to find nothing, write `lookup`, and either supply a
 value with `??` or drop those rows with a `flat_map`, as `located_only`
 does.  `--keep-going` finishes the run without the view (see

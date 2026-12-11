@@ -81,10 +81,7 @@ patients.  `train_features` and `test_features` declare their parts.
 `train_features` uses `lookup_total`, since every training cohort has a
 mean.  `test_features` uses `lookup`: a test cohort with no training
 patient has no mean, and `lookup` keeps its rows with `gap` missing,
-where `lookup_total` would stop the run at that cohort.  The same holds
-for a statistic per year when the parts are split by year: fitted on the
-training years, it has no row for any test year, so the test part has
-to compute it from its own rows or look up something else.
+where `lookup_total` would stop the run at that cohort.
 
 Declaring the part is what protects a view against a later edit.  If
 `train_features` were changed to read `(by_patient.train,
