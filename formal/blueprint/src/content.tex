@@ -1309,19 +1309,6 @@ the same elements.
   functional, and each side of a split is such a table.
 \end{proof}
 
-\begin{theorem}[A projected key component is injective over a split side]
-  \label{thm:keyinjon-demote-tag-split}\lean{Mensura.keyInjOn_demote_tag_split}\leanok
-  \uses{thm:keyinjon-demote-tag, thm:split-functional}
-  A side of a split of a functional table keyed by $(k,d)$, projected to
-  $k$, may be arranged by the projected component with no assumption.  This
-  is the window over a part of a partition: a history keyed by entity and
-  time, divided by entity, scanned in time order within one part.
-\end{theorem}
-\begin{proof}\leanok
-  The side is functional by \ref{thm:split-functional}, so
-  \ref{thm:keyinjon-demote-tag} applies to it.
-\end{proof}
-
 \chapter{Physical dimensions}
 
 This chapter is standalone: it backs ADR 0026's dimensional-unit model and
