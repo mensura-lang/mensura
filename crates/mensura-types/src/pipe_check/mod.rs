@@ -433,11 +433,13 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
+            ..
         }) => Vec::new(),
         // ADR 0056 decision 5.
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt,
+            ..
         }) if opt.may_fail() => error(
             "an `if` condition may be invalid; state what a failure decides \
              with `!! true` or `!! false`",
@@ -446,6 +448,7 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Optional,
+            ..
         }) => error(
             // ADR 0039.
             "an `if` condition may be missing; state the absent-row policy \
@@ -497,7 +500,7 @@ fn lambda_params<'a>(
 /// construction rather than by a rule someone must remember to write.
 fn column_of(ty: &Ty) -> Option<(ColumnType, Optionality)> {
     match ty {
-        Ty::Value { domain, opt } => Some((domain.clone(), *opt)),
+        Ty::Value { domain, opt, .. } => Some((domain.clone(), *opt)),
         Ty::Bag { .. } | Ty::Rows(_) | Ty::Record(_) | Ty::Desc(_) | Ty::Fn(_) | Ty::Builtin(_) => {
             None
         }

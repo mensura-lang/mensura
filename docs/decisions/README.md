@@ -67,7 +67,7 @@ both rows.
 | 0053 | `cast[T] x`: one closed conversion table for numbers and time; retires `to_real` | Accepted; the exact cast is `int!` per 0056 |
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
-| 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted, marker implemented, division and `stats` pending; record `parse` per 0057 |
+| 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |

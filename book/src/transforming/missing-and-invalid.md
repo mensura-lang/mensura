@@ -106,11 +106,17 @@ Two things produce an invalid value:
 
 - the exact conversion `cast[int!, exact] x`, when `x` is not a whole
   number ([Scalar types](../modelling/scalar-types.md));
-- the literal `invalid`.
+- the literal `invalid`;
+- a division `a / b`, unless `b` is known not to be zero;
+- a power `a ^ b` with a `real` exponent, unless `a` is known not to be
+  negative (and not to be zero, when `b` may be negative).
 
-Arithmetic with no finite answer, such as a division by zero, stops the
-run with an error instead ([Reals are
-finite](../modelling/scalar-types.md#reals-are-finite)).
+The checker knows a value is not zero or not negative from how it was
+computed: a literal, a unit, a count `#b`, a square `x * x`, and sums,
+products, and quotients of such values.  So `x / 2.0` and
+`x / cast[real] #b` are plain, while `x / (a - b)` may be invalid.  A
+result too large to represent still stops the run with an error ([Reals
+are finite](../modelling/scalar-types.md#reals-are-finite)).
 
 ## Errors you may see
 

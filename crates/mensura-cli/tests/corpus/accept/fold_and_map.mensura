@@ -23,8 +23,9 @@ view reductions {
       // The mapper is open: any well-typed expression over the element.
       .sq = fold `+` (|v| v * v) b.mass,
       // Over the fiber the element is a whole *row*: ADR 0029's headline
-      // example, expressible only once `b` became the bag of rows.
-      .bmi_total = fold `+` (|r| r.mass / (r.height * r.height)) b,
+      // example, expressible only once `b` became the bag of rows.  A zero
+      // height leaves the ratio undefined, and `!!` says what it adds.
+      .bmi_total = fold `+` (|r| r.mass / (r.height * r.height) !! 0.0) b,
       // `map` builds a computed bag no projection sigil could express.
       .heaviest = fold `>>` (|v| v) (map (|r| r.mass) b),
       // The bag is the trailing argument, so the pipe composes.

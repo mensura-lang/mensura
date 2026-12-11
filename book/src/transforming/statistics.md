@@ -40,12 +40,16 @@ report.  `stats.kurt_pop` and `stats.kurt_samp` are the same pair for
 kurtosis, and both are *excess* kurtosis: zero for a normal distribution.
 `stats.corr` is Pearson's correlation, where the two conventions cancel.
 
-A statistic that does not exist stops the run with an evaluation error,
-the same answer `real` division gives for zero over zero: the sample
-variance of a single value, the sample skewness of fewer than three, the
-sample kurtosis of fewer than four, or a correlation with a column that
-never varies.  A `real` is always finite, so there is no `NaN` to hide
-in a column.
+A statistic that may not exist is a `real!`, and where it does not, its
+value is [invalid](missing-and-invalid.md): the sample variance of a
+single value, the sample skewness of fewer than three, the sample
+kurtosis of fewer than four, the skewness or kurtosis of a column that
+never varies, or a correlation with one.  So `var_samp`, `std_samp`,
+`cov_samp`, `corr`, and the four `skew_*` and `kurt_*` bindings need a
+`!!` before they are stored, as in the example: `!! missing` stores an
+absent value.  `mean`, `var_pop`, `std_pop`, `cov_pop`, `median`, and
+`quantile` divide only by a count, which is never zero, so they are a
+plain `real`.
 
 ## Median and quantiles
 

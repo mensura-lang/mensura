@@ -2,11 +2,15 @@
 
 ## Status
 
-Accepted.  Implemented in part: the marker itself (decisions 1 to 5 and
-9), produced by the exact cast and the literal `invalid`.  Division and
-power (the rest of decision 6) remain evaluation errors until the facts
-of decision 7 are proved in `formal/`, and the `stats` module (decision
-8) waits for them.
+Accepted and implemented.  The facts of decision 7 are proved in
+`formal/Mensura/Expr/Sign.lean`.  Three refinements came with the
+implementation: the first open question is resolved (a `+` fold of
+positives is positive, since a bag is never empty); `#b` is positive
+with no condition on `dense` (a fiber is never empty, and `dense` fills
+a reduced column without evaluating an expression over an empty
+fiber); and a third fact, exactly one, holds of a unit and survives
+`*`, `/`, and an integer `^` exactly, so a unit product or power stays
+non-zero and `9.8 * meter / second^2` is plain.
 
 Amends ADR 0039 (decision boundaries also demand `!`-free
 values, and `is known` is removed) and ADR 0053 (the exact cast is
@@ -213,9 +217,9 @@ parsed and not checked; the other two positions are implemented.
 
 ## Open questions
 
-- **A count that is non-zero inside a module.**  `stats.mean` divides
-  by ``cast[real] (fold `+` (|_| 1) xs)``, and ADR 0052 rejects `#xs`.
-  Either the fact covers a `+` fold of a positive literal over a
-  non-empty column, or `mean` becomes `real!`.
+- **A count that is non-zero inside a module.**  Resolved: a `+` fold
+  of positive values is positive, because every bag is a fiber or
+  derived row by row from one and a fiber is never empty
+  (`foldSum_pos`).  `stats.mean` stays a plain `real`.
 - A count over the paper-1 benchmark tasks of the divisions that stay
   `real!`.

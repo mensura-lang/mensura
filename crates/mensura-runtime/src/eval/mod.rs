@@ -2454,7 +2454,7 @@ mod tests {
             SAMPLES,
             &format!(
                 "view s {{ samples |> demote id |> assume {{ complete }} \
-                 |> map_bags |k, b| (.v = {expr}) }}"
+                 |> map_bags |k, b| (.v = ({expr}) !! missing) }}"
             ),
             &samples(),
         );
@@ -2528,13 +2528,13 @@ mod tests {
     #[test]
     fn a_lifted_branch_that_fails_is_raised_only_when_taken() {
         // The `else` branch reads no element, so it is lifted out of the
-        // mapper and evaluated once; its division by zero fails, and since
+        // mapper and evaluated once; its overflow fails, and since
         // no element takes the branch, that failure must not surface.
         let src = |cond: &str| {
             format!(
                 "view v {{ machines |> assume {{ complete }} |> map_bags |_, b| (
                    .n = fold `+` (|h| if {cond} then h else
-                          cast[int, floor] (bag.sum (map (|x| cast[real] x) b.hours) * 0.0 / 0.0))
+                          cast[int, floor] (bag.sum (map (|x| cast[real] x) b.hours) * 1e300 * 1e300))
                         b.hours) }}"
             )
         };
@@ -2544,7 +2544,7 @@ mod tests {
         // Taken, it fails as it always did.
         let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
             .expect_err("the branch is taken");
-        assert!(e.message.contains("division by zero"), "{e}");
+        assert!(e.message.contains("overflow"), "{e}");
     }
 
     #[test]
@@ -2588,7 +2588,7 @@ mod tests {
         // Group `b`: dx = -2 -1 0 1 2, dy = -2 0 1 0 1, so sxy = 6, sxx = 10,
         // syy = 6, and r = 6 / sqrt(60).  Group `a` has a constant `y`: its
         // covariance is zero, and its correlation does not exist (see
-        // `stats_that_do_not_exist_are_evaluation_errors`).
+        // `stats_that_do_not_exist_are_invalid`).
         assert_close(
             "stats.cov_pop (|r| r.x) (|r| r.y) b",
             &[("a", 0.0), ("b", 6.0 / 5.0)],
@@ -2633,14 +2633,17 @@ mod tests {
     }
 
     #[test]
-    fn stats_that_do_not_exist_are_evaluation_errors() {
+    fn stats_that_do_not_exist_are_invalid() {
         // Without `demote`, a fiber holds one value: the sample statistics
-        // divide by zero, and the population ones are zero.  With it, group
-        // `a`'s constant `y` makes its correlation divide by zero.
+        // are undefined, and the population ones are zero.  With it, group
+        // `a`'s constant `y` leaves its correlation undefined.  Undefined is
+        // `invalid` (ADR 0056 decision 8), discharged here to missing.
         let run = |prefix: &str, src: &str| {
-            try_eval_over(
+            eval_over(
                 SAMPLES,
-                &format!("view s {{ samples {prefix} |> map_bags |k, b| (.v = {src}) }}"),
+                &format!(
+                    "view s {{ samples {prefix} |> map_bags |k, b| (.v = ({src}) !! missing) }}"
+                ),
                 &samples(),
             )
         };
@@ -2655,13 +2658,9 @@ mod tests {
             ("", "stats.median b.x", true),
             (demoted, "stats.corr (|r| r.x) (|r| r.y) b", false),
         ] {
-            match run(prefix, src) {
-                Ok(_) => assert!(exists, "`{src}` should fail"),
-                Err(e) => {
-                    assert!(!exists, "`{src}`: {e}");
-                    assert!(e.message.contains("division by zero"), "`{src}`: {e}");
-                }
-            }
+            let rows = run(prefix, src);
+            let first = rows.first().and_then(|row| row.last()).expect("a row");
+            assert_eq!(matches!(first, Value::Real(_)), exists, "`{src}`: {rows:?}");
         }
     }
 
@@ -2669,12 +2668,22 @@ mod tests {
     fn real_arithmetic_without_a_finite_result_is_an_evaluation_error() {
         use BinOp::*;
         let r = Value::Real;
+        // Undefined on the data is `invalid` (ADR 0056 decision 6).
+        for (op, a, b) in [
+            (Div, r(1.0), r(0.0)),
+            (Div, r(0.0), r(-0.0)),
+            (Pow, r(-1.0), r(0.5)),
+            (Pow, r(0.0), r(-1.0)),
+            (Pow, r(0.0), Value::Int(-1)),
+        ] {
+            assert_eq!(
+                arithmetic(op, a.clone(), b.clone()),
+                Ok(Value::Invalid),
+                "{a:?} {op:?} {b:?}"
+            );
+        }
+        // Overflow stays an evaluation error.
         for (op, a, b, needle) in [
-            (Div, r(1.0), r(0.0), "division by zero"),
-            (Div, r(0.0), r(-0.0), "division by zero"),
-            (Pow, r(-1.0), r(0.5), "fractional power"),
-            (Pow, r(0.0), r(-1.0), "negative power"),
-            (Pow, r(0.0), Value::Int(-1), "negative power"),
             (Mul, r(1e200), r(1e200), "overflow in `*`"),
             (Pow, r(1e200), Value::Int(2), "overflow in `^`"),
             (Sub, r(-f64::MAX), r(f64::MAX), "overflow in `-`"),

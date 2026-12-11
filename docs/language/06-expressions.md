@@ -108,10 +108,11 @@ The atomic values are:
   These
   are dimensionless and are stored in whatever numeric representation the
   runtime configuration selects.  Ordinary arithmetic applies to them.
-  A `real` is always finite: an operation with no finite result
-  (division by zero, a negative number to a fractional power, overflow)
-  is an evaluation error, as integer overflow is, and a literal too
-  large for a `real` is a lex error.  There is no `NaN` or infinity to
+  A `real` is always finite.  An operation the data can make undefined
+  (division by zero, a negative number to a fractional power, zero to a
+  negative power) is `invalid` where the checker cannot rule it out,
+  below; overflow is an evaluation error, as integer overflow is, and a
+  literal too large for a `real` is a lex error.  There is no `NaN` or infinity to
   store.  Underflow rounds toward zero, as any real result rounds.
 - **Strings**: `"text"`.
 - **Booleans**: `true`, `false`.
@@ -448,10 +449,22 @@ The rules mirror the missing axis, one for one:
   type (a field, a const ascription) takes no `!`, and a const expression
   has none.
 
-What produces a `!` today is the exact cast, `cast[int!, exact] x`, and
-the literal `invalid`.  Division by zero and a fractional power of a
-negative number remain evaluation errors until the checker can tell which
-divisions cannot fail (ADR 0056, Decisions 6 and 7).
+What produces a `!` is the exact cast, `cast[int!, exact] x`, the literal
+`invalid`, and the two operations the data can make undefined (ADR 0056,
+Decisions 6 and 7): `a / b` unless `b` is known non-zero, and `a ^ b` with
+a `real` exponent unless `a` is known non-negative and, when `b` is not a
+non-negative literal, non-zero (a negative integer exponent on a
+dimensioned base needs a non-zero base).  The checker tracks the two
+facts conservatively.  A literal has its value's; a unit and a count `#b`
+(a fiber is never empty) are positive; `cast[real]` keeps them; a square
+`e * e` and a product, sum, quotient, or power of non-negatives are
+non-negative; a `+` fold of non-negatives is non-negative and of
+positives positive, since a bag is never empty; an `if` keeps what both
+branches share.  Non-zero does not survive `*` or `^`, because a product
+of two small values rounds to zero, except for values that are exactly
+one: a unit is, and so is a product, quotient, or integer power of ones,
+so `9.8 * meter / second^2` is plain.  Anything else has no fact.  The
+rules are proved in `formal/Mensura/Expr/Sign.lean`.
 
 `missing` and `invalid` are **literals**: the absent value and the failed
 one.  With the first a failure discharges into an absence,

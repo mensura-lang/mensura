@@ -67,6 +67,8 @@ Module flatMap (each file imports only what it builds on):
                      `??` discharge: absorption, agreement with the unlifted
                      operator, distribution over composition, and the chain
                      laws (ADR 0039); abstract in the scalar operations
+    Sign             the non-zero and non-negative facts that keep `/` and
+                     `^` plain, each surviving rounding (ADR 0056)
   Window/
     Defs             streaming windows as a derived form (flatMap then
                      promote): split-safety by composition, the grading
@@ -106,5 +108,6 @@ public import Mensura.ReachFields
 public import Mensura.Units.Dimension
 public import Mensura.Units.Torsor
 public import Mensura.Expr.Missing
+public import Mensura.Expr.Sign
 public import Mensura.Window.Defs
 public import Mensura.Window.Dense

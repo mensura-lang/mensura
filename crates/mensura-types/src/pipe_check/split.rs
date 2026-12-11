@@ -31,6 +31,7 @@ pub(super) fn op_split(
         Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
+            ..
         }
     ) {
         return Err(error(

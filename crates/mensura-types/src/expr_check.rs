@@ -81,13 +81,76 @@ impl Optionality {
     }
 }
 
+/// What the checker knows about a numeric value's sign (ADR 0056
+/// decision 7): the evidence that lets `/` and `^` stay plain.  Facts are
+/// a refinement, not part of a type's identity, so two types that differ
+/// only in facts compare equal; a merge keeps the facts both sides share.
+/// `one` marks a value that is exactly 1, such as a unit: products and
+/// integer powers of ones are exact, so they stay non-zero where a
+/// rounded product of non-zeros might not.
+#[derive(Clone, Copy, Debug, Default, Eq)]
+pub struct Facts {
+    pub nonzero: bool,
+    pub nonneg: bool,
+    pub one: bool,
+}
+
+impl PartialEq for Facts {
+    fn eq(&self, _: &Facts) -> bool {
+        true
+    }
+}
+
+impl Facts {
+    pub const NONE: Facts = Facts {
+        nonzero: false,
+        nonneg: false,
+        one: false,
+    };
+    pub const POSITIVE: Facts = Facts {
+        nonzero: true,
+        nonneg: true,
+        one: false,
+    };
+    pub const ONE: Facts = Facts {
+        nonzero: true,
+        nonneg: true,
+        one: true,
+    };
+
+    /// The facts of a known number.
+    pub fn of_value(v: f64) -> Facts {
+        Facts {
+            nonzero: v != 0.0,
+            nonneg: v >= 0.0,
+            one: v == 1.0,
+        }
+    }
+
+    /// The facts that hold on both sides of a merge.
+    pub fn meet(self, other: Facts) -> Facts {
+        Facts {
+            nonzero: self.nonzero && other.nonzero,
+            nonneg: self.nonneg && other.nonneg,
+            one: self.one && other.one,
+        }
+    }
+
+    /// `self`, or the facts of exactly 1 where `one` holds.
+    fn or_one(self, one: bool) -> Facts {
+        if one { Facts::ONE } else { self }
+    }
+}
+
 /// The type of an expression value (`09` section 5).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
-    /// A card-1 value carrying its domain and optionality (section 5.3).
+    /// A card-1 value carrying its domain and optionality (section 5.3),
+    /// and its sign facts when numeric.
     Value {
         domain: ColumnType,
         opt: Optionality,
+        facts: Facts,
     },
     /// A bag at one key, consumable only by combinators (section 5.4). It
     /// carries a totality so an aggregate can demand a total bag (ADR 0014).
@@ -325,6 +388,7 @@ impl Ty {
             Ty::Value {
                 domain,
                 opt: Optionality::Total,
+                ..
             } => Some(domain),
             _ => None,
         }
@@ -607,6 +671,8 @@ pub fn intrinsics() -> Ambient {
                 Ty::Value {
                     domain: ColumnType::Quantity(dim),
                     opt: Optionality::Total,
+                    // A unit is exactly 1 (ADR 0056 decision 7).
+                    facts: Facts::ONE,
                 },
             )
         })
@@ -929,6 +995,7 @@ fn value_record(table: &TableType) -> Ty {
             Ty::Value {
                 domain: col.domain.clone(),
                 opt: column_opt(table, &col.name),
+                facts: Facts::NONE,
             },
         );
     }
@@ -963,6 +1030,7 @@ fn key_record(table: &TableType) -> Ty {
             Ty::Value {
                 domain: col.domain.clone(),
                 opt: Optionality::Total,
+                facts: Facts::NONE,
             },
         );
     }
@@ -977,10 +1045,46 @@ fn column_opt(table: &TableType, name: &str) -> Optionality {
     }
 }
 
+/// Whether two expressions are the same expression, spans aside: the
+/// `e * e` of ADR 0056 decision 7.  Only names, literals, member access,
+/// application, and operators are compared; any other node is "not the
+/// same", which only withholds a fact.
+fn same_expr(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Name(x), ExprKind::Name(y)) => x == y,
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Float(x), ExprKind::Float(y)) => x == y,
+        (ExprKind::Member(x, f), ExprKind::Member(y, g)) => f.name == g.name && same_expr(x, y),
+        (ExprKind::App(f, x), ExprKind::App(g, y)) => same_expr(f, g) && same_expr(x, y),
+        (ExprKind::Unary(o, x), ExprKind::Unary(p, y)) => o == p && same_expr(x, y),
+        (ExprKind::Binary(o, x1, x2), ExprKind::Binary(p, y1, y2)) => {
+            o == p && same_expr(x1, y1) && same_expr(x2, y2)
+        }
+        _ => false,
+    }
+}
+
+/// `ty` with its facts replaced, when it is a value.
+fn with_facts(ty: Ty, facts: Facts) -> Ty {
+    match ty {
+        Ty::Value { domain, opt, .. } => Ty::Value { domain, opt, facts },
+        other => other,
+    }
+}
+
+/// The facts of a value type; none for anything else.
+pub fn facts_of(ty: &Ty) -> Facts {
+    match ty {
+        Ty::Value { facts, .. } => *facts,
+        _ => Facts::NONE,
+    }
+}
+
 fn total(domain: ColumnType) -> Ty {
     Ty::Value {
         domain,
         opt: Optionality::Total,
+        facts: Facts::NONE,
     }
 }
 
@@ -988,8 +1092,12 @@ fn total(domain: ColumnType) -> Ty {
 /// `resolve(&Program) -> Result<Vec<Schema>, Vec<ResolveError>>`).
 pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
     match &expr.kind {
-        ExprKind::Int(_) => Ok(total(ColumnType::Int)),
-        ExprKind::Float(_) => Ok(total(ColumnType::Real)),
+        // A literal's sign is its parsed value's (ADR 0056 decision 7).
+        ExprKind::Int(n) => Ok(with_facts(
+            total(ColumnType::Int),
+            Facts::of_value(*n as f64),
+        )),
+        ExprKind::Float(x) => Ok(with_facts(total(ColumnType::Real), Facts::of_value(*x))),
         ExprKind::Str(_) => Ok(total(ColumnType::Text)),
         ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
         // ADR 0056 decision 9: the literal has no type of its own.  The
@@ -1465,6 +1573,7 @@ fn element_of(ty: &Ty, what: &str, span: Span) -> Result<Ty, Vec<TypeError>> {
         Ty::Bag { domain, opt } => Ok(Ty::Value {
             domain: domain.clone(),
             opt: *opt,
+            facts: Facts::NONE,
         }),
         // A row of the fiber: each field as a single value, which is exactly
         // the `flat_map` row view.  The fiber's fields are stored as their
@@ -1477,6 +1586,7 @@ fn element_of(ty: &Ty, what: &str, span: Span) -> Result<Ty, Vec<TypeError>> {
                         Ty::Bag { domain, opt } => Ty::Value {
                             domain: domain.clone(),
                             opt: *opt,
+                            facts: Facts::NONE,
                         },
                         other => other.clone(),
                     };
@@ -1583,7 +1693,20 @@ fn type_fold(
         "only the orderable rows (`<<`, `>>`) lack an identity among the \
          fold-admitted six"
     );
-    Ok(total(domain))
+    // A `+` fold of non-negatives is non-negative, and of positives over a
+    // bag, never empty as above, positive (ADR 0056 decision 7 and its
+    // first open question).
+    let m = facts_of(&mapped);
+    let facts = if op == BinOp::Add {
+        Facts {
+            nonzero: m.nonzero && m.nonneg,
+            nonneg: m.nonneg,
+            one: false,
+        }
+    } else {
+        Facts::NONE
+    };
+    Ok(with_facts(total(domain), facts))
 }
 
 /// The accumulator's domain: the mapper's result is what the combiner folds, so
@@ -1596,7 +1719,7 @@ fn type_fold(
 /// coalesce the mapper).
 fn accumulator_domain(mapped: &Ty, what: &str, span: Span) -> Result<ColumnType, Vec<TypeError>> {
     let (domain, opt) = match mapped {
-        Ty::Value { domain, opt } => (domain.clone(), *opt),
+        Ty::Value { domain, opt, .. } => (domain.clone(), *opt),
         other => {
             return Err(vec![TypeError::new(
                 format!(
@@ -1767,7 +1890,7 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
         other => other,
     };
     match inner {
-        Ty::Value { domain, opt } => {
+        Ty::Value { domain, opt, .. } => {
             // ADR 0056 decision 5: a failure is no key.
             if opt.may_fail() {
                 return Err(vec![TypeError::new(
@@ -1979,7 +2102,7 @@ fn projected_column(body: &Expr, env: &BTreeMap<String, Ty>) -> Option<String> {
 fn type_map(ctx: &Context, mapper: &Ty, bag: &Ty, span: Span) -> Result<Ty, Vec<TypeError>> {
     let element = element_of(bag, "`map`", span)?;
     match apply_mapper(ctx, mapper, element, "`map`", span)? {
-        Ty::Value { domain, opt } => Ok(Ty::Bag { domain, opt }),
+        Ty::Value { domain, opt, .. } => Ok(Ty::Bag { domain, opt }),
         other => Err(vec![TypeError::new(
             format!(
                 "`map`'s mapper must produce a value, found {}",
@@ -2015,8 +2138,12 @@ fn ty_name(ty: &Ty) -> String {
 fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
     let span = arg.span;
     match type_expr(ctx, arg)? {
-        Ty::Value { domain, opt } if domain.is_orderable() => {
-            Ok(Ty::Desc(Box::new(Ty::Value { domain, opt })))
+        Ty::Value { domain, opt, .. } if domain.is_orderable() => {
+            Ok(Ty::Desc(Box::new(Ty::Value {
+                domain,
+                opt,
+                facts: Facts::NONE,
+            })))
         }
         Ty::Value { domain, .. } => Err(vec![TypeError::new(
             format!(
@@ -2169,9 +2296,9 @@ fn type_cast(
         );
     }
     let fallible_target = target.failing.is_some();
-    let (domain, opt, bag) = match type_expr(ctx, arg)? {
-        Ty::Value { domain, opt } => (domain, opt, false),
-        Ty::Bag { domain, opt } => (domain, opt, true),
+    let (domain, opt, bag, arg_facts) = match type_expr(ctx, arg)? {
+        Ty::Value { domain, opt, facts } => (domain, opt, false, facts),
+        Ty::Bag { domain, opt } => (domain, opt, true, Facts::NONE),
         other => {
             return err(
                 format!(
@@ -2308,9 +2435,17 @@ fn type_cast(
             opt,
         }
     } else {
+        // `cast[real]` is exact on the values it converts, so it keeps the
+        // sign (ADR 0056 decision 7).
+        let facts = if result_domain == ColumnType::Real {
+            arg_facts
+        } else {
+            Facts::NONE
+        };
         Ty::Value {
             domain: result_domain,
             opt,
+            facts,
         }
     })
 }
@@ -2338,6 +2473,7 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
             Ok(Ty::Value {
                 domain: ColumnType::Bool,
                 opt,
+                facts: Facts::NONE,
             })
         }
         // `<<`/`>>` (binary minimum and maximum, ADR 0031 Decision 6) take
@@ -2360,7 +2496,11 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
                     ORDERABLE_VALUE,
                 )?,
             };
-            Ok(Ty::Value { domain, opt })
+            Ok(Ty::Value {
+                domain,
+                opt,
+                facts: Facts::NONE,
+            })
         }
         // `<:`/`:>` (keep-left and keep-right) take both operands of one
         // domain and return it.  They demand no property *of* the domain,
@@ -2379,7 +2519,11 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
                 "keep-left or keep-right",
                 "a value",
             )?;
-            Ok(Ty::Value { domain, opt })
+            Ok(Ty::Value {
+                domain,
+                opt,
+                facts: Facts::NONE,
+            })
         }
         BinOp::Coalesce => type_coalesce(ctx, lhs, rhs),
         BinOp::Recover => type_recover(ctx, lhs, rhs),
@@ -2396,6 +2540,7 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
             Ok(Ty::Value {
                 domain: ColumnType::Bool,
                 opt,
+                facts: Facts::NONE,
             })
         }
         BinOp::In => type_membership(ctx, lhs, rhs),
@@ -2428,7 +2573,11 @@ fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
         lo.may_be_missing() && ro.may_be_missing(),
         lo.may_fail() || (lo.may_be_missing() && ro.may_fail()),
     );
-    Ok(Ty::Value { domain: ld, opt })
+    Ok(Ty::Value {
+        domain: ld,
+        opt,
+        facts: Facts::NONE,
+    })
 }
 
 /// `!!` (ADR 0056 decision 3): the failure discharge, typed as `??` is
@@ -2450,7 +2599,11 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
         lo.may_be_missing() || (lo.may_fail() && ro.may_be_missing()),
         lo.may_fail() && ro.may_fail(),
     );
-    Ok(Ty::Value { domain: ld, opt })
+    Ok(Ty::Value {
+        domain: ld,
+        opt,
+        facts: Facts::NONE,
+    })
 }
 
 /// The operands of a discharge, `??` or `!!`.  The default may be the
@@ -2517,16 +2670,22 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
     // admissible is decided by the match below, so a torsor operand is not
     // prematurely rejected as "not a number".
     let mut errs = Vec::new();
-    let ld = operand_domain(ctx, lhs, |_| true, "arithmetic", "a value", &mut errs);
-    let rd = operand_domain(ctx, rhs, |_| true, "arithmetic", "a value", &mut errs);
-    let (Some((ld, lo)), Some((rd, ro))) = (ld, rd) else {
+    let ld = operand_value(ctx, lhs, |_| true, "arithmetic", "a value", &mut errs);
+    let rd = operand_value(ctx, rhs, |_| true, "arithmetic", "a value", &mut errs);
+    let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
     // The result's optionality is the join of the operands' (ADR 0039):
     // absence flows through the torsor rows exactly as through the numeric
     // ones.
     let opt = join_opt(lo, ro);
-    let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt });
+    // A sum of non-negatives is non-negative (ADR 0056 decision 7).
+    let facts = Facts {
+        nonzero: false,
+        nonneg: op == BinOp::Add && lf.nonneg && rf.nonneg,
+        one: false,
+    };
+    let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt, facts });
     let duration = Dimension::base("time")
         .expect("time is a base dimension")
         .applied();
@@ -2608,7 +2767,7 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
 /// never mixes with a `real`-backed domain (no coercion, ADR 0014).
 fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
-    let ld = operand_domain(
+    let ld = operand_value(
         ctx,
         lhs,
         ColumnType::is_numeric,
@@ -2616,7 +2775,7 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let rd = operand_domain(
+    let rd = operand_value(
         ctx,
         rhs,
         ColumnType::is_numeric,
@@ -2624,16 +2783,30 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let (Some((ld, lo)), Some((rd, ro))) = (ld, rd) else {
+    let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
     let opt = join_opt(lo, ro);
+    // A square, or a product of non-negatives, is non-negative; non-zero
+    // does not survive rounding, except in a product of ones, which is
+    // exact (ADR 0056 decision 7).
+    let facts = Facts {
+        nonzero: false,
+        nonneg: same_expr(lhs, rhs) || (lf.nonneg && rf.nonneg),
+        one: false,
+    }
+    .or_one(lf.one && rf.one);
     match (ld.dimension(), rd.dimension()) {
         (Some(a), Some(b)) => Ok(Ty::Value {
             domain: (a * b).applied(),
             opt,
+            facts,
         }),
-        _ if ld == rd => Ok(Ty::Value { domain: ld, opt }),
+        _ if ld == rd => Ok(Ty::Value {
+            domain: ld,
+            opt,
+            facts,
+        }),
         _ => Err(vec![TypeError::new(
             format!(
                 "arithmetic expects operands of the same type, found {} and {}",
@@ -2650,17 +2823,25 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
 fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
     let ok = |d: &ColumnType| matches!(d, ColumnType::Real | ColumnType::Quantity(_));
-    let ld = operand_domain(ctx, lhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
-    let rd = operand_domain(ctx, rhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
-    let (Some((ld, lo)), Some((rd, ro))) = (ld, rd) else {
+    let ld = operand_value(ctx, lhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
+    let rd = operand_value(ctx, rhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
+    let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
     let (Some(a), Some(b)) = (ld.dimension(), rd.dimension()) else {
         unreachable!("`/` operands are real-backed, so both carry a dimension");
     };
+    // A divisor not known non-zero makes the quotient `real!`
+    // (ADR 0056 decision 6).
     Ok(Ty::Value {
         domain: (a / b).applied(),
-        opt: join_opt(lo, ro),
+        opt: join_opt(lo, ro).join(Optionality::new(false, !rf.nonzero)),
+        facts: Facts {
+            nonzero: false,
+            nonneg: lf.nonneg && rf.nonneg,
+            one: false,
+        }
+        .or_one(lf.one && rf.one),
     })
 }
 
@@ -2671,7 +2852,7 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
 /// `^ 0` cancels to bare `real`.
 fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
-    let ld = operand_domain(
+    let ld = operand_value(
         ctx,
         lhs,
         ColumnType::is_numeric,
@@ -2679,9 +2860,17 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let Some((ld, lo)) = ld else {
+    let Some((ld, lo, lf)) = ld else {
         return Err(errs);
     };
+    // A power is non-negative where its base is, and an integer power of
+    // one is exactly one (ADR 0056 decision 7).
+    let facts = Facts {
+        nonzero: false,
+        nonneg: lf.nonneg,
+        one: false,
+    }
+    .or_one(lf.one && int_literal(rhs).is_some());
     if let ColumnType::Quantity(dim) = ld {
         let Some(n) = int_literal(rhs) else {
             return Err(vec![TypeError::new(
@@ -2696,9 +2885,12 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
                 rhs.span,
             )]);
         };
+        // A negative integer exponent divides: the base must be non-zero
+        // (ADR 0056 decision 6).
         return Ok(Ty::Value {
             domain: dim.pow(n).applied(),
-            opt: lo,
+            opt: lo.join(Optionality::new(false, n < 0 && !lf.nonzero)),
+            facts,
         });
     }
     let rd = operand_domain(
@@ -2713,9 +2905,14 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         return Err(errs);
     };
     if ld == rd {
+        // A `real` exponent needs a non-negative base, and a non-zero one
+        // unless the exponent is a non-negative literal (decision 6).
+        // `int ^ int` keeps its rule: a negative exponent is an error.
+        let fails = ld != ColumnType::Int && !(lf.nonneg && (lf.nonzero || nonneg_literal(rhs)));
         Ok(Ty::Value {
             domain: ld,
-            opt: join_opt(lo, ro),
+            opt: join_opt(lo, ro).join(Optionality::new(false, fails)),
+            facts,
         })
     } else {
         Err(vec![TypeError::new(
@@ -2726,6 +2923,15 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
             ),
             lhs.span,
         )])
+    }
+}
+
+/// Whether `e` is a numeric literal that is not negative.
+fn nonneg_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(n) => *n >= 0,
+        ExprKind::Float(x) => *x >= 0.0,
+        _ => false,
     }
 }
 
@@ -2790,6 +2996,18 @@ fn operand_domain(
     expected: &str,
     errs: &mut Vec<TypeError>,
 ) -> Option<(ColumnType, Optionality)> {
+    operand_value(ctx, operand, ok, label, expected, errs).map(|(d, o, _)| (d, o))
+}
+
+/// [`operand_domain`], with the operand's sign facts (ADR 0056 decision 7).
+fn operand_value(
+    ctx: &Context,
+    operand: &Expr,
+    ok: fn(&ColumnType) -> bool,
+    label: &str,
+    expected: &str,
+    errs: &mut Vec<TypeError>,
+) -> Option<(ColumnType, Optionality, Facts)> {
     match type_expr(ctx, operand) {
         Err(e) => {
             errs.extend(e);
@@ -2800,7 +3018,7 @@ fn operand_domain(
                 errs.extend(e);
                 None
             }
-            Ok((domain, opt)) if ok(&domain) => Some((domain, opt)),
+            Ok((domain, opt)) if ok(&domain) => Some((domain, opt, facts_of(&ty))),
             Ok((domain, _)) => {
                 // An unordered enum the rule would admit were it `ordered`
                 // gets the hint to declare it so (ADR 0055 decision 3).
@@ -2876,6 +3094,7 @@ fn type_membership(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<Type
         Ok((domain, opt)) if domain == elem => Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt,
+            facts: Facts::NONE,
         }),
         Ok((domain, _)) => Err(vec![TypeError::new(
             format!(
@@ -2926,7 +3145,11 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 &mut errs,
             );
             match d {
-                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value { domain, opt }),
+                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value {
+                    domain,
+                    opt,
+                    facts: Facts::NONE,
+                }),
                 _ => Err(errs),
             }
         }
@@ -2943,7 +3166,11 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 &mut errs,
             );
             match d {
-                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value { domain, opt }),
+                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value {
+                    domain,
+                    opt,
+                    facts: Facts::NONE,
+                }),
                 _ => Err(errs),
             }
         }
@@ -2959,7 +3186,8 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // today is a projection or an element-wise map of one, so a bag is
         // rejected outright.
         UnOp::Card => match type_expr(ctx, operand)? {
-            Ty::Rows(_) => Ok(total(ColumnType::Int)),
+            // A fiber is never empty, so its count is positive.
+            Ty::Rows(_) => Ok(with_facts(total(ColumnType::Int), Facts::POSITIVE)),
             Ty::Bag { domain, opt } => Err(vec![TypeError::new(
                 cardinality_of_a_bag_message(ctx, operand, &domain, opt),
                 operand.span,
@@ -3109,6 +3337,7 @@ fn type_equality(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: join_opt(lo, ro),
+            facts: Facts::NONE,
         })
     } else {
         Err(vec![TypeError::new(
@@ -3162,6 +3391,7 @@ fn enum_vs_literal(value: &Ty, other: &Expr) -> Option<Result<Ty, Vec<TypeError>
         enum_literal_operand(value, other)?.map(|(_, opt)| Ty::Value {
             domain: ColumnType::Bool,
             opt,
+            facts: Facts::NONE,
         }),
     )
 }
@@ -3178,6 +3408,7 @@ fn enum_literal_operand(
     let Ty::Value {
         domain: domain @ ColumnType::Enum { name, variants, .. },
         opt,
+        ..
     } = value
     else {
         return None;
@@ -3255,7 +3486,7 @@ fn ordered_enum_hint(domain: &ColumnType) -> String {
 /// its absence propagates through the operator).
 fn as_value(ty: &Ty, what: &str, span: Span) -> Result<(ColumnType, Optionality), Vec<TypeError>> {
     match ty {
-        Ty::Value { domain, opt } => Ok((domain.clone(), *opt)),
+        Ty::Value { domain, opt, .. } => Ok((domain.clone(), *opt)),
         Ty::Bag { .. } => Err(vec![TypeError::new(
             format!("{what} expects a single value, found a bag"),
             span,
@@ -3317,9 +3548,10 @@ fn type_if(
             return Err(errs);
         };
         return match ty {
-            Ty::Value { domain, opt } => Ok(Ty::Value {
+            Ty::Value { domain, opt, .. } => Ok(Ty::Value {
                 domain,
                 opt: opt.join(marker_opt(marker)),
+                facts: Facts::NONE,
             }),
             other => Err(vec![TypeError::new(
                 format!(
@@ -3351,14 +3583,17 @@ fn unify_branches(then_ty: &Ty, els_ty: &Ty, span: Span) -> Result<Ty, Vec<TypeE
             Ty::Value {
                 domain: da,
                 opt: oa,
+                ..
             },
             Ty::Value {
                 domain: db,
                 opt: ob,
+                ..
             },
         ) if da == db => Ok(Ty::Value {
             domain: da.clone(),
             opt: join_opt(*oa, *ob),
+            facts: facts_of(then_ty).meet(facts_of(els_ty)),
         }),
         _ if then_ty == els_ty => Ok(then_ty.clone()),
         _ => Err(vec![TypeError::new(
@@ -3399,11 +3634,13 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
+            ..
         }) => Vec::new(),
         // ADR 0056 decision 5: a failure never passes a decision.
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt,
+            ..
         }) if opt.may_fail() => vec![TypeError::new(
             format!(
                 "{what} may be invalid; state what a failure decides with \
@@ -3563,6 +3800,7 @@ mod tests {
         let opt = |domain: ColumnType| Ty::Value {
             domain,
             opt: Optionality::Optional,
+            facts: Facts::NONE,
         };
         // Comparisons and equality yield an optional boolean.
         assert_eq!(ty_of(&ctx, "r.peak > 1.0"), Ok(opt(ColumnType::Bool)));
@@ -3632,7 +3870,8 @@ mod tests {
             ty_of(&ctx, "r.peak ?? r.peak"),
             Ok(Ty::Value {
                 domain: ColumnType::Real,
-                opt: Optionality::Optional
+                opt: Optionality::Optional,
+                facts: Facts::NONE,
             })
         );
         assert_eq!(
@@ -3719,7 +3958,8 @@ mod tests {
             ty_of(&ctx, "r.note"),
             Ok(Ty::Value {
                 domain: ColumnType::Text,
-                opt: Optionality::Optional
+                opt: Optionality::Optional,
+                facts: Facts::NONE,
             })
         );
         assert!(ty_of(&ctx, "r.missing").is_err());
@@ -3750,7 +3990,8 @@ mod tests {
             ty_of(&ctx, "r.peak + 1.0"),
             Ok(Ty::Value {
                 domain: ColumnType::Real,
-                opt: Optionality::Optional
+                opt: Optionality::Optional,
+                facts: Facts::NONE,
             })
         );
     }
@@ -3879,7 +4120,8 @@ mod tests {
             ty_of(&ctx, "if r.flag then r.note else \"x\""),
             Ok(Ty::Value {
                 domain: ColumnType::Text,
-                opt: Optionality::Optional
+                opt: Optionality::Optional,
+                facts: Facts::NONE,
             })
         );
         // Mismatched branch domains.
@@ -3937,20 +4179,37 @@ mod tests {
     #[test]
     fn stats_bindings_type_as_reals_and_demand_a_total_real_bag() {
         let ctx = bag_ctx();
-        for src in [
-            "stats.mean b.temperature",
-            "stats.var_samp b.temperature",
-            "stats.std_pop b.temperature",
-            "stats.skew_samp b.temperature",
-            "stats.kurt_pop b.temperature",
-            "stats.median b.temperature",
-            "stats.quantile 0.75 b.temperature",
-            "stats.corr (|r| r.temperature) (|r| cast[real] r.size) b",
-            "stats.cov_samp (|r| r.temperature) (|r| r.temperature) b",
-            "stats.mean (map (|v| cast[real] v) b.size)",
-            "b.temperature |> stats.var_pop",
+        // A statistic that divides only by the count is a plain `real`; one
+        // undefined on too few values or a constant bag is `real!`
+        // (ADR 0056 decision 8).
+        for (src, want) in [
+            ("stats.mean b.temperature", ""),
+            ("stats.var_pop b.temperature", ""),
+            ("stats.std_pop b.temperature", ""),
+            (
+                "stats.cov_pop (|r| r.temperature) (|r| r.temperature) b",
+                "",
+            ),
+            ("stats.median b.temperature", ""),
+            ("stats.quantile 0.75 b.temperature", ""),
+            ("stats.mean (map (|v| cast[real] v) b.size)", ""),
+            ("b.temperature |> stats.var_pop", ""),
+            ("stats.var_samp b.temperature", "!"),
+            ("stats.std_samp b.temperature", "!"),
+            (
+                "stats.cov_samp (|r| r.temperature) (|r| r.temperature) b",
+                "!",
+            ),
+            (
+                "stats.corr (|r| r.temperature) (|r| cast[real] r.size) b",
+                "!",
+            ),
+            ("stats.skew_pop b.temperature", "!"),
+            ("stats.skew_samp b.temperature", "!"),
+            ("stats.kurt_pop b.temperature", "!"),
+            ("stats.kurt_samp b.temperature", "!"),
         ] {
-            assert_eq!(ty_of(&ctx, src), Ok(total(ColumnType::Real)), "{src}");
+            assert_eq!(markers(&ctx, src), (ColumnType::Real, want), "{src}");
         }
         // Missing values are never skipped: the fold inside rejects an
         // optional bag, and the diagnostic lands on the call, not inside
@@ -3975,7 +4234,11 @@ mod tests {
     /// row `r`.
     #[test]
     fn projections_folds_and_casts_type_by_the_table() {
-        let value = |domain, opt| Ty::Value { domain, opt };
+        let value = |domain, opt| Ty::Value {
+            domain,
+            opt,
+            facts: Facts::NONE,
+        };
         let bag = |domain, opt| Ty::Bag { domain, opt };
         use ColumnType::{Int, Real};
         use Optionality::{Optional, Total};
@@ -4750,7 +5013,7 @@ mod tests {
     /// expression.
     fn markers(ctx: &Context, src: &str) -> (ColumnType, &'static str) {
         match ty_of(ctx, src) {
-            Ok(Ty::Value { domain, opt }) => (domain, opt.suffix()),
+            Ok(Ty::Value { domain, opt, .. }) => (domain, opt.suffix()),
             other => panic!("`{src}` is not a value: {other:?}"),
         }
     }
@@ -4805,6 +5068,80 @@ mod tests {
             ),
         ] {
             assert_eq!(markers(&ctx, &src), want, "{src}");
+        }
+    }
+
+    // ADR 0056 decisions 6 and 7: `/` and `^` fail unless a fact rules it
+    // out.  `r.temperature` is a `real` with no facts, `kelvin` a unit.
+
+    #[test]
+    fn division_and_power_fail_unless_a_sign_fact_rules_it_out() {
+        use ColumnType::Real;
+        let row = row_ctx();
+        let bag = bag_ctx();
+        let t = "r.temperature";
+        for (ctx, src, want) in [
+            // Decision 6: a divisor not known non-zero.
+            (&row, format!("1.0 / {t}"), "!"),
+            (&row, format!("{t} / 2.0"), ""),
+            (&row, format!("{t} / 0.0"), "!"),
+            (&row, format!("{t} / (0.0 - 2.0)"), "!"),
+            (&row, format!("{t} / cast[real] 3"), ""),
+            (&row, format!("{t} / (2.0 * 3.0)"), "!"),
+            (&row, format!("({t} / 2.0) / ({t} - {t})"), "!"),
+            // A count and a `+` fold of positives are non-zero.
+            (&bag, "1.0 / cast[real] #b".to_string(), ""),
+            (
+                &bag,
+                "1.0 / cast[real] (fold `+` (|_| 1) b.size)".to_string(),
+                "",
+            ),
+            (
+                &bag,
+                "1.0 / cast[real] (fold `+` (|v| v) b.size)".to_string(),
+                "!",
+            ),
+            (
+                &bag,
+                "1.0 / cast[real] (fold `+` (|_| 0) b.size)".to_string(),
+                "!",
+            ),
+            // `^` with a `real` exponent: a non-negative base, and a non-zero
+            // one unless the exponent is a non-negative literal.
+            (&row, format!("({t} * {t}) ^ 0.5"), ""),
+            (&row, format!("{t} ^ 0.5"), "!"),
+            (&row, format!("({t} * {t}) ^ (0.0 - 0.5)"), "!"),
+            (&row, "4.0 ^ (0.0 - 0.5)".to_string(), ""),
+            (&row, format!("(({t} * {t}) / 2.0 + 1.0) ^ {t}"), "!"),
+            // Non-negative survives `+`, `*`, `/`, `^`, and an `if` whose
+            // branches agree; a difference has no fact.
+            (&row, format!("({t} * {t} + 2.0 * ({t} * {t})) ^ 0.5"), ""),
+            (&row, format!("(2.0 * {t} * {t}) ^ 0.5"), "!"),
+            (&row, format!("({t} * {t} - 1.0) ^ 0.5"), "!"),
+            (
+                &row,
+                format!("(if r.flag then 1.0 else {t} * {t}) ^ 0.5"),
+                "",
+            ),
+            (&row, format!("(if r.flag then 1.0 else {t}) ^ 0.5"), "!"),
+        ] {
+            assert_eq!(markers(ctx, &src), (Real, want), "{src}");
+        }
+        // A unit is exactly one, and so are products, quotients, and integer
+        // powers of units; a negative power of a dimensioned value needs a
+        // non-zero base.
+        for (src, want) in [
+            ("1.0 / kelvin", ""),
+            ("kelvin ^ -1", ""),
+            ("1.0 / second ^ 2", ""),
+            ("1.0 / (meter * second) ^ -2", ""),
+            ("1.0 / (meter / second)", ""),
+            ("1.0 / (2.0 * second)", "!"),
+            ("1.0 / (1.0 * second)", ""),
+            ("(r.kelvin_reading - r.kelvin_reading) ^ -1", "!"),
+            ("r.kelvin_reading ^ 2", ""),
+        ] {
+            assert_eq!(markers(&row, src).1, want, "{src}");
         }
     }
 

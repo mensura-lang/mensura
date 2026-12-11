@@ -70,14 +70,16 @@ the negation operator applied to the literal.
 
 ## Reals are finite
 
-A `real` is always a finite number.  There is no `NaN` and no infinity: an
-operation with no finite answer stops evaluation with an error naming it, as
-an `int` overflow does.  That covers division by zero (`x / 0.0`, and so
-`0.0 / 0.0`), a negative number raised to a fractional power
-(`(-1.0) ^ 0.5`), zero raised to a negative power, and a result too large to
-represent.  A literal too large for a `real` is rejected before the program
-runs.  A result too small to represent rounds to zero, as every `real`
-result rounds.
+A `real` is always a finite number.  There is no `NaN` and no infinity.  An
+operation the data can make undefined, a division by zero (`x / 0.0`), a
+negative number raised to a fractional power (`(-1.0) ^ 0.5`), or zero
+raised to a negative power, gives an
+[invalid](../transforming/missing-and-invalid.md) value instead, unless the
+checker can tell it never happens (dividing by `2.0`, by a count, or by
+a unit such as `second^2`, say).  A result too large to represent stops evaluation with an error naming it, as
+an `int` overflow does.  A literal too large for a `real` is rejected before
+the program runs.  A result too small to represent rounds to zero, as every
+`real` result rounds.
 
 This keeps a failed computation out of your data.  In a dataframe, a z-score
 over a constant column or a mean over an empty group becomes a `NaN` that is

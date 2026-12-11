@@ -286,6 +286,7 @@ pub fn type_partition(
         Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
+            ..
         }
     ) {
         return Err(error(
