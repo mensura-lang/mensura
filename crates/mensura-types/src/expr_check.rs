@@ -85,10 +85,14 @@ impl Optionality {
 /// decision 7): the evidence that lets `/` and `^` stay plain.  Facts are
 /// a refinement, not part of a type's identity, so two types that differ
 /// only in facts compare equal; a merge keeps the facts both sides share.
+/// `one` marks a value that is exactly 1, such as a unit: products and
+/// integer powers of ones are exact, so they stay non-zero where a
+/// rounded product of non-zeros might not.
 #[derive(Clone, Copy, Debug, Default, Eq)]
 pub struct Facts {
     pub nonzero: bool,
     pub nonneg: bool,
+    pub one: bool,
 }
 
 impl PartialEq for Facts {
@@ -101,10 +105,17 @@ impl Facts {
     pub const NONE: Facts = Facts {
         nonzero: false,
         nonneg: false,
+        one: false,
     };
     pub const POSITIVE: Facts = Facts {
         nonzero: true,
         nonneg: true,
+        one: false,
+    };
+    pub const ONE: Facts = Facts {
+        nonzero: true,
+        nonneg: true,
+        one: true,
     };
 
     /// The facts of a known number.
@@ -112,6 +123,7 @@ impl Facts {
         Facts {
             nonzero: v != 0.0,
             nonneg: v >= 0.0,
+            one: v == 1.0,
         }
     }
 
@@ -120,7 +132,13 @@ impl Facts {
         Facts {
             nonzero: self.nonzero && other.nonzero,
             nonneg: self.nonneg && other.nonneg,
+            one: self.one && other.one,
         }
+    }
+
+    /// `self`, or the facts of exactly 1 where `one` holds.
+    fn or_one(self, one: bool) -> Facts {
+        if one { Facts::ONE } else { self }
     }
 }
 
@@ -653,8 +671,8 @@ pub fn intrinsics() -> Ambient {
                 Ty::Value {
                     domain: ColumnType::Quantity(dim),
                     opt: Optionality::Total,
-                    // A unit is a positive magnitude (ADR 0056 decision 7).
-                    facts: Facts::POSITIVE,
+                    // A unit is exactly 1 (ADR 0056 decision 7).
+                    facts: Facts::ONE,
                 },
             )
         })
@@ -1683,6 +1701,7 @@ fn type_fold(
         Facts {
             nonzero: m.nonzero && m.nonneg,
             nonneg: m.nonneg,
+            one: false,
         }
     } else {
         Facts::NONE
@@ -2664,6 +2683,7 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
     let facts = Facts {
         nonzero: false,
         nonneg: op == BinOp::Add && lf.nonneg && rf.nonneg,
+        one: false,
     };
     let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt, facts });
     let duration = Dimension::base("time")
@@ -2768,11 +2788,14 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
     };
     let opt = join_opt(lo, ro);
     // A square, or a product of non-negatives, is non-negative; non-zero
-    // does not survive rounding (ADR 0056 decision 7).
+    // does not survive rounding, except in a product of ones, which is
+    // exact (ADR 0056 decision 7).
     let facts = Facts {
         nonzero: false,
         nonneg: same_expr(lhs, rhs) || (lf.nonneg && rf.nonneg),
-    };
+        one: false,
+    }
+    .or_one(lf.one && rf.one);
     match (ld.dimension(), rd.dimension()) {
         (Some(a), Some(b)) => Ok(Ty::Value {
             domain: (a * b).applied(),
@@ -2816,7 +2839,9 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         facts: Facts {
             nonzero: false,
             nonneg: lf.nonneg && rf.nonneg,
-        },
+            one: false,
+        }
+        .or_one(lf.one && rf.one),
     })
 }
 
@@ -2838,11 +2863,14 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
     let Some((ld, lo, lf)) = ld else {
         return Err(errs);
     };
-    // A power is non-negative where its base is (ADR 0056 decision 7).
+    // A power is non-negative where its base is, and an integer power of
+    // one is exactly one (ADR 0056 decision 7).
     let facts = Facts {
         nonzero: false,
         nonneg: lf.nonneg,
-    };
+        one: false,
+    }
+    .or_one(lf.one && int_literal(rhs).is_some());
     if let ColumnType::Quantity(dim) = ld {
         let Some(n) = int_literal(rhs) else {
             return Err(vec![TypeError::new(
@@ -5099,11 +5127,17 @@ mod tests {
         ] {
             assert_eq!(markers(ctx, &src), (Real, want), "{src}");
         }
-        // A unit is non-zero; a negative power of a dimensioned value needs a
+        // A unit is exactly one, and so are products, quotients, and integer
+        // powers of units; a negative power of a dimensioned value needs a
         // non-zero base.
         for (src, want) in [
             ("1.0 / kelvin", ""),
             ("kelvin ^ -1", ""),
+            ("1.0 / second ^ 2", ""),
+            ("1.0 / (meter * second) ^ -2", ""),
+            ("1.0 / (meter / second)", ""),
+            ("1.0 / (2.0 * second)", "!"),
+            ("1.0 / (1.0 * second)", ""),
             ("(r.kelvin_reading - r.kelvin_reading) ^ -1", "!"),
             ("r.kelvin_reading ^ 2", ""),
         ] {
@@ -5296,16 +5330,11 @@ mod tests {
             ty_of(&ctx, "350.0 * kelvin"),
             Ok(total(quantity("temperature")))
         );
-        // `9.8 * meter / second^2` is an acceleration.  Non-zero does not
-        // survive `^` (ADR 0056 decision 7), so the quotient may fail.
+        // `9.8 * meter / second^2` is an acceleration.
         let accel = Dimension::base("length").unwrap() / Dimension::base("time").unwrap().pow(2);
         assert_eq!(
             ty_of(&ctx, "9.8 * meter / second^2"),
-            Ok(Ty::Value {
-                domain: ColumnType::Quantity(accel),
-                opt: Optionality::Failing,
-                facts: Facts::NONE,
-            })
+            Ok(total(ColumnType::Quantity(accel)))
         );
         // A same-dimension ratio cancels to bare `real`.
         assert_eq!(ty_of(&ctx, "meter / meter"), Ok(total(ColumnType::Real)));

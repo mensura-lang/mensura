@@ -18,7 +18,9 @@ rounding.  Rounding is modelled as any monotone map fixing zero
 * A fiber's count is positive (`card_pos`).
 
 Non-zero does not survive `*` or `^`, since a product of two small
-values rounds to zero, so no lemma states it.
+values rounds to zero, so no lemma states it.  The exception is a value
+that is exactly one, such as a unit: a product, quotient, or integer
+power of ones is exactly one (`one_mul_one`, `one_div_one`, `one_zpow`).
 -/
 
 module
@@ -59,6 +61,18 @@ theorem div_nonneg {a b : K} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ R.rnd (a / b)
 /-- An integer power of a non-negative base. -/
 theorem zpow_nonneg {a : K} (ha : 0 ≤ a) (n : ℤ) : 0 ≤ R.rnd (a ^ n) :=
   R.rnd_nonneg (_root_.zpow_nonneg ha n)
+
+omit [IsStrictOrderedRing K] in
+/-- A product of ones is exactly one, since `1` is representable. -/
+theorem one_mul_one (h : R.rnd 1 = 1) : R.rnd (1 * 1 : K) = 1 := by simpa using h
+
+omit [IsStrictOrderedRing K] in
+/-- A quotient of ones is exactly one. -/
+theorem one_div_one (h : R.rnd 1 = 1) : R.rnd (1 / 1 : K) = 1 := by simpa using h
+
+omit [IsStrictOrderedRing K] in
+/-- An integer power of one is exactly one. -/
+theorem one_zpow (h : R.rnd 1 = 1) (n : ℤ) : R.rnd ((1 : K) ^ n) = 1 := by simpa using h
 
 /-- A `+` fold, rounding at every step. -/
 def foldSum (l : List K) : K := l.foldl (fun acc x => R.rnd (acc + x)) 0

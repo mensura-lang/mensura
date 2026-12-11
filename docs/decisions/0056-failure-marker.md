@@ -3,12 +3,14 @@
 ## Status
 
 Accepted and implemented.  The facts of decision 7 are proved in
-`formal/Mensura/Expr/Sign.lean`.  Two refinements came with the
+`formal/Mensura/Expr/Sign.lean`.  Three refinements came with the
 implementation: the first open question is resolved (a `+` fold of
-positives is positive, since a bag is never empty), and `#b` is positive
+positives is positive, since a bag is never empty); `#b` is positive
 with no condition on `dense` (a fiber is never empty, and `dense` fills
 a reduced column without evaluating an expression over an empty
-fiber).
+fiber); and a third fact, exactly one, holds of a unit and survives
+`*`, `/`, and an integer `^` exactly, so a unit product or power stays
+non-zero and `9.8 * meter / second^2` is plain.
 
 Amends ADR 0039 (decision boundaries also demand `!`-free
 values, and `is known` is removed) and ADR 0053 (the exact cast is

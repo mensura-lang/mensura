@@ -461,7 +461,9 @@ facts conservatively.  A literal has its value's; a unit and a count `#b`
 non-negative; a `+` fold of non-negatives is non-negative and of
 positives positive, since a bag is never empty; an `if` keeps what both
 branches share.  Non-zero does not survive `*` or `^`, because a product
-of two small values rounds to zero.  Anything else has no fact.  The
+of two small values rounds to zero, except for values that are exactly
+one: a unit is, and so is a product, quotient, or integer power of ones,
+so `9.8 * meter / second^2` is plain.  Anything else has no fact.  The
 rules are proved in `formal/Mensura/Expr/Sign.lean`.
 
 `missing` and `invalid` are **literals**: the absent value and the failed
