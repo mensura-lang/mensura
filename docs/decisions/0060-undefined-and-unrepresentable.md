@@ -74,9 +74,11 @@ that looks right and is wrong.
   degraded, since its static completeness no longer holds, and a view
   that reads a degraded view is degraded too.  A dropped key returns
   when a later write changes its inputs or the program is redeployed.
-- **Batch.**  The run completes, reports the dropped outputs, and exits
-  with a distinct status.  `--strict` stops at the first error, as
-  today.
+- **Batch.**  The run stops at the first error by default, as today:
+  its input is files the user can fix and run again, unlike the
+  service's append-only log, so a partial result should be asked for.
+  With `--keep-going` it completes, reports the dropped outputs, and
+  exits with a distinct status.
 
 Rejecting the offending write at ingestion is a possible later mode; it
 cannot replace dropping, since an error can come from a combination of
@@ -122,7 +124,7 @@ only unrepresentable on some inputs and return their plain type.
   dropped output that `health` and the batch report name.
 - One new expression form, `try`, and no new marker.
 - The materializer evaluates per output key and records drops; the
-  batch runner gains a report and an exit status.
+  batch runner gains `--keep-going`, with a report and an exit status.
 
 ## Alternatives considered
 
