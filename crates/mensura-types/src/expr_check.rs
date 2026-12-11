@@ -247,9 +247,21 @@ pub enum Builtin {
     /// projection functor, the explicit form of `b.x`.  Order-free, so it is
     /// not derivable from `fold` or `scan`.
     Map,
+    /// `try : T -> T!` (ADR 0060 decision 2): an unrepresentable result
+    /// anywhere in the evaluation of its argument is a failed value.
+    Try,
 }
 
 impl Builtin {
+    /// Every primitive, as the initial environment holds them.
+    pub const ALL: [Builtin; 5] = [
+        Builtin::Fold,
+        Builtin::Scan,
+        Builtin::Prescan,
+        Builtin::Map,
+        Builtin::Try,
+    ];
+
     /// The surface spelling, for diagnostics and for the initial environment.
     pub fn name(self) -> &'static str {
         match self {
@@ -257,6 +269,7 @@ impl Builtin {
             Builtin::Scan => "scan",
             Builtin::Prescan => "prescan",
             Builtin::Map => "map",
+            Builtin::Try => "try",
         }
     }
 
@@ -270,6 +283,7 @@ impl Builtin {
             Builtin::Scan | Builtin::Prescan => 4,
             // mapper, bag
             Builtin::Map => 2,
+            Builtin::Try => 1,
         }
     }
 
@@ -282,7 +296,7 @@ impl Builtin {
     pub fn combiner_slot(self) -> Option<usize> {
         match self {
             Builtin::Fold | Builtin::Scan | Builtin::Prescan => Some(0),
-            Builtin::Map => None,
+            Builtin::Map | Builtin::Try => None,
         }
     }
 
@@ -294,9 +308,7 @@ impl Builtin {
     /// The primitive a name denotes, if any.  The set is closed, so this is
     /// also the test for "is this an intrinsic reduction".
     pub fn from_name(name: &str) -> Option<Builtin> {
-        [Builtin::Fold, Builtin::Scan, Builtin::Prescan, Builtin::Map]
-            .into_iter()
-            .find(|b| b.name() == name)
+        Builtin::ALL.into_iter().find(|b| b.name() == name)
     }
 }
 
@@ -534,8 +546,9 @@ impl CombinerRow {
         match which {
             Builtin::Fold => self.folds,
             Builtin::Scan | Builtin::Prescan => self.scans,
-            // `map` has no combiner slot, so the question does not arise.
-            Builtin::Map => false,
+            // `map` and `try` have no combiner slot, so the question does
+            // not arise.
+            Builtin::Map | Builtin::Try => false,
         }
     }
 }
@@ -682,7 +695,7 @@ pub fn intrinsics() -> Ambient {
     // bundled module bind their partial applications by name.  The derived
     // vocabulary (`sum`, `min`, ...) is deliberately absent: it lives in the
     // `bag` and `series` modules and is imported (Decision 8).
-    for which in [Builtin::Fold, Builtin::Scan, Builtin::Prescan, Builtin::Map] {
+    for which in Builtin::ALL {
         env.insert(
             which.name().to_string(),
             Ty::Builtin(Arc::new(PartialBuiltin {
@@ -1561,6 +1574,30 @@ fn saturated_builtin(
             };
             type_map(ctx, mapper, bag, head_span)
         }
+        Builtin::Try => {
+            let [BuiltinArg::Ty(arg)] = applied else {
+                return Err(vec![TypeError::new("`try` expects one value", head_span)]);
+            };
+            type_try(arg, head_span)
+        }
+    }
+}
+
+/// `try e : T!` (ADR 0060 decision 2): the argument's type with the
+/// failure marker joined, `T?` giving `T?!`.  Only a single value: a bag
+/// or a row is never a `!` value.  The result carries no sign facts, since
+/// a failed value has none.
+fn type_try(arg: &Ty, span: Span) -> Result<Ty, Vec<TypeError>> {
+    match arg {
+        Ty::Value { domain, opt, .. } => Ok(Ty::Value {
+            domain: domain.clone(),
+            opt: opt.join(Optionality::new(false, true)),
+            facts: Facts::NONE,
+        }),
+        other => Err(vec![TypeError::new(
+            format!("`try` expects a single value, found {}", describe_ty(other)),
+            span,
+        )]),
     }
 }
 
@@ -5143,6 +5180,29 @@ mod tests {
         ] {
             assert_eq!(markers(&row, src).1, want, "{src}");
         }
+    }
+
+    // ADR 0060.  `r.size` is an `int`, `r.peak` a `real?`.
+
+    #[test]
+    fn try_marks_its_argument_as_failing() {
+        use ColumnType::{Int, Real};
+        let row = row_ctx();
+        for (src, want) in [
+            ("try (r.size * r.size)", (Int, "!")),
+            ("try r.peak", (Real, "?!")),
+            ("try (cast[int!, exact] r.temperature)", (Int, "!")),
+            ("try (r.size * r.size) !! 0", (Int, "")),
+        ] {
+            assert_eq!(markers(&row, src), want, "{src}");
+        }
+        // Only a single value can fail.
+        let errs = ty_of(&bag_ctx(), "try b.size").expect_err("a bag");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("`try` expects a single value")),
+            "{errs:?}"
+        );
     }
 
     // ADR 0059.  `r.peak` is a `real?` and `r.note` a `text?`.

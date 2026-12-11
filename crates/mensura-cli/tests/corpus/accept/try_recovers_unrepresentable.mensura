@@ -1,0 +1,26 @@
+// Accepted: `try` turns an unrepresentable result into a failed value
+// (ADR 0060 decision 2), handled like any other: discharged with `!!`,
+// tested with `is invalid`, or routed away.  An optional argument keeps
+// its `?` beside the new `!`.
+unit Meter {
+  id: text
+}
+
+store meters {
+  unit { Meter }
+  attr { pulses: int  scale: int  offset: int? }
+}
+
+view energy {
+  meters
+    |> flat_map |_, r| (
+         .total = try (r.pulses * r.scale) !! 0,
+         .overflowed = if try (r.pulses * r.scale) is invalid then 1 else 0,
+         .shifted = try (r.pulses + r.offset) !! missing
+       )
+}
+
+view in_range {
+  meters
+    |> flat_map |_, r| if try (r.pulses * r.scale) is invalid then () else r
+}

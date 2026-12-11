@@ -10,7 +10,7 @@ use crate::value::Value;
 
 use super::cast::{cast_spec, cast_value};
 use super::fold::{eval_fold, eval_scan, hoist_invariants, restore};
-use super::{EvalError, RtVal, Scope, err, internal};
+use super::{EvalError, RtVal, Scope, err, internal, unattributable};
 
 /// Evaluate a scalar expression to a single [`Value`].
 fn eval_value(scope: &Scope, expr: &Expr) -> Result<Value, EvalError> {
@@ -22,9 +22,14 @@ fn eval_value(scope: &Scope, expr: &Expr) -> Result<Value, EvalError> {
 }
 
 /// Evaluate a boolean expression (an `if` condition, a predicate).
+///
+/// A condition that shapes a table (a filter, a split) needs a concrete
+/// answer, so an unrepresentable one cannot be carried by any single
+/// output (ADR 0060 decision 3).
 pub(super) fn eval_bool(scope: &Scope, expr: &Expr) -> Result<bool, EvalError> {
     match eval_value(scope, expr)? {
         Value::Bool(b) => Ok(b),
+        Value::Unrepresentable(reason) => unattributable(&reason),
         _ => internal("condition did not evaluate to a boolean"),
     }
 }
@@ -58,18 +63,22 @@ pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError
         // value is not missing, and a missing one is not invalid.
         ExprKind::Presence(base, presence) => {
             let value = eval_value(scope, base)?;
+            if let Value::Unrepresentable(_) = value {
+                return Ok(RtVal::V(value));
+            }
             Ok(RtVal::V(Value::Bool(match presence {
                 Presence::Missing => matches!(value, Value::Missing),
                 Presence::Invalid => matches!(value, Value::Invalid),
             })))
         }
-        ExprKind::If { cond, then, els } => {
-            if eval_bool(scope, cond)? {
-                eval_scalar(scope, then)
-            } else {
-                eval_scalar(scope, els)
-            }
-        }
+        // An unrepresentable condition leaves the value unrepresentable
+        // (ADR 0060 decision 1); only a table-shaping condition needs more.
+        ExprKind::If { cond, then, els } => match eval_value(scope, cond)? {
+            Value::Bool(true) => eval_scalar(scope, then),
+            Value::Bool(false) => eval_scalar(scope, els),
+            v @ Value::Unrepresentable(_) => Ok(RtVal::V(v)),
+            _ => internal("condition did not evaluate to a boolean"),
+        },
         ExprKind::App(..) => {
             let (head, args) = flatten_app(expr);
             apply_value_fn(scope, head, &args)
@@ -210,6 +219,18 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
     // Decision 11); the checker has already saturated them, so an arity
     // mismatch here is internal.
     match name.as_str() {
+        // `try e` (ADR 0060 decision 2): an unrepresentable result anywhere
+        // in `e` is a failed value.
+        "try" => {
+            let [arg] = args else {
+                return internal("`try` expects one argument");
+            };
+            return match eval_scalar(scope, arg)? {
+                RtVal::V(Value::Unrepresentable(_)) => Ok(RtVal::V(Value::Invalid)),
+                RtVal::V(v) => Ok(RtVal::V(v)),
+                _ => internal("`try` applied to a bag or a record"),
+            };
+        }
         "fold" => {
             let [combiner, mapper, bag] = args else {
                 return internal("`fold` expects a combiner, a mapper, and a bag");
@@ -269,13 +290,15 @@ fn eval_unary(scope: &Scope, op: UnOp, operand: &Expr) -> Result<RtVal, EvalErro
     let out = match (op, v) {
         // Absence absorbs through the unary operators too (ADR 0039), and
         // so does failure (ADR 0056).
+        // And an unrepresentable value before either (ADR 0060).
+        (_, v @ Value::Unrepresentable(_)) => v,
         (_, Value::Missing) => Value::Missing,
         (_, Value::Invalid) => Value::Invalid,
         (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
-        (UnOp::Neg, Value::Int(i)) => Value::Int(match i.checked_neg() {
-            Some(n) => n,
-            None => return err("integer overflow in negation"),
-        }),
+        (UnOp::Neg, Value::Int(i)) => match i.checked_neg() {
+            Some(n) => Value::Int(n),
+            None => Value::unrepresentable("integer overflow in negation"),
+        },
         (UnOp::Neg, Value::Real(r)) => Value::Real(-r),
         _ => return internal("unary operator on an unsupported value"),
     };
@@ -302,6 +325,16 @@ fn eval_binary(scope: &Scope, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<RtVal
     // Failure lifts the same way and wins over absence (ADR 0056
     // decision 2): failed when any operand failed, otherwise missing when
     // any is missing.  `!!` is its discharge.
+    //
+    // An unrepresentable operand wins over both, for every operator, the
+    // discharges included: only `try` handles it (ADR 0060 decision 2),
+    // and both operands are evaluated, so it surfaces even from the side
+    // a discharge would have discarded.
+    for v in [&a, &b] {
+        if let Value::Unrepresentable(_) = v {
+            return Ok(RtVal::V(v.clone()));
+        }
+    }
     if !matches!(op, BinOp::Coalesce | BinOp::Recover) {
         if matches!(a, Value::Invalid) || matches!(b, Value::Invalid) {
             return Ok(RtVal::V(Value::Invalid));
@@ -405,6 +438,12 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, EvalError> {
 /// decision 4).  A string literal facing an ordered enum, which the checker
 /// validated against the variants, is ranked in that enum.
 pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalError> {
+    // An order needs concrete values (ADR 0060 decision 3).
+    for v in [a, b] {
+        if let Value::Unrepresentable(reason) = v {
+            return unattributable(reason);
+        }
+    }
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
         (Value::Real(x), Value::Real(y)) => match x.partial_cmp(y) {
@@ -445,42 +484,59 @@ fn undefined(op: BinOp, x: f64, y: f64) -> bool {
     }
 }
 
-/// A real result, which is always finite: what IEEE would make `NaN` or an
-/// infinity is an evaluation error instead (issue #134).
-fn finite(op: BinOp, x: f64, y: f64, result: f64) -> Result<Value, EvalError> {
+/// A real result, which is always finite (issue #134): what IEEE would make
+/// `NaN` or an infinity is invalid where the operation is undefined and
+/// unrepresentable where it overflows.
+fn finite(op: BinOp, x: f64, y: f64, result: f64) -> Value {
     if result.is_finite() {
-        Ok(Value::Real(result))
+        Value::Real(result)
     } else if undefined(op, x, y) {
         // The data made the operation undefined, which the checker typed
-        // as `real!` (ADR 0056 decision 6); overflow stays an error.
-        Ok(Value::Invalid)
+        // as `real!` (ADR 0056 decision 6).
+        Value::Invalid
     } else {
-        err(mensura_types::non_finite_reason(op, x, y, result))
+        // The answer exists but is too large (ADR 0060 decision 1).
+        Value::unrepresentable(mensura_types::non_finite_reason(op, x, y, result))
+    }
+}
+
+/// The name of an arithmetic operator, for a reason.
+fn op_symbol(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Pow => "^",
+        _ => "an operator",
     }
 }
 
 /// Arithmetic on matching numeric domains (no coercion, ADR 0014); `/` is
-/// real-only and `^` on ints requires a non-negative exponent.
+/// real-only and `^` on ints requires a non-negative exponent.  A result
+/// outside its type's range is unrepresentable (ADR 0060 decision 1).
 pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalError> {
     match (a, b) {
+        (v @ Value::Unrepresentable(_), _) | (_, v @ Value::Unrepresentable(_)) => Ok(v),
         (Value::Int(x), Value::Int(y)) => {
             let out = match op {
                 BinOp::Add => x.checked_add(y),
                 BinOp::Sub => x.checked_sub(y),
                 BinOp::Mul => x.checked_mul(y),
-                BinOp::Pow => match u32::try_from(y) {
-                    Ok(exp) => x.checked_pow(exp),
-                    Err(_) => return err("`^` on ints requires a non-negative exponent"),
-                },
+                // `int ^ -n` has no `int` answer.
+                BinOp::Pow => u32::try_from(y).ok().and_then(|exp| x.checked_pow(exp)),
                 BinOp::Div => return internal("`/` on ints (it is real-only)"),
                 _ => unreachable!(),
             };
-            match out {
-                Some(v) => Ok(Value::Int(v)),
-                None => err("integer overflow in arithmetic"),
-            }
+            Ok(match out {
+                Some(v) => Value::Int(v),
+                None if op == BinOp::Pow && y < 0 => {
+                    Value::unrepresentable("`^` on ints with a negative exponent")
+                }
+                None => Value::unrepresentable(format!("integer overflow in `{}`", op_symbol(op))),
+            })
         }
-        (Value::Real(x), Value::Real(y)) => finite(
+        (Value::Real(x), Value::Real(y)) => Ok(finite(
             op,
             x,
             y,
@@ -492,40 +548,47 @@ pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalErr
                 BinOp::Pow => x.powf(y),
                 _ => unreachable!(),
             },
-        ),
+        )),
         // A dimensioned base raised to an integer-literal exponent
         // (`r.x ^ 2`, ADR 0026): the only place the checker admits a mixed
         // `real`/`int` pair.
-        (Value::Real(x), Value::Int(y)) if op == BinOp::Pow => match i32::try_from(y) {
+        (Value::Real(x), Value::Int(y)) if op == BinOp::Pow => Ok(match i32::try_from(y) {
             Ok(exp) => finite(op, x, y as f64, x.powi(exp)),
-            Err(_) => err("`^` exponent out of range"),
-        },
+            Err(_) => Value::unrepresentable("`^` exponent out of range"),
+        }),
         // The torsor difference (ADR 0036 decision 4): `instant - instant`
         // is a `time[real]`, computed as an exact integer millisecond count
         // and converted *once* to the normalized seconds magnitude
         // (decision 6), never accumulated in floating point.
         (Value::Instant(x), Value::Instant(y)) if op == BinOp::Sub => {
-            let xm = temporal::instant_to_ms(&x).map_err(|message| EvalError { message })?;
-            let ym = temporal::instant_to_ms(&y).map_err(|message| EvalError { message })?;
+            let xm = temporal::instant_to_ms(&x).map_err(EvalError::from)?;
+            let ym = temporal::instant_to_ms(&y).map_err(EvalError::from)?;
             Ok(Value::Real((xm - ym) as f64 / 1000.0))
         }
-        // Torsor translation: `instant +/- time[real]`, exact-or-error
-        // (ADR 0036 decision 6): the duration must be a whole number of
-        // milliseconds, and the result must stay in the representable range.
+        // Torsor translation: `instant +/- time[real]`, exact or
+        // unrepresentable (ADR 0036 decision 6, ADR 0060 decision 1): the
+        // duration must be a whole number of milliseconds, and the result
+        // must stay in the representable range.
         (Value::Instant(t), Value::Real(d)) if matches!(op, BinOp::Add | BinOp::Sub) => {
-            let ms = temporal::whole_milliseconds(d).map_err(|message| EvalError { message })?;
-            let base = temporal::instant_to_ms(&t).map_err(|message| EvalError { message })?;
+            let ms = match temporal::whole_milliseconds(d) {
+                Ok(ms) => ms,
+                Err(reason) => return Ok(Value::unrepresentable(reason)),
+            };
+            let base = temporal::instant_to_ms(&t).map_err(EvalError::from)?;
             let moved = match op {
                 BinOp::Add => base.checked_add(ms),
                 BinOp::Sub => base.checked_sub(ms),
                 _ => unreachable!(),
             };
             let Some(moved) = moved else {
-                return err("translation overflows the millisecond grid");
+                return Ok(Value::unrepresentable(
+                    "translation overflows the millisecond grid",
+                ));
             };
-            temporal::ms_to_instant(moved)
-                .map(Value::Instant)
-                .map_err(|message| EvalError { message })
+            Ok(match temporal::ms_to_instant(moved) {
+                Ok(i) => Value::Instant(i),
+                Err(reason) => Value::unrepresentable(reason),
+            })
         }
         _ => internal("arithmetic on values the checker should have rejected"),
     }

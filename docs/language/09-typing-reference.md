@@ -403,7 +403,7 @@ ones), a dimensioned operand or target (multiply or divide by a unit), a
 `bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
 Brackets are accepted on `cast` alone.  At evaluation, `round` is ties
 away from zero, `round_even` ties to even, and a rounded value outside
-the `int` range is an evaluation error; `exact` yields the failed value
+the `int` range is unrepresentable (section 5.6); `exact` yields the failed value
 for any value that is not a whole, representable `int`.
 
 ### 5.4  Bag reduction: many to one
@@ -701,7 +701,27 @@ of a `flat_map` or `map_bags` stage is rejected if a field may have
 failed, at every stage and not only the last, which is why the table
 model of section 3 has no failure qualifier.  A declared type takes no
 `!`, and a const expression has none.  The operations that produce a `!`
-today are the exact cast (section 5.3) and the literal `invalid`.
+are the exact cast (section 5.3), the literal `invalid`, `/` and `^`
+where the sign facts cannot rule the undefined case out, and `try`.
+
+An **unrepresentable** result (ADR 0060), whose answer exists but lies
+outside its type's range (overflow, a rounded cast outside `int`, an
+`instant` off its grid or range), carries no marker.  `try` makes it a
+failure:
+
+```
+Gamma |- e : T[m, f]
+------------------------------ (Try)
+Gamma |- try e : T[m, on]
+```
+
+`try` takes a single value; a bag or a row is an error.  At evaluation an
+unrepresentable result absorbs through every operation, `??` and `!!`
+included, until a `try` turns it into the failed value.  One that reaches
+a view's output drops the outputs at its key, and one that reaches a
+place needing a concrete value (a condition shaping the table, a key, an
+order) drops the view's whole output; each drop is reported
+(`docs/toolkit/06-serving.md`).
 
 Testing a *row* for absence (`card 0`) is not an expression-level operation
 for now (`06`, "Missing and invalid values").

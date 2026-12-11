@@ -163,8 +163,14 @@ position, and 421 for a role this instance does not run.  Every error
 body is `{"error": "<the message the CLI prints>"}`.
 
 `health` is open and reports readiness, the roles, the namespace, the
-fingerprint, the log position, each view's position, and the views whose
-last materialization failed, with the error and the position.
+fingerprint, the log position, each view's position, the views whose
+last materialization failed, with the error and the position, the view
+outputs it dropped (`dropped_outputs`: the view, the key or `null` for
+the whole output, the reason, and the position at which the output was
+first dropped), and the views those drops degrade (`degraded_views`).
+A `read` of a degraded view carries `Mensura-Degraded: true`: some of
+its outputs, or of the outputs it reads, were dropped, so its static
+completeness does not hold.
 
 ## The materializer
 
@@ -176,6 +182,16 @@ keeps its table and its last position, the failure is recorded for
 producers are never blocked by a view.  In this slice the views after
 the failing one in dependency order are not attempted in that run; they
 keep their last position too and catch up when the failure is gone.
+
+An unrepresentable result (ADR 0060) is not such a failure: the view is
+materialized without the outputs it reaches and stays live.  A key with
+an unrepresentable value in any of its rows is dropped whole, and a view
+reading it sees the value too, so it drops exactly the outputs that
+depend on it instead of computing over the rows that survived.  One that
+reaches a place needing a concrete value (a filter's condition, a key,
+an order) drops the view's whole output, and the whole output of every
+view reading it.  A dropped output returns when a later write changes
+its inputs or the program is redeployed.
 
 Startup typechecks the program, refusing on any diagnostic exactly as
 `check` does, runs the schema guard, binds, prints one line with the
@@ -200,7 +216,9 @@ materialization in flight runs to completion.
   that refuses to lower and closes the intake; the guard survives a
   restart over a file; a restart with an edited view serves the new
   definition, columns included, with no write in between; the readiness
-  probe of `mensura health` reads a listening instance.
+  probe of `mensura health` reads a listening instance; an unrepresentable
+  output is dropped, listed in `health`, and its view's reads are flagged
+  degraded while the other views' are not.
 
 ## Forward references
 

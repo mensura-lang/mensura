@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use mensura_runtime::batch::{BatchError, Bindings, Export, batch};
+use mensura_runtime::batch::{BatchError, Bindings, Export, OnDrop, batch};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
@@ -79,6 +79,12 @@ enum Command {
         /// printed.
         #[arg(long, value_name = "N", default_value_t = 20)]
         max_errors: usize,
+        /// Complete the run when a view output cannot be computed (a
+        /// result too large for its type): leave it out, report it, and
+        /// exit with status 3.  Without it the run stops with an error.
+        // ADR 0060 decision 3.
+        #[arg(long)]
+        keep_going: bool,
     },
     /// Decode a batch of records and append it to a store or registry.
     Ingest {
@@ -159,19 +165,29 @@ fn main() -> ExitCode {
             out,
             show,
             max_errors,
+            keep_going,
         } => {
+            let on_drop = if keep_going {
+                OnDrop::KeepGoing
+            } else {
+                OnDrop::Stop
+            };
             let files = match (data, load) {
                 (Some(dir), _) => Some(BatchFiles::Data(dir)),
                 (None, Some(toml)) => Some(BatchFiles::Load(toml)),
                 (None, None) => None,
             };
             match files {
-                Some(files) => cmd_batch(&file, &files, out.as_deref(), &show, max_errors),
+                Some(files) => cmd_batch(&file, &files, out.as_deref(), &show, max_errors, on_drop),
                 None if out.is_some() || !show.is_empty() => {
                     eprintln!("error: `--out` and `--show` need `--data` or `--load`");
                     ExitCode::FAILURE
                 }
-                None => cmd_run(&file, &db.unwrap_or_else(|| PathBuf::from(":memory:"))),
+                None => cmd_run(
+                    &file,
+                    &db.unwrap_or_else(|| PathBuf::from(":memory:")),
+                    on_drop,
+                ),
             }
         }
         Command::Ingest {
@@ -320,7 +336,7 @@ fn cmd_check(path: &Path) -> ExitCode {
     }
 }
 
-fn cmd_run(path: &Path, db_path: &Path) -> ExitCode {
+fn cmd_run(path: &Path, db_path: &Path, on_drop: OnDrop) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
@@ -354,13 +370,19 @@ fn cmd_run(path: &Path, db_path: &Path) -> ExitCode {
         }
     }
     match materialize_views(&mut backend, &program) {
+        Ok(materialized) if on_drop == OnDrop::Stop && !materialized.dropped.is_empty() => {
+            for drop in &materialized.dropped {
+                eprintln!("error: {drop}");
+            }
+            ExitCode::FAILURE
+        }
         Ok(materialized) => {
             for (name, rows) in materialized.views {
                 let noun = if rows == 1 { "row" } else { "rows" };
                 println!("materialized view {name} ({rows} {noun})");
             }
             println!("views reflect position {}", materialized.position);
-            ExitCode::SUCCESS
+            report_dropped(&materialized.dropped)
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -386,6 +408,7 @@ fn cmd_batch(
     out: Option<&Path>,
     show: &[String],
     max_errors: usize,
+    on_drop: OnDrop,
 ) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
@@ -435,7 +458,7 @@ fn cmd_batch(
         }
     }
 
-    let outputs = match batch(&program, &bindings, &files) {
+    let outputs = match batch(&program, &bindings, &files, on_drop) {
         Ok(outputs) => outputs,
         Err(errors) => {
             report_batch_errors(&errors, max_errors);
@@ -477,7 +500,25 @@ fn cmd_batch(
             print_table(name, export);
         }
     }
-    ExitCode::SUCCESS
+    report_dropped(&outputs.dropped)
+}
+
+/// Report the view outputs a `--keep-going` run left out, and exit with
+/// status 3 if there were any (ADR 0060 decision 3).
+fn report_dropped(dropped: &[mensura_runtime::DroppedOutput]) -> ExitCode {
+    if dropped.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    for drop in dropped {
+        eprintln!("warning: {drop}");
+    }
+    let noun = if dropped.len() == 1 {
+        "output"
+    } else {
+        "outputs"
+    };
+    eprintln!("{} view {noun} dropped", dropped.len());
+    ExitCode::from(3)
 }
 
 /// Print at most `max` errors per store, in the order found, then how many
@@ -501,7 +542,7 @@ fn report_batch_errors(errors: &[BatchError], max: usize) {
         }
     }
     let noun = if errors.len() == 1 { "error" } else { "errors" };
-    eprintln!("{} {noun}; nothing was evaluated", errors.len());
+    eprintln!("{} {noun}; no output was written", errors.len());
 }
 
 /// Print a table for a person to read: the export's own cell texts, in

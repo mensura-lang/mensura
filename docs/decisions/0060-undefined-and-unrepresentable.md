@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed.  Amends ADR 0056 decision 6 (overflow is no longer only an
+Accepted and implemented, except magnitude facts (decision 6) and the
+`real` fold of issue #137, which come later.  Open question 1 is
+resolved: a degraded read carries the header `Mensura-Degraded: true`.
+Amends ADR 0056 decision 6 (overflow is no longer only an
 evaluation error), ADR 0045 (the materializer on an evaluation error),
 and ADR 0058 (a batch run on an evaluation error).  The scalar modules
 of ADR 0061 follow its rule.  Touches `04-grammar.md`, `06-expressions.md`,

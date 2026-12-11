@@ -126,7 +126,7 @@ inspection of a machine that `machines.csv` does not list:
 $ mensura run inspections.mensura --data .
 error: inspections.csv, record 2 (line 3), column `visit`: `one` is not an integer
 error: inspections.csv, record 3 (line 4): `machine` refers to a Machine that `machines` does not hold (`machine.id` = m-03)
-2 errors; nothing was evaluated
+2 errors; no output was written
 ```
 
 Every problem is reported, not only the first, and no view is evaluated over a
@@ -144,6 +144,24 @@ Two rows that agree in every column count once in a store declared with
 `attr`.  A store declared with `attr*` keeps every row.
 
 At most 20 errors are printed per store; `--max-errors` changes that.
+
+## When a result is too large
+
+Files that load can still make a view compute a value its type cannot
+hold, such as a product of two `int`s past the `int` range.  The run stops
+at the view and names the key:
+
+```console
+$ mensura run meters.mensura --data .
+error: view `energy`: dropped (id = m-07): `total`: integer overflow in `*`
+1 error; no output was written
+```
+
+`--keep-going` finishes the run without that key, and without what other
+views compute from it, prints each as a warning, and exits with status 3
+so that a script can tell a partial run from a clean one.  To handle large
+values in the program instead, see
+[`try`](../transforming/missing-and-invalid.md#catching-a-result-too-large-try).
 
 ## When the files do not match the names
 

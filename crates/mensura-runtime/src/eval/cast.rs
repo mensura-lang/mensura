@@ -4,7 +4,7 @@ use mensura_syntax::{Expr, ExprKind};
 
 use crate::value::Value;
 
-use super::{EvalError, err, internal};
+use super::{EvalError, internal};
 
 /// The target domain of a `cast` (ADR 0053, Decision 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub(super) fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
     match (spec.target, v) {
         (_, Value::Missing) => Ok(Value::Missing),
         (_, Value::Invalid) => Ok(Value::Invalid),
+        (_, v @ Value::Unrepresentable(_)) => Ok(v),
         // Exact up to 2^53; beyond it the nearest representable real.
         (CastTarget::Real, Value::Int(i)) => Ok(Value::Real(i as f64)),
         (CastTarget::Int, Value::Real(x)) => match spec.mode {
@@ -85,7 +86,7 @@ pub(super) fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
 }
 
 /// `real` to `int` under a mode (ADR 0053, Decision 3).  A rounded value
-/// outside the `int` range (or a non-finite one) is an evaluation error;
+/// outside the `int` range is unrepresentable (ADR 0060 decision 1);
 /// under `exact` anything that is not a whole, representable `int` is
 /// invalid instead, since that cast is typed `int!` (ADR 0056).
 pub(super) fn real_to_int(x: f64, mode: CastMode) -> Result<Value, EvalError> {
@@ -109,9 +110,9 @@ pub(super) fn real_to_int(x: f64, mode: CastMode) -> Result<Value, EvalError> {
         }
     };
     if !in_range(r) {
-        return err(format!(
+        return Ok(Value::unrepresentable(format!(
             "cannot cast {x} to int: it is outside the int range"
-        ));
+        )));
     }
     Ok(Value::Int(r as i64))
 }

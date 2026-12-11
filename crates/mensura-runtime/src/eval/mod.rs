@@ -36,7 +36,7 @@ use bags::eval_map_bags;
 use dense::eval_dense;
 use join::{JoinKind, eval_join};
 use keys::{eval_demote, eval_pivot, eval_promote, eval_unpivot};
-pub use materialize::{Materialized, RunError, materialize_views};
+pub use materialize::{DroppedOutput, Materialized, RunError, materialize_views};
 use rows::eval_flat_map;
 use split::{eval_bind, eval_split};
 use windows::{eval_closed, eval_last, eval_window};
@@ -59,6 +59,28 @@ use windows::window_starts;
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvalError {
     pub message: String,
+    /// Whether an unrepresentable result reached a place that needs a
+    /// concrete value (a key, a condition that shapes the table, an order),
+    /// so no single output can carry it: the view's whole output is then
+    /// dropped and reported (ADR 0060 decision 3).
+    pub unrepresentable: bool,
+}
+
+impl From<String> for EvalError {
+    fn from(message: String) -> Self {
+        EvalError {
+            message,
+            unrepresentable: false,
+        }
+    }
+}
+
+/// An unrepresentable result that no single output can carry.
+fn unattributable<T>(reason: &str) -> Result<T, EvalError> {
+    Err(EvalError {
+        message: reason.to_string(),
+        unrepresentable: true,
+    })
 }
 
 impl std::fmt::Display for EvalError {
@@ -70,9 +92,7 @@ impl std::fmt::Display for EvalError {
 impl std::error::Error for EvalError {}
 
 fn err<T>(message: impl Into<String>) -> Result<T, EvalError> {
-    Err(EvalError {
-        message: message.into(),
-    })
+    Err(EvalError::from(message.into()))
 }
 
 /// An "impossible after type checking" failure, prefixed so a report is
@@ -180,6 +200,16 @@ impl SourceTable {
         self.key.len()
     }
 
+    /// The name of the column at row position `i`: key columns, then
+    /// attributes.
+    fn column_name(&self, i: usize) -> String {
+        self.key
+            .iter()
+            .chain(self.attrs.iter())
+            .nth(i)
+            .map_or_else(String::new, |c| c.name.clone())
+    }
+
     fn attr_position(&self, name: &str) -> Option<usize> {
         self.attrs.iter().position(|c| c.name == name)
     }
@@ -284,6 +314,7 @@ fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
         Value::Real(_) => internal("a `real` value as a key"),
         Value::Missing => internal("a missing value as a key"),
         Value::Invalid => internal("an invalid value as a key"),
+        Value::Unrepresentable(reason) => unattributable(reason),
     }
 }
 
@@ -610,16 +641,24 @@ mod tests {
         assert_eq!(arithmetic(BinOp::Add, first, diff), Ok(last));
     }
 
+    /// The reason an unrepresentable value carries.
+    fn unrepresentable(v: &Value) -> &str {
+        match v {
+            Value::Unrepresentable(reason) => reason,
+            other => panic!("expected an unrepresentable value, found {other:?}"),
+        }
+    }
+
     #[test]
-    fn translation_is_exact_or_error() {
+    fn translation_is_exact_or_unrepresentable() {
         let t = Value::Instant("2026-08-12T08:00:00.000Z".into());
-        // A tenth of a millisecond is rejected, not rounded.
-        let e = arithmetic(BinOp::Add, t.clone(), Value::Real(0.0001)).expect_err("sub-ms");
-        assert!(e.message.contains("whole number of milliseconds"), "{e}");
-        // A translation past the representable range is an error, not a wrap.
+        // A tenth of a millisecond is not on the grid, so it is not rounded.
+        let v = arithmetic(BinOp::Add, t.clone(), Value::Real(0.0001)).expect("evaluates");
+        assert!(unrepresentable(&v).contains("whole number of milliseconds"));
+        // A translation past the representable range is not a wrap.
         let last = Value::Instant("9999-12-31T23:59:59.999Z".into());
-        let e = arithmetic(BinOp::Add, last, Value::Real(0.001)).expect_err("range");
-        assert!(e.message.contains("representable range"), "{e}");
+        let v = arithmetic(BinOp::Add, last, Value::Real(0.001)).expect("evaluates");
+        assert!(unrepresentable(&v).contains("representable range"));
     }
 
     /// Resolve a source and return its program (the test frontend).
@@ -1004,7 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn cast_out_of_the_int_range_is_an_evaluation_error() {
+    fn cast_out_of_the_int_range_is_unrepresentable() {
         // -2^63 is representable, 2^63 is not.
         assert_eq!(
             real_to_int(-9_223_372_036_854_775_808.0, CastMode::Floor),
@@ -1016,8 +1055,8 @@ mod tests {
             f64::NAN,
             f64::NEG_INFINITY,
         ] {
-            let e = real_to_int(x, CastMode::Round).expect_err("out of range");
-            assert!(e.message.contains("outside the int range"), "{x}");
+            let v = real_to_int(x, CastMode::Round).expect("evaluates");
+            assert!(unrepresentable(&v).contains("outside the int range"), "{x}");
         }
     }
 
@@ -1070,8 +1109,8 @@ mod tests {
     }
 
     #[test]
-    fn cast_out_of_range_fails_the_view() {
-        let err = try_eval_over(
+    fn cast_out_of_range_is_unrepresentable_in_the_view() {
+        let rows = try_eval_over(
             r#"
                 unit K { id: text }
                 store levels { unit { K } attr { x: real } }
@@ -1082,12 +1121,8 @@ mod tests {
                 vec![vec![Value::Text("a".into()), Value::Real(1e19)]],
             )],
         )
-        .expect_err("out of range");
-        assert!(
-            err.message.contains("outside the int range"),
-            "{}",
-            err.message
-        );
+        .expect("evaluates");
+        assert!(unrepresentable(&rows[0][1]).contains("outside the int range"));
     }
 
     #[test]
@@ -2541,10 +2576,9 @@ mod tests {
         let rows = || vec![machine("m1", "operational", 10, None)];
         let out = eval(&src("h > 0"), rows());
         assert_eq!(out, vec![vec![Value::Text("m1".into()), Value::Int(10)]]);
-        // Taken, it fails as it always did.
-        let e = try_eval_over(MACHINES, &src("h < 0"), &[("machines", rows())])
-            .expect_err("the branch is taken");
-        assert!(e.message.contains("overflow"), "{e}");
+        // Taken, its overflow is the element's value.
+        let out = eval(&src("h < 0"), rows());
+        assert!(unrepresentable(&out[0][1]).contains("overflow"));
     }
 
     #[test]
@@ -2665,7 +2699,7 @@ mod tests {
     }
 
     #[test]
-    fn real_arithmetic_without_a_finite_result_is_an_evaluation_error() {
+    fn real_arithmetic_without_a_finite_result_is_invalid_or_unrepresentable() {
         use BinOp::*;
         let r = Value::Real;
         // Undefined on the data is `invalid` (ADR 0056 decision 6).
@@ -2682,16 +2716,104 @@ mod tests {
                 "{a:?} {op:?} {b:?}"
             );
         }
-        // Overflow stays an evaluation error.
+        // Overflow is unrepresentable (ADR 0060 decision 1).
         for (op, a, b, needle) in [
             (Mul, r(1e200), r(1e200), "overflow in `*`"),
             (Pow, r(1e200), Value::Int(2), "overflow in `^`"),
             (Sub, r(-f64::MAX), r(f64::MAX), "overflow in `-`"),
         ] {
-            let e = arithmetic(op, a.clone(), b.clone()).expect_err("not finite");
-            assert!(e.message.contains(needle), "{a:?} {op:?} {b:?}: {e}");
+            let v = arithmetic(op, a.clone(), b.clone()).expect("evaluates");
+            assert!(unrepresentable(&v).contains(needle), "{a:?} {op:?} {b:?}");
         }
         // Underflow rounds, as any real result does.
         assert_eq!(arithmetic(Mul, r(1e-200), r(1e-200)), Ok(r(0.0)));
+    }
+
+    // ADR 0060.  `n` is an `int`, so `n * n` overflows past about 3e9.
+
+    const ENTRIES: &str = r#"
+        import bag
+        import series
+        unit Entry { team: text  id: text }
+        registry entries {
+          unit { Entry }
+          attr { n: int  seq: int }
+        }
+    "#;
+
+    /// Rows of `entries`, `seq` counting from one in the order given.
+    fn entries(rows: &[(&str, &str, i64)]) -> Vec<(&'static str, Vec<Row>)> {
+        vec![(
+            "entries",
+            rows.iter()
+                .zip(1..)
+                .map(|((team, id, n), seq)| {
+                    vec![
+                        Value::Text((*team).into()),
+                        Value::Text((*id).into()),
+                        Value::Int(*n),
+                        Value::Int(seq),
+                    ]
+                })
+                .collect(),
+        )]
+    }
+
+    #[test]
+    fn an_unrepresentable_result_absorbs_until_try_makes_it_invalid() {
+        let rows = eval_over(
+            ENTRIES,
+            r#"view v {
+                 entries |> flat_map |_, r| (
+                   .bare = r.n * r.n + 1,
+                   .caught = try (r.n * r.n + 1) !! -1,
+                   .tested = if try (r.n * r.n) is invalid then 1 else 0
+                 )
+               }"#,
+            &entries(&[("a", "1", 3), ("a", "2", i64::MAX)]),
+        );
+        // Columns: team, id, bare, caught, tested.
+        assert_eq!(
+            rows[0][2..],
+            [Value::Int(10), Value::Int(10), Value::Int(0)]
+        );
+        assert!(unrepresentable(&rows[1][2]).contains("overflow in `*`"));
+        assert_eq!(rows[1][3..], [Value::Int(-1), Value::Int(1)]);
+    }
+
+    #[test]
+    fn an_int_sum_overflows_only_when_its_true_sum_does() {
+        // `MAX + 1 - 1` overflows midway in input order; the sum does not.
+        let out = eval_over(
+            ENTRIES,
+            r#"view v {
+                 entries |> demote id |> assume { complete } |> map_bags |_, b| (
+                   .total = bag.sum b.n
+                 )
+               }"#,
+            &entries(&[
+                ("a", "1", i64::MAX),
+                ("a", "2", 1),
+                ("a", "3", -1),
+                ("b", "4", i64::MAX),
+                ("b", "5", 1),
+            ]),
+        );
+        assert_eq!(out[0], vec![Value::Text("a".into()), Value::Int(i64::MAX)]);
+        assert!(unrepresentable(&out[1][1]).contains("overflow in `+`"));
+        // A running sum is unrepresentable exactly at the prefixes that are.
+        let out = eval_over(
+            ENTRIES,
+            r#"view v {
+                 entries |> demote id |> assume { complete } |> assume { arranged }
+                         |> map_bags |_, b| (
+                   .running = series.cumsum (|r| r.n) (|r| r.seq) b
+                 )
+               }"#,
+            &entries(&[("a", "1", i64::MAX), ("a", "2", 1), ("a", "3", -1)]),
+        );
+        assert_eq!(out[0][1], Value::Int(i64::MAX));
+        assert!(unrepresentable(&out[1][1]).contains("overflow"));
+        assert_eq!(out[2][1], Value::Int(i64::MAX));
     }
 }

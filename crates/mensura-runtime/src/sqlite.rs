@@ -944,6 +944,7 @@ fn describe_value(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Missing => "(missing)".to_string(),
         Value::Invalid => "(invalid)".to_string(),
+        Value::Unrepresentable(_) => "(unrepresentable)".to_string(),
     }
 }
 
@@ -1028,9 +1029,10 @@ fn encode(value: &Value) -> rusqlite::types::Value {
         Value::Int(i) => Sql::Integer(*i),
         Value::Real(r) => Sql::Real(*r),
         Value::Bool(b) => Sql::Integer(i64::from(*b)),
-        // No row holds a failed value (`Value::Invalid`): the evaluator
-        // refuses a view that computed one, and nothing else produces it.
-        Value::Missing | Value::Invalid => Sql::Null,
+        // No row holds a failed or unrepresentable value: the evaluator
+        // refuses or drops a view output that computed one, and nothing
+        // else produces either.
+        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => Sql::Null,
     }
 }
 

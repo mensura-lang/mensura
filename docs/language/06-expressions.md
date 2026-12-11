@@ -111,9 +111,10 @@ The atomic values are:
   A `real` is always finite.  An operation the data can make undefined
   (division by zero, a negative number to a fractional power, zero to a
   negative power) is `invalid` where the checker cannot rule it out,
-  below; overflow is an evaluation error, as integer overflow is, and a
-  literal too large for a `real` is a lex error.  There is no `NaN` or infinity to
-  store.  Underflow rounds toward zero, as any real result rounds.
+  below; overflow is unrepresentable, as integer overflow is (below),
+  and a literal too large for a `real` is a lex error.  There is no
+  `NaN` or infinity to store.  Underflow rounds toward zero, as any real
+  result rounds.
 - **Strings**: `"text"`.
 - **Booleans**: `true`, `false`.
 - **Collections**: `(a, b, ...)`, a homogeneous sequence of like values; `()`
@@ -290,14 +291,13 @@ arithmetic at all until `diff(date)` is settled (decision 4), and
 `instant` never mixes with `date`: the two are different temporal
 families, and no conversion relates them without a zone.
 
-**Translation is exact-or-error.**  The duration operand must be a
-whole number of milliseconds, `instant`'s resolution: translating by
-`0.0001 * second` (a tenth of a millisecond) is an evaluation error,
-never a rounding.  Silent rounding could send equal points to unequal
-ones (breaking key identity) and would drift a window grid slowly and
-invisibly; an error at the first evaluation is the honest failure.  A
-result outside the representable range (years 0001-9999) is likewise an
-error.  The extents that matter most are const expressions, so the M5
+**Translation is exact or unrepresentable.**  The duration operand must
+be a whole number of milliseconds, `instant`'s resolution: translating
+by `0.0001 * second` (a tenth of a millisecond) is unrepresentable
+(below), never a rounding.  Silent rounding could send equal points to
+unequal ones (breaking key identity) and would drift a window grid
+slowly and invisibly.  A result outside the representable range (years
+0001-9999) is likewise unrepresentable.  The extents that matter most are const expressions, so the M5
 windows slice moves their check to compile time (ADR 0030).
 
 ### Conversions: `cast` (ADR 0053)
@@ -317,7 +317,7 @@ same cast.  The table is closed:
 
 `round` rounds half away from zero (`2.5` is `3`, `-2.5` is `-3`);
 `round_even` rounds half to even (`2.5` is `2`, `0.5` is `0`).  A
-rounded value outside the `int` range is an evaluation error.
+rounded value outside the `int` range is unrepresentable.
 
 The bracket's type is the result type, the failure marker `!` included
 (ADR 0056).  A conversion that can fail must say so: `cast[int, exact]`
@@ -465,6 +465,31 @@ of two small values rounds to zero, except for values that are exactly
 one: a unit is, and so is a product, quotient, or integer power of ones,
 so `9.8 * meter / second^2` is plain.  Anything else has no fact.  The
 rules are proved in `formal/Mensura/Expr/Sign.lean`.
+
+**Undefined and unrepresentable** (ADR 0060).  An undefined result has
+no correct answer, and is the `!` above.  An unrepresentable result has
+one that its type cannot hold: an `int` or `real` overflow, a rounded
+cast outside the `int` range, an `instant` translated off its grid or
+its range.  Marking those would put `!` on all arithmetic, so the type
+stays plain, and a program that wants to handle them writes `try`:
+
+```mensura
+try (r.pulses * r.scale) !! 0
+```
+
+`try e` has `e`'s type with `!` joined (`T!`, or `T?!` from a `T?`); an
+unrepresentable result anywhere in the evaluation of `e`, the functions
+it calls included, makes it the failed value, handled with `!!` or
+`is invalid` like any other.  It takes one value, as a function does, so
+its scope is a term or a parenthesized expression.  An unrepresentable
+result absorbs through every operation until a `try`, `??` and `!!`
+included, and a `try` also catches one carried into `e` from an earlier
+stage of the same view.  Outside any `try` it reaches the output, which
+is then dropped and reported rather than stopping the run
+(`docs/toolkit/06-serving.md`, `docs/toolkit/08-batch-io.md`).  A `+`
+fold over `int` accumulates exactly and checks only its result, so
+whether a sum is unrepresentable does not depend on the order of its
+values.
 
 `missing` and `invalid` are **literals**: the absent value and the failed
 one.  With the first a failure discharges into an absence,

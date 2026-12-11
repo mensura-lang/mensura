@@ -61,7 +61,7 @@ pub(super) fn eval_window(input: SourceTable, args: &[&Expr]) -> Result<SourceTa
     let extent = |arg: &Expr, what: &str| -> Result<i64, EvalError> {
         match eval_scalar(&Scope::new(), arg)? {
             RtVal::V(Value::Real(seconds)) => {
-                temporal::whole_milliseconds(seconds).map_err(|message| EvalError { message })
+                temporal::whole_milliseconds(seconds).map_err(EvalError::from)
             }
             RtVal::V(Value::Int(n)) => Ok(n),
             _ => internal(format!("`window`'s {what} is not a const extent")),
@@ -76,9 +76,7 @@ pub(super) fn eval_window(input: SourceTable, args: &[&Expr]) -> Result<SourceTa
     // The point in its storage grain, and the inverse for the emitted key.
     let to_grain = |v: &Value| -> Result<i64, EvalError> {
         match v {
-            Value::Instant(s) => {
-                temporal::instant_to_ms(s).map_err(|message| EvalError { message })
-            }
+            Value::Instant(s) => temporal::instant_to_ms(s).map_err(EvalError::from),
             Value::Int(n) => Ok(*n),
             _ => internal("`window` on a value that is not a point"),
         }
@@ -87,7 +85,7 @@ pub(super) fn eval_window(input: SourceTable, args: &[&Expr]) -> Result<SourceTa
         match point_ty {
             Some(ColumnType::Instant) => temporal::ms_to_instant(g)
                 .map(Value::Instant)
-                .map_err(|message| EvalError { message }),
+                .map_err(EvalError::from),
             _ => Ok(Value::Int(g)),
         }
     };
@@ -248,9 +246,7 @@ pub(super) fn eval_closed(
     let mut kept = Vec::new();
     for row in table.rows {
         let start = match &row[at] {
-            Value::Instant(s) => {
-                temporal::instant_to_ms(s).map_err(|message| EvalError { message })?
-            }
+            Value::Instant(s) => temporal::instant_to_ms(s).map_err(EvalError::from)?,
             Value::Int(n) => *n,
             _ => return internal("a window column holding something that is not a point"),
         };

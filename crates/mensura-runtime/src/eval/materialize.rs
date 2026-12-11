@@ -1,11 +1,12 @@
 //! Orchestration: materializing every view of a program into the backend,
 //! in dependency order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mensura_types::ResolvedProgram;
 
 use crate::backend::{StorageBackend, StorageError};
+use crate::value::Value;
 
 use super::{Contracts, EvalError, SourceTable, align, eval_view_table};
 
@@ -47,11 +48,84 @@ impl From<EvalError> for RunError {
 }
 
 /// What [`materialize_views`] produced: the log position every view now
-/// reflects (ADR 0045 decision 5), and each view's name and row count.
+/// reflects (ADR 0045 decision 5), each view's name and row count, the
+/// outputs dropped as unrepresentable, and the views those drops degrade
+/// (ADR 0060 decision 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Materialized {
     pub position: u64,
     pub views: Vec<(String, usize)>,
+    pub dropped: Vec<DroppedOutput>,
+    /// The views with drops of their own or reading a degraded view.
+    pub degraded: BTreeSet<String>,
+}
+
+/// One output a view could not compute (ADR 0060 decision 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedOutput {
+    pub view: String,
+    /// The dropped key, each column with its value's text; `None` when no
+    /// single key could carry the failure, so the whole output was dropped.
+    pub key: Option<Vec<(String, String)>>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for DroppedOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.key {
+            Some(key) => {
+                let key: Vec<String> = key.iter().map(|(c, v)| format!("{c} = {v}")).collect();
+                write!(
+                    f,
+                    "view `{}`: dropped ({}): {}",
+                    self.view,
+                    key.join(", "),
+                    self.reason
+                )
+            }
+            None => write!(
+                f,
+                "view `{}`: dropped every output: {}",
+                self.view, self.reason
+            ),
+        }
+    }
+}
+
+/// Split a view's evaluated table into the rows to store and the outputs to
+/// drop: a key with an unrepresentable value in any of its rows is dropped
+/// whole, so a key never keeps part of its rows (ADR 0060 decision 3).
+fn drop_unrepresentable(view: &str, table: &SourceTable) -> (SourceTable, Vec<DroppedOutput>) {
+    let nkeys = table.key_len();
+    let mut failed: BTreeMap<Vec<String>, String> = BTreeMap::new();
+    for row in &table.rows {
+        let reason = row.iter().enumerate().find_map(|(i, v)| match v {
+            Value::Unrepresentable(reason) => Some(format!("`{}`: {reason}", table.column_name(i))),
+            _ => None,
+        });
+        if let Some(reason) = reason {
+            let key: Vec<String> = row[..nkeys].iter().map(Value::grain_key).collect();
+            failed.entry(key).or_insert(reason);
+        }
+    }
+    let mut kept = table.clone();
+    if failed.is_empty() {
+        return (kept, Vec::new());
+    }
+    kept.rows.retain(|row| {
+        let key: Vec<String> = row[..nkeys].iter().map(Value::grain_key).collect();
+        !failed.contains_key(&key)
+    });
+    let names: Vec<String> = (0..nkeys).map(|i| table.column_name(i)).collect();
+    let dropped = failed
+        .into_iter()
+        .map(|(key, reason)| DroppedOutput {
+            view: view.to_string(),
+            key: Some(names.iter().cloned().zip(key).collect()),
+            reason,
+        })
+        .collect();
+    (kept, dropped)
 }
 
 /// Materialize every view of a resolved program over `backend`, in the
@@ -96,39 +170,80 @@ pub fn materialize_views<B: StorageBackend>(
     // decision 3).
     let mut evaluated: BTreeMap<String, SourceTable> = BTreeMap::new();
     let mut out = Vec::new();
+    let mut dropped = Vec::new();
+    let mut degraded = BTreeSet::new();
+    // The views whose whole output was dropped: a view reading one has no
+    // input to evaluate, so its whole output is dropped too.
+    let mut wholly_dropped = BTreeSet::new();
     let definitions = crate::fingerprint::view_definitions(program);
     for plan in &program.views {
-        let mut sources = BTreeMap::new();
-        for name in &plan.sources {
-            let table = if let Some(view) = evaluated.get(name) {
-                view.clone()
-            } else if let Some(schema) = program.schemas.iter().find(|s| &s.store == name) {
-                SourceTable::from_store(schema, backend.scan(&schema.shape())?)
-            } else {
-                return Err(EvalError {
-                    message: format!(
-                        "internal: view `{}` reads unknown source `{name}`",
-                        plan.name
-                    ),
-                }
-                .into());
-            };
-            sources.insert(name.clone(), table);
-        }
         let in_view = |error: RunError| RunError::View {
             name: plan.name.clone(),
             error: Box::new(error),
         };
-        let table = eval_view_table(plan, &sources, &contracts).map_err(|e| in_view(e.into()))?;
-        let rows = align(plan, table.clone()).map_err(|e| in_view(e.into()))?;
+        let mut drop_all = plan
+            .sources
+            .iter()
+            .find(|name| wholly_dropped.contains(*name))
+            .map(|name| format!("it reads `{name}`, whose every output was dropped"));
+        let mut sources = BTreeMap::new();
+        if drop_all.is_none() {
+            for name in &plan.sources {
+                // A view's table is handed over with its unrepresentable
+                // values still in it, so a view reading it drops exactly the
+                // outputs that depend on them rather than computing over the
+                // rows that survived (ADR 0060 decision 3).
+                let table = if let Some(view) = evaluated.get(name) {
+                    view.clone()
+                } else if let Some(schema) = program.schemas.iter().find(|s| &s.store == name) {
+                    SourceTable::from_store(schema, backend.scan(&schema.shape())?)
+                } else {
+                    return Err(EvalError::from(format!(
+                        "internal: view `{}` reads unknown source `{name}`",
+                        plan.name
+                    ))
+                    .into());
+                };
+                sources.insert(name.clone(), table);
+            }
+        }
+        let mut stored = Vec::new();
+        if drop_all.is_none() {
+            match eval_view_table(plan, &sources, &contracts) {
+                Ok(table) => {
+                    let (kept, drops) = drop_unrepresentable(&plan.name, &table);
+                    stored = align(plan, kept).map_err(|e| in_view(e.into()))?;
+                    if !drops.is_empty() {
+                        degraded.insert(plan.name.clone());
+                    }
+                    dropped.extend(drops);
+                    evaluated.insert(plan.name.clone(), table);
+                }
+                Err(e) if e.unrepresentable => drop_all = Some(e.message),
+                Err(e) => return Err(in_view(e.into())),
+            }
+        }
+        if let Some(reason) = drop_all {
+            wholly_dropped.insert(plan.name.clone());
+            degraded.insert(plan.name.clone());
+            dropped.push(DroppedOutput {
+                view: plan.name.clone(),
+                key: None,
+                reason,
+            });
+        }
+        if plan.sources.iter().any(|name| degraded.contains(name)) {
+            degraded.insert(plan.name.clone());
+        }
         backend
-            .materialize_view(&plan.shape(), &definitions[&plan.name], &rows, position)
+            .materialize_view(&plan.shape(), &definitions[&plan.name], &stored, position)
             .map_err(|e| in_view(e.into()))?;
-        out.push((plan.name.clone(), rows.len()));
-        evaluated.insert(plan.name.clone(), table);
+        out.push((plan.name.clone(), stored.len()));
     }
     Ok(Materialized {
         position,
         views: out,
+        dropped,
+        degraded,
     })
 }

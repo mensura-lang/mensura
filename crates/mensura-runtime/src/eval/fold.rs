@@ -167,6 +167,11 @@ pub(super) fn eval_fold(
         return internal("a `fold` combiner that is not a backticked operator");
     };
     let mapped = eval_mapped(scope, mapper, bag)?;
+    if raw == "+"
+        && let Some(sum) = int_sum(&mapped)
+    {
+        return Ok(RtVal::V(sum));
+    }
     let Some((first, rest)) = mapped.split_first() else {
         // The empty bag.  A group arises from rows and is never empty, so the
         // checker's total result type holds; reaching here means the invariant
@@ -180,10 +185,41 @@ pub(super) fn eval_fold(
     Ok(RtVal::V(acc))
 }
 
+/// A `+` fold over `int` values, accumulated in 128 bits and checked once
+/// (ADR 0060 decision 4): at most 2^63 values of 64 bits sum below 2^127,
+/// so no order or split overflows midway, and the result is
+/// unrepresentable exactly when the true sum is.  `None` unless every
+/// value is an `int`.
+fn int_sum(values: &[Value]) -> Option<Value> {
+    let mut acc: i128 = 0;
+    for v in values {
+        match v {
+            Value::Int(n) => acc += i128::from(*n),
+            _ => return None,
+        }
+    }
+    Some(int_of(acc))
+}
+
+/// An exact integer as an `int`, or unrepresentable outside its range.
+fn int_of(n: i128) -> Value {
+    match i64::try_from(n) {
+        Ok(n) => Value::Int(n),
+        Err(_) => Value::unrepresentable("integer overflow in `+`"),
+    }
+}
+
 /// One step of a fold, dispatched on the combiner's surface spelling.  The
 /// table is closed (ADR 0031, Decision 6) and the checker has already vetted
-/// both the operator and the domain.
+/// both the operator and the domain.  An unrepresentable operand absorbs
+/// at every combiner (ADR 0060).
 fn combine(op: &str, a: Value, b: Value) -> Result<Value, EvalError> {
+    if let Value::Unrepresentable(_) = a {
+        return Ok(a);
+    }
+    if let Value::Unrepresentable(_) = b {
+        return Ok(b);
+    }
     match op {
         "+" => arithmetic(BinOp::Add, a, b),
         "*" => arithmetic(BinOp::Mul, a, b),
@@ -268,6 +304,26 @@ pub(super) fn eval_scan(
     });
     if let Some(e) = cmp_err {
         return Err(e);
+    }
+    // An `int` running sum accumulates in 128 bits, like the fold, so a
+    // prefix is unrepresentable exactly when its true sum is (ADR 0060
+    // decision 4).
+    if raw == "+" && values.iter().all(|v| matches!(v, Value::Int(_))) {
+        let mut out = vec![Value::Missing; n];
+        let mut acc: i128 = 0;
+        for &row in &perm {
+            let Value::Int(x) = values[row] else {
+                unreachable!("checked above");
+            };
+            if exclusive {
+                out[row] = int_of(acc);
+                acc += i128::from(x);
+            } else {
+                acc += i128::from(x);
+                out[row] = int_of(acc);
+            }
+        }
+        return Ok(RtVal::Bag(out));
     }
     // Scan along the arrangement, scattering each result back to its row.
     let mut out = vec![Value::Missing; n];

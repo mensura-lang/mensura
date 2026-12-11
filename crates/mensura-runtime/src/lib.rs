@@ -20,7 +20,9 @@ pub use backend::{
     Applied, Delta, EnsureOutcome, Floored, GuardOutcome, LOCAL_PRINCIPAL, StorageBackend,
     StorageError,
 };
-pub use eval::{EvalError, Materialized, RunError, SourceTable, eval_view, materialize_views};
+pub use eval::{
+    DroppedOutput, EvalError, Materialized, RunError, SourceTable, eval_view, materialize_views,
+};
 pub use ingest::{
     IngestError, Record, Scalar, decode_jsonl, decode_record, decode_records, encode_record,
     encode_rows, read_jsonl,

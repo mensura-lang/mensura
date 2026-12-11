@@ -114,9 +114,34 @@ Two things produce an invalid value:
 The checker knows a value is not zero or not negative from how it was
 computed: a literal, a unit, a count `#b`, a square `x * x`, and sums,
 products, and quotients of such values.  So `x / 2.0` and
-`x / cast[real] #b` are plain, while `x / (a - b)` may be invalid.  A
-result too large to represent still stops the run with an error ([Reals
-are finite](../modelling/scalar-types.md#reals-are-finite)).
+`x / cast[real] #b` are plain, while `x / (a - b)` may be invalid.
+
+## Catching a result too large: `try`
+
+An invalid value means the computation had no answer.  A result too large
+for its type is different: the answer exists, but an `int` or a `real`
+cannot hold it.  Any multiplication can overflow, so marking those would put
+`!` on all arithmetic.  The type stays plain, and a program that expects
+large values says so with `try`:
+
+```mensura
+{{#include ../examples/try-overflow.mensura}}
+```
+
+`try e` is `e`, with an invalid value in place of a result too large
+anywhere in computing it.  Its type adds `!` to `e`'s, so it is discharged
+like any other: `!! d`, `!! missing`, or `is invalid` to route the row
+away.  It applies to one value, as a function does, so write the
+expression it covers in parentheses.
+
+A result too large outside any `try` is not an error that stops the run.
+The value it reaches is dropped, with every row at its key, and reported;
+a view that reads it drops what depends on it.  A batch run stops at the
+first by default, and `--keep-going` finishes without them
+([Loading and exporting](../getting-started/loading-and-exporting.md#when-a-result-is-too-large)).
+A service keeps serving the other keys and lists the dropped ones in its
+health report.  A sum of `int`s is exact: it is too large only when the
+total is, whatever the order of the values.
 
 ## Errors you may see
 

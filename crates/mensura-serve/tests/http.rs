@@ -505,3 +505,45 @@ async fn a_redefined_view_is_rebuilt_without_a_new_write() {
     assert!(after[0].get("peak").is_none(), "{after}");
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn an_unrepresentable_output_is_dropped_reported_and_flagged() {
+    // ADR 0060 decision 3: the view stays live with its other keys.
+    let src = format!(
+        "{PROGRAM}
+view squares {{
+  readings |> flat_map |_, r| (.sq = r.temperature * r.temperature)
+}}
+"
+    );
+    let st = AppState::open(
+        config(8_388_608),
+        program(&src),
+        SqliteBackend::open_in_memory().unwrap(),
+    )
+    .expect("starts");
+    let app = router(st.clone());
+    let batch = BATCH.replace("312.5", "1e200");
+    let (status, _, body) = call(&app, request("POST", "/readings", Some(WRITER), &batch)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let materialized = materialize_once(&st).await.expect("never stalls");
+    assert_eq!(materialized.dropped.len(), 1);
+
+    let (status, headers, body) = call(&app, request("GET", "/squares", Some(READER), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(headers["Mensura-Degraded"], "true");
+    let (_, headers, _) = call(&app, request("GET", "/peaks", Some(READER), "")).await;
+    assert!(headers.get("Mensura-Degraded").is_none());
+
+    let (_, _, body) = call(&app, request("GET", "/_mensura/health", None, "")).await;
+    let dropped = &body["dropped_outputs"][0];
+    assert_eq!(dropped["view"], "squares");
+    assert_eq!(dropped["key"]["machine_id"], "m-01");
+    assert_eq!(dropped["position"], 1);
+    assert!(
+        dropped["reason"].as_str().unwrap().contains("overflow"),
+        "{dropped}"
+    );
+    assert_eq!(body["degraded_views"], serde_json::json!(["squares"]));
+}

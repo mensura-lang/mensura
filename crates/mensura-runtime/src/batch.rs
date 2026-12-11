@@ -21,7 +21,7 @@ use mensura_types::{ResolvedProgram, Schema};
 
 pub use self::export::Export;
 use crate::backend::{Delta, StorageBackend};
-use crate::eval::materialize_views;
+use crate::eval::{DroppedOutput, materialize_views};
 use crate::sqlite::SqliteBackend;
 
 /// How one file is read (ADR 0058 decisions 2 and 3).
@@ -139,22 +139,38 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-/// What a batch run produced: every store as loaded and every view.
+/// What a batch run produced: every store as loaded, every view, and the
+/// view outputs dropped as unrepresentable (ADR 0060 decision 3), which
+/// are only ever kept under [`OnDrop::KeepGoing`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outputs {
     pub stores: BTreeMap<String, Export>,
     pub views: BTreeMap<String, Export>,
+    pub dropped: Vec<DroppedOutput>,
+}
+
+/// What a batch run does with a view output it cannot compute (ADR 0060
+/// decision 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnDrop {
+    /// Fail the run, naming every dropped output.  The default: the input
+    /// is files the user can fix and run again.
+    #[default]
+    Stop,
+    /// Complete the run without the dropped outputs, and report them.
+    KeepGoing,
 }
 
 /// Run `program` over `files`: load every store, evaluate every view, and
-/// export both.  The result depends on the three arguments only.
+/// export both.  The result depends on the arguments only.
 pub fn batch(
     program: &ResolvedProgram,
     bindings: &Bindings,
     files: &BTreeMap<String, Vec<u8>>,
+    on_drop: OnDrop,
 ) -> Result<Outputs, Vec<BatchError>> {
     let mut backend = SqliteBackend::open_in_memory().map_err(|e| vec![general(e)])?;
-    batch_on(&mut backend, program, bindings, files)
+    batch_on(&mut backend, program, bindings, files, on_drop)
 }
 
 /// [`batch`] over a given backend, which must be empty.
@@ -163,6 +179,7 @@ pub fn batch_on<B: StorageBackend>(
     program: &ResolvedProgram,
     bindings: &Bindings,
     files: &BTreeMap<String, Vec<u8>>,
+    on_drop: OnDrop,
 ) -> Result<Outputs, Vec<BatchError>> {
     // The loader, not the backend, owns every load error (decision 4).
     let loads = load::load(program, bindings, files)?;
@@ -184,9 +201,15 @@ pub fn batch_on<B: StorageBackend>(
             .advance_floor(store, column, point)
             .map_err(|e| vec![general(e)])?;
     }
-    materialize_views(backend, program).map_err(|e| vec![general(e)])?;
+    let materialized = materialize_views(backend, program).map_err(|e| vec![general(e)])?;
+    if on_drop == OnDrop::Stop && !materialized.dropped.is_empty() {
+        return Err(materialized.dropped.iter().map(general).collect());
+    }
 
-    let mut outputs = Outputs::default();
+    let mut outputs = Outputs {
+        dropped: materialized.dropped,
+        ..Outputs::default()
+    };
     for schema in &program.schemas {
         let rows = backend
             .scan(&schema.shape())
@@ -291,7 +314,7 @@ view busy {
             Some(text) => Bindings::from_toml(text).expect("bindings should read"),
             None => Bindings::default_for(&program),
         };
-        batch(&program, &bindings, &files(changed))
+        batch(&program, &bindings, &files(changed), OnDrop::Stop)
     }
 
     fn run(bindings: Option<&str>, changed: &[(&str, &str)]) -> Outcome {
@@ -711,5 +734,24 @@ delimiter = ","
         assert_eq!(of_depts.count(), 3);
         // A reference into a table that did not load is not reported again.
         assert!(errors.iter().all(|e| e.store.as_deref() != Some("seats")));
+    }
+
+    #[test]
+    fn a_dropped_output_stops_the_run_unless_it_keeps_going() {
+        // ADR 0060 decision 3.
+        let src = r#"
+            unit Item { id: int }
+            store items { unit { Item } attr { n: int } }
+            view squared { items |> flat_map |_, r| (.sq = r.n * r.n) }
+        "#;
+        let program = resolve(src);
+        let bindings = Bindings::default_for(&program);
+        let csv = format!("id,n\n1,3\n2,{}\n", i64::MAX);
+        let files = BTreeMap::from([("items.csv".to_string(), csv.into_bytes())]);
+        let errors = batch(&program, &bindings, &files, OnDrop::Stop).expect_err("stops");
+        assert!(errors[0].message.contains("dropped (id = 2)"), "{errors:?}");
+        let outputs = batch(&program, &bindings, &files, OnDrop::KeepGoing).expect("completes");
+        assert_eq!(outputs.views["squared"].rows.len(), 1);
+        assert_eq!(outputs.dropped.len(), 1);
     }
 }
