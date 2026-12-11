@@ -1,11 +1,11 @@
-# 0061: Undefined and unrepresentable results; `try` and dropped outputs
+# 0060: Undefined and unrepresentable results; `try` and dropped outputs
 
 ## Status
 
 Proposed.  Amends ADR 0056 decision 6 (overflow is no longer only an
 evaluation error), ADR 0045 (the materializer on an evaluation error),
-and ADR 0058 (a batch run on an evaluation error).  Settles ADR 0060
-decision 4.  Touches `04-grammar.md`, `06-expressions.md`,
+and ADR 0058 (a batch run on an evaluation error).  The scalar modules
+of ADR 0061 follow its rule.  Touches `04-grammar.md`, `06-expressions.md`,
 `09-typing-reference.md`, `docs/toolkit/06-serving.md`,
 `docs/toolkit/08-batch-io.md`, the parser, `expr_check`, the evaluator,
 and the materializer.  Issue #155.
@@ -111,7 +111,7 @@ a `try`.
 
 ### 7.  The scalar modules
 
-In ADR 0060, `sqrt`, `ln`, `div`, `mod`, and `date_in` are undefined
+In ADR 0061, `sqrt`, `ln`, `div`, `mod`, and `date_in` are undefined
 on some inputs and return `!`.  `exp`, `add_days`, and `add_months` are
 only unrepresentable on some inputs and return their plain type.
 
