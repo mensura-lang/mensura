@@ -1,0 +1,45 @@
+import stats
+
+// One temperature reading per machine and day.
+unit Reading {
+  machine: text
+  day: int
+}
+store readings {
+  unit { Reading }
+  attr {
+    site: text
+    temperature: real
+  }
+}
+
+partition by_day {
+  source { readings }
+  parts {
+    train { |k| k.day < 300 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+
+// Mean temperature of each site on each day, over every reading.
+view site_day {
+  readings
+    |> flat_map |_, r| (.site = r.site, .temperature = r.temperature)
+    |> promote site
+    |> demote machine
+    |> assume { complete }
+    |> map_bags |_, b| (.site_mean = stats.mean b.temperature)
+}
+
+view train_features in by_day.train {
+  by_day.train
+    |> lookup_total site_day |k, r| (.site = r.site, .day = k.day)
+    |> flat_map |_, r| (.excess = r.temperature - r.site_mean)
+}
+
+view test_features in by_day.test {
+  by_day.test
+    |> lookup_total site_day |k, r| (.site = r.site, .day = k.day)
+    |> flat_map |_, r| (.excess = r.temperature - r.site_mean)
+}

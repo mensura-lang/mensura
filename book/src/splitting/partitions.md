@@ -167,36 +167,37 @@ not permitted.
 
 ## A statistic keyed by the part's field
 
-Under a split by time, a statistic of each year is computed from that
-year's rows, and every year lies in one part.  Such a statistic may be
-computed once, over the whole source, and read by every part:
+Under a split by time, a statistic of each day is computed from that
+day's rows, and every day lies in one part.  Such a statistic may be
+computed once, over the whole source, and read by every part.  Here each
+machine's reading is compared with the mean of its site on the same day:
 
 ```mensura
-{{#include ../examples/partition-by-year.mensura}}
+{{#include ../examples/partition-by-day.mensura}}
 ```
 
-`continent_year` is keyed by `(continent, year)` and reads every row of
-`gapminder`, yet both views check.  Two things make it safe, and the
-checker looks for both:
+`site_day` is keyed by `(site, day)` and reads every row of `readings`,
+yet both views check.  Two things make it safe, and the checker looks for
+both:
 
 - **The statistic keeps the predicate's fields in its key.**  The
-  predicate reads `year`, and `year` stays in `continent_year`'s key,
-  carried unchanged from the store: no stage rewrites it.  The value at a
-  key `(c, y)` is computed only from rows of year `y`.
+  predicate reads `day`, and `day` stays in `site_day`'s key, carried
+  unchanged from the store: no stage rewrites it.  The value at a key
+  `(s, d)` is computed only from readings of day `d`.
 - **The lookup copies those fields from the reading row.**  The key
-  record says `.year = k.year`, so a training row reads the statistic of
-  its own year, which lies in `train`.  Its other labels, such as
-  `.continent = r.continent`, may be anything.
+  record says `.day = k.day`, so a training reading looks up the
+  statistic of its own day, which lies in `train`.  Its other labels,
+  such as `.site = r.site`, may be anything.
 
 If either fails, the lookup brings in values of the other part.  A
-continent's mean over every year, keyed by `continent` alone, is the
-leak of the previous section; so is a lookup with `.year = k.year + 1`,
-with which the training row of 1989 reads 1990, a test year.  The
-checker rejects any key that computes the field rather than copying it,
-even one that happens to stay on the side.
+site's mean over every day, keyed by `site` alone, is the leak of the
+previous section; so is a lookup with `.day = k.day + 1`, with which the
+training reading of day 299 looks up day 300, a test day.  The checker
+rejects any key that computes the field rather than copying it, even one
+that happens to stay on the same side.
 
-Computing the statistic from `by_time.train` alone would also satisfy
-`train_features`, but then it holds no test year, and a `lookup_total`
+Computing the statistic from `by_day.train` alone would also satisfy
+`train_features`, but then it holds no test day, and a `lookup_total`
 from `test_features` would match none of its rows.
 
 ## Train, validation, and test
