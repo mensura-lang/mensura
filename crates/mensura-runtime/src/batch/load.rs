@@ -110,6 +110,12 @@ fn plan<'a, 'b>(
                 schema.store
             )));
         }
+        if load.collapse && !schema.shape().keyed {
+            errors.push(fail(format!(
+                "`{}` keeps every row, so `collapse` has nothing to collapse",
+                schema.store
+            )));
+        }
         if !files.contains_key(&load.file) {
             errors.push(fail(format!(
                 "`{}` reads `{}`, which was not given",
@@ -488,9 +494,10 @@ fn describe<'a>(names: impl Iterator<Item = &'a str>, values: &[String]) -> Stri
     parts.join(", ")
 }
 
-/// A store with one row per key keeps one of several identical rows, and
-/// rejects two rows that differ at one key (decision 4).  This is what
-/// lets one wide file feed several stores by projection.
+/// A store with one row per key rejects a repeated key (ADR 0064).  With
+/// `collapse`, it keeps one of several identical rows and still rejects
+/// two that differ: this is what lets one wide file feed several stores
+/// by projection.
 fn collapse(schema: &Schema, load: &Load, loaded: &mut Loaded, errors: &mut Vec<BatchError>) {
     if !schema.shape().keyed {
         return;
@@ -512,23 +519,30 @@ fn collapse(schema: &Schema, load: &Load, loaded: &mut Loaded, errors: &mut Vec<
                 rows.push(row);
                 origin.push(*at);
             }
-            Some(&first) if rows[first] == row => {}
-            Some(&first) => errors.push(BatchError {
-                store: Some(schema.store.clone()),
-                message: format!(
-                    "{}, record {} (line {}): {} already holds a different row \
-                     (record {}); `{}` holds one row per key",
-                    load.file,
-                    at.0,
-                    at.1,
-                    describe(
-                        key.iter().map(|&i| schema.columns[i].name.as_str()),
-                        &values
-                    ),
-                    origin[first].0,
-                    schema.store
-                ),
-            }),
+            Some(&first) if load.collapse && rows[first] == row => {}
+            Some(&first) => {
+                let key = describe(
+                    key.iter().map(|&i| schema.columns[i].name.as_str()),
+                    &values,
+                );
+                let (earlier, store) = (origin[first].0, &schema.store);
+                let what = if rows[first] == row {
+                    format!(
+                        "{key} repeats record {earlier}; `{store}` holds one row \
+                         per key (set `collapse = true` on its `load` entry if \
+                         the file repeats rows on purpose)"
+                    )
+                } else {
+                    format!(
+                        "{key} already holds a different row (record {earlier}); \
+                         `{store}` holds one row per key"
+                    )
+                };
+                errors.push(BatchError {
+                    store: Some(store.clone()),
+                    message: format!("{}, record {} (line {}): {what}", load.file, at.0, at.1),
+                });
+            }
         }
     }
     loaded.rows = rows;

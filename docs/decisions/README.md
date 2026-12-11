@@ -28,7 +28,7 @@ both rows.
 | 0014 | `int`/`real` split; domain properties gate operations | Accepted |
 | 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025 |
 | 0016 | `unpivot`/`pivot` surface syntax | Accepted; amended by 0020 |
-| 0017 | `completeness_check` and `assume { complete }` | Accepted; consumer per 0023 |
+| 0017 | `completeness_check` and `assume { complete }` | Accepted; consumer per 0023; `completeness_check` retired by 0063 |
 | 0018 | `x \|> g` means `g x`; juxtaposition is application | Accepted |
 | 0019 | `attr` blocks; `const`/`var` dropped | Accepted |
 | 0020 | `unpivot`/`pivot` as a true inverse pair | Accepted |
@@ -69,8 +69,10 @@ both rows.
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
-| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060 |
+| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
 | 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted |
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
+| 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
+| 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |

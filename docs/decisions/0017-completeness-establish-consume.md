@@ -8,6 +8,8 @@ completeness fact in M1: the `completeness_check { assert ... }` and
 (`shrink_key`, index `pivot`) that consume it.  The typing effects are frozen
 in `docs/language/09-typing-reference.md` sections 6.3, 6.6, 8, and 9; this ADR
 fixes only the surface.  Implemented for M1 on the `m1-completion` branch.
+Decision 1 is superseded by `0063-retire-completeness-check.md`: the
+stage is removed, and `assume { complete }` remains.
 
 Amended by `docs/decisions/0023-completeness-consumed-by-the-reducer`: the
 consumer moves from `shrink_key` (which now only propagates the fact, fine

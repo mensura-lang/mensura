@@ -81,6 +81,10 @@ point  = "2026-03-01T00:00:00Z"
 - `[load.options]` overrides `[options]` for one entry.
 - Several entries may name one file; each projects its own columns, and
   headers bound by no entry are ignored.
+- `collapse = true` on an entry loads a key repeated with identical
+  attributes as one row, for a wide file that repeats a store's columns
+  (`docs/decisions/0064-repeated-keys-rejected-at-load.md`).  It is an
+  error on an `attr*` store.
 - An unknown key anywhere is an error.
 
 The bindings must fit the program before any cell is read: every store
@@ -147,14 +151,18 @@ Stores load in `domain` order, a referenced store first.
 |---|---|
 | a key field is missing | error |
 | a non-optional attribute is missing | error |
-| `attr` store, a key repeats with identical attributes | one row |
-| `attr` store, a key repeats with different attributes | error |
+| `attr` store, a key repeats | error |
+| `attr` store with `collapse`, a key repeats with identical attributes | one row |
+| `attr` store with `collapse`, a key repeats with different attributes | error |
 | `attr*` store, a key repeats | every row is kept |
 | a unit reference has no row in its `domain` target | error |
 
-The identical-repeat rule is what lets one wide file feed several
-stores: the department columns of a file with one row per employee
-repeat, and load as one row per department.
+`collapse` is what lets one wide file feed several stores: the
+department columns of a file with one row per employee repeat, and load
+as one row per department.  Without it a repeated line is a fault in the
+file, and the service's rule that an identical re-sent row is a no-op
+(`06-serving.md`) does not apply: that rule is about retried delivery,
+not about a file's content.
 
 Every error is collected, each naming the file, the record number and
 line, and the header.  A reference into a store that itself failed to

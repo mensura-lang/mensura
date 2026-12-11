@@ -277,7 +277,7 @@ core language, with span-based diagnostics.
 - `mensura-types`: type-check expressions and pipelines over `Table<Qs, C>`,
   including cardinality, completeness, and disjointness.  Disjointness is
   tracked by the **tag-based lineage hierarchy** (`09` section 9), with
-  `completeness_check` / `assume` discharging the Tier B completeness
+  `assume` discharging the Tier B completeness
   obligation.  The symbolic predicate-region fragment (linear arithmetic over
   numeric key fields, `08-lineage.md`) is **deferred** to M6, where the
   learning operations first consume disjointness.

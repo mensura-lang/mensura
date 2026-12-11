@@ -231,9 +231,9 @@ decides whether its spread columns come out total.  See
 `docs/decisions/0020-reshape-as-a-true-inverse-pair.md`.)
 
 Completeness is established by mechanism (a `registry` source guarantees
-it at its own declared key), by explicit check
-(`completeness_check { ... }`), by annotation (`@complete_over(col)`), or
-by fiat (`assume { complete }`).
+it at its own declared key, and a closed window or an enumerated grid
+over time), by annotation (`@complete_over(col)`), or by fiat
+(`assume { complete }`).
 
 ### Table
 
@@ -483,8 +483,8 @@ warnings.
    split-invariance and drop the lineage qualifier: `demote`, which
    drops a key component, and `pivot`, which spreads a key axis.  Neither
    demands completeness; the demand sits at the reducing `map_bags`, which
-   over a bag requires an explicit `completeness_check { … }` stage, a
-   `@complete_over` annotation on its source, or an `assume`
+   over a bag requires a `registry` source, a `@complete_over`
+   annotation on its source, or an explicit `assume`
    (ADR 0020, ADR 0023).  See `docs/language/07-pipelines.md`.
 
 4. **Keys and physical units are part of the type.** Each table declares its

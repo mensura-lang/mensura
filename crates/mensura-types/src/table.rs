@@ -563,7 +563,7 @@ impl TableType {
     /// key itself if `Singletons`, nothing if `Bag`. The conservative rule
     /// for every operation without a mechanized transport witness; the key
     /// moves derive instead of reset, and the content-identity stages
-    /// (`assume`, `completeness_check`) carry the input's gradings.
+    /// (`assume`) carry the input's gradings.
     pub fn sync_functional(&mut self) {
         self.qualifiers.functional = match self.qualifiers.cardinality {
             Cardinality::Singletons => {

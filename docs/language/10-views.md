@@ -256,7 +256,7 @@ and are noted here only so the scope is unambiguous:
   `singletons` output.
 - **Tier B inside a view.**  Hosting `demote` and `pivot` in a view
   body, and discharging the reducing `map_bags`'s completeness obligation
-  (`completeness_check`, `@complete_over`, a `registry` source, or `assume`)
+  (`@complete_over`, a `registry` source, or `assume`)
   at the hosting site (`09-typing-reference.md`, section 8; `demote`
   demands nothing itself and a genuine coarsening clears the fact,
   ADR 0023 as amended by ADR 0035, and `pivot` carries no obligation,

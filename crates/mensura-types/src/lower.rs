@@ -14,7 +14,7 @@
 //! are rewritten: lambda bodies (and the value expressions inside them),
 //! and an op's **value** arguments (`window`'s extents, ADR 0037
 //! decision 3).  Op selector arguments (column and source names), op
-//! blocks (`assume`, `completeness_check`; runtime identities), and
+//! blocks (`assume`, a runtime identity), and
 //! builtin spine heads (`fold`, `cast[real]`, the pipeline ops) are left
 //! untouched, mirroring how the checker resolves those positions.
 
@@ -149,7 +149,7 @@ fn lower_op(e: &mut Expr, s: &Subst) {
             // free `si.minute`, which has no runtime meaning.
             //
             // A bare `Name` is a selector (a column or a source) and a
-            // `Block` is an op block (`assume`, `completeness_check`);
+            // `Block` is an op block (`assume`);
             // both are resolved by position and stay untouched, which is
             // what keeps this a no-op for every operation but `window`.
             ExprKind::Name(_) | ExprKind::Block(_) => {}

@@ -1322,10 +1322,17 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         }
         // A bracketed head written without its operand (ADR 0053).
         ExprKind::TypeApp { head, args } => apply_type_app(ctx, head, args, &[], expr.span),
-        _ => Err(vec![TypeError::new(
-            "unsupported in this increment",
-            expr.span,
-        )]),
+        ExprKind::Tuple(..) | ExprKind::Record(..) | ExprKind::Block(..) => {
+            let what = match expr.kind {
+                ExprKind::Tuple(..) => "a tuple",
+                ExprKind::Record(..) => "a record",
+                _ => "a `{ ... }` block",
+            };
+            Err(vec![TypeError::new(
+                format!("{what} is not a single value, so it cannot appear inside an expression"),
+                expr.span,
+            )])
+        }
     }
 }
 
@@ -1386,20 +1393,14 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     // Resolve the head to a function value, whichever way it is spelled: a
     // bare name (ADR 0030) or a module member (`bag.max`, ADR 0031
     // Decision 8).  A module is an ambient `Ty::Record`, so a qualified name
-    // is ordinary member access; what was missing was routing the *result*
-    // into the application path, which is why a qualified call used to report
-    // "unsupported in this increment".
+    // is ordinary member access whose result is routed into the
+    // application path.
     let head_ty = match &head.kind {
         ExprKind::Name(name) => ctx.lookup(name).cloned(),
         // A malformed qualified head propagates its own diagnostic (unknown
         // module, unknown member) rather than the generic complaint below.
         ExprKind::Member(..) => Some(type_member_head(ctx, head)?),
-        _ => {
-            return Err(vec![TypeError::new(
-                "unsupported in this increment",
-                head.span,
-            )]);
-        }
+        _ => return Err(not_applicable(ctx, head)),
     };
     // The resolver forbids a binding that collides with a builtin, so a
     // function head can never shadow `cast` or a primitive.
@@ -1415,16 +1416,10 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
         _ => {}
     }
     let ExprKind::Name(name) = &head.kind else {
-        return Err(vec![TypeError::new(
-            "unsupported in this increment",
-            head.span,
-        )]);
+        return Err(not_applicable(ctx, head));
     };
     let [arg] = args[..] else {
-        return Err(vec![TypeError::new(
-            "unsupported in this increment",
-            head.span,
-        )]);
+        return Err(not_applicable(ctx, head));
     };
     // `desc` is 1-ary and has no slots, so it is typed directly rather than
     // becoming a `Builtin` (whose contract is a curried primitive with a
@@ -1432,11 +1427,23 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     if name == "desc" {
         return type_desc(ctx, arg);
     }
-    Err(vec![TypeError::new(
-        retired_aggregate_hint(ctx, name, arg)
-            .unwrap_or_else(|| "unsupported in this increment".to_string()),
-        head.span,
-    )])
+    match retired_aggregate_hint(ctx, name, arg) {
+        Some(hint) => Err(vec![TypeError::new(hint, head.span)]),
+        None => Err(not_applicable(ctx, head)),
+    }
+}
+
+/// Why `head` cannot be applied: it names nothing, names a value that is
+/// not a function, or is not a name at all.
+fn not_applicable(ctx: &Context, head: &Expr) -> Vec<TypeError> {
+    let message = match &head.kind {
+        ExprKind::Name(name) if ctx.lookup(name).is_none() => {
+            format!("unknown function `{name}`")
+        }
+        ExprKind::Name(name) => format!("`{name}` is not a function, so it cannot be applied"),
+        _ => "only a function named by `let` or a module can be applied".to_string(),
+    };
+    vec![TypeError::new(message, head.span)]
 }
 
 /// The six aggregates left the initial environment (ADR 0031, Decision 8):
@@ -2431,7 +2438,7 @@ fn require_complete_fiber(
             "{what} at `` `{}` `` contains its reduction (every output row \
              folds a prefix of the bag, and its last row is the fold itself), \
              so it needs completeness over the current key like any reducer; \
-             establish it with `completeness_check {{ ... }}` or `assume {{ complete }}` first, \
+             establish it with `assume {{ complete }}` first, \
              after any `demote` (the fact does not survive a key coarsening)",
             row.spelling
         ),
@@ -5824,6 +5831,24 @@ mod tests {
             ty_of(&ctx, "cast[int, round] r.temperature"),
             ty_of(&ctx, "r.temperature |> cast[int, round]")
         );
+    }
+
+    #[test]
+    fn an_application_says_what_cannot_be_applied() {
+        // `r.size` is an `int`.
+        let row = row_ctx();
+        for (src, needle) in [
+            ("row_count r.size", "unknown function `row_count`"),
+            ("row_count 1 2", "unknown function `row_count`"),
+            ("r.size 1", "only a function named by `let` or a module"),
+            ("(1, 2) == 1", "a tuple is not a single value"),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
     }
 
     #[test]

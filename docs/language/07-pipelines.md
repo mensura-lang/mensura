@@ -196,8 +196,8 @@ key, so a key move changes the key, leaves the gradings untouched, and
 re-derives the scalar from the subset check.  That is what makes the pair
 truly inverse: `promote c |> demote c` and `demote c |>
 promote c` both restore the source cardinality (`demote_promote`,
-`promote_demote`).  The content-identity stages (`assume`,
-`completeness_check`) carry the gradings; every other operation resets them
+`promote_demote`).  The content-identity stage (`assume`) carries the
+gradings; every other operation resets them
 to match its own output cardinality until its transport rule is mechanized.
 
 **`promote cols`** promotes non-key column(s) into the key.  Content: the
@@ -390,8 +390,8 @@ readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)
 `closed` drops every window that is still open and **establishes
 completeness** at the current key on the survivors (ADR 0037 decision 4).
 It is not a new qualifier: it is a new *establishment mechanism* for the
-existing completeness fact, joining `completeness_check`/`assume`, the
-registry rule, and the exhaustive-axis rule.
+existing completeness fact, joining `assume`, the registry rule, and the
+exhaustive-axis rule.
 
 **Why the stage exists: two completenesses, not one.**  A `lateness`
 contract gives a *bounded* fact, that nothing will ever arrive below
@@ -421,10 +421,9 @@ against the watermark of **that row's grain** (the declared key minus the
 contracted column, ADR 0041), so a machine whose gateway is behind does
 not have its windows closed by a faster machine's traffic.
 
-Like `completeness_check`, `closed` is a checked stage rather than a new
-algebra primitive; unlike it, `closed` **drops** rows instead of
-asserting over them, because an open window is not an error, it is a
-window whose answer does not exist yet.  Its absence from the output is
+`closed` is a checked stage rather than a new algebra primitive, and it
+**drops** rows instead of claiming over them, because an open window is
+not an error, it is a window whose answer does not exist yet.  Its absence from the output is
 the honest representation, and it is what makes the design refresh-ready:
 **closed windows are final** (`closedWindow_stable`), so rerunning after
 further ingestion adds newly closed windows and never changes one already
@@ -714,11 +713,11 @@ reducer's obligation discharges trivially, so the ordinary aggregation
 over a plain store stays ceremony-free.  The M1 surface for establishing
 and consuming the fact is ratified in
 `docs/decisions/0017-completeness-establish-consume.md` (as amended by
-ADR 0023): M1 ships the `completeness_check` and `assume { complete }`
-stages (with key-context asserts).  `registry`-by-mechanism completeness
+ADR 0023 and `docs/decisions/0063-retire-completeness-check.md`): the
+`assume { complete }` stage.  `registry`-by-mechanism completeness
 landed with M4 (`13-registries.md`, ADR 0033 as amended by ADR 0035);
 the `@complete_over` annotation stays deferred with its family.
-Completeness is established in one of five ways:
+Completeness is established in one of four ways:
 
 - **mechanism**: a `registry` source is complete by construction at its
   **own declared key** (overview pillar 7, `13-registries.md`), so a
@@ -733,23 +732,6 @@ Completeness is established in one of five ways:
   ```
   events                            // an attr* registry keyed by Machine
   |> map_bags |k, b| (.n = #b)
-  ```
-
-- **`completeness_check { assert ... }`**, a pipe stage that *establishes* the
-  fact locally.  It is an ordinary stage (`completeness_check` applied to a
-  block of `assert` statements); conceptually it is an operation that
-  guarantees completeness, and a later round may let a combination of asserting
-  operations stand in for it.  Each `assert` is a boolean expression; together
-  they witness that the partition is complete over the current key.  The fact
-  must hold where the reducer runs, so the check is placed on the pipeline
-  ahead of it and after any intervening `demote`, whose coarsening would
-  forfeit it.
-
-  ```
-  enrollments
-  |> demote course
-  |> completeness_check { assert row_count open_offerings == 0 }
-  |> map_bags |k, b| (.total_credits = bag.sum b.credits)
   ```
 
 - **`closed`**, which converts a `lateness` contract's bounded fact (that
@@ -770,8 +752,10 @@ Completeness is established in one of five ways:
   the annotation family (`@audited`, `@versioned`, ...), so this document names
   it but does not fix its grammar.
 
-`assume { ... }` remains the escape hatch: it admits the reducer by fiat,
-locally and visibly, when the obligation cannot be discharged.
+`assume { complete }` remains the escape hatch: it admits the reducer by
+fiat, locally and visibly, when no mechanism establishes the fact.  The
+fact must hold where the reducer runs, so the claim sits ahead of it and
+after any intervening `demote`, whose coarsening would forfeit it.
 
 ## Cardinality, totality, and the type
 
@@ -830,18 +814,17 @@ safely; it type-checks.
 ```
 enrollments
 |> demote course
-|> completeness_check { assert row_count open_offerings == 0 }
+|> assume { complete }
 |> map_bags |k, b| (.total_credits = bag.sum b.credits)
 ```
 
 `demote course` coarsens the key (dropping `course` makes the table `bag`
 over `student`) and **forfeits** any completeness fact along the way
-(ADR 0035); the check **establishes** the fact at the key the fold runs
+(ADR 0035); the claim **establishes** the fact at the key the fold runs
 over; the reducing `map_bags` **consumes** it and brings the table back
 to **singletons** per student.  It type-checks because the obligation was
-discharged where it bites.  Remove the check (and `@complete_over`, and
-`assume`), or move it ahead of the `demote`, and the `map_bags` is
-rejected; the `demote` alone would still be admitted (ADR 0023).
+discharged where it bites.  Remove the claim, or move it ahead of the
+`demote`, and the `map_bags` is rejected; the `demote` alone would still be admitted (ADR 0023).
 
 **Reindex round trip (key-graded cardinality).**
 

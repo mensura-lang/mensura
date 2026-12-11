@@ -68,8 +68,8 @@ Each bracket has exactly one role:
   heterogeneous sequence `([ ... ])` is reserved for the future (ADR 0015).
 - **`{ }`** is for blocks and declaration bodies, never a value.  In
   expression position it is a statement block (`let` / `assert` statements and
-  an optional result), which is why `completeness_check { ... }` is just
-  `completeness_check` applied to a block.
+  an optional result), which is why `assume { complete }` is just
+  `assume` applied to a block.
 - **`[ ]`** is a parameter list at a declaration site, such as
   `Tabular[Person]` or `FeatureWindow[U]`.  It does not appear in
   expressions.

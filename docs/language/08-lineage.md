@@ -28,8 +28,8 @@ it.  Completeness is the template (`07-pipelines.md`, "What a pipeline
 tracks" and "Completeness: establish, clear, consume"):
 
 - established by mechanism (`registry` is complete by construction at its
-  own key), by a check (`completeness_check { assert ... }`), or by a
-  source annotation (`@complete_over(col)`);
+  own key), by a source annotation (`@complete_over(col)`), or by fiat
+  (`assume { complete }`);
 - preserved by row-wise Tier A operations, re-derived at the key moves
   (cleared by a genuine `demote`,
   `docs/decisions/0035-completeness-cleared-by-demote.md`), and
@@ -92,8 +92,7 @@ let (train, test) = data |> split |k| hash k < threshold
 ```
 
 **By check: `disjointness_check`.**  When two tables arrive without a shared
-`split` ancestor, a check stage establishes the fact locally, the analogue of
-`completeness_check`:
+`split` ancestor, a check stage establishes the fact locally:
 
 ```
 (cohort_a, cohort_b)
@@ -102,9 +101,9 @@ let (train, test) = data |> split |k| hash k < threshold
 ```
 
 Each `assert` is a boolean expression over the two regions; together they
-witness that the supports do not overlap.  As with `completeness_check`, the
-fact must hold where it is consumed, so the check is placed ahead of the
-consuming operation.  The surface of the check itself (in particular whether
+witness that the supports do not overlap, and a false one fails the run.
+The fact must hold where it is consumed, so the check is placed ahead of
+the consuming operation.  The surface of the check itself (in particular whether
 `disjoint_on` must name an identity/key column, and how its assertion language
 relates to the key-predicate region) is deferred; see the open questions.
 

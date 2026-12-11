@@ -2875,10 +2875,10 @@ mod tests {
             "(block let x=1; assert (> x 0); x)"
         );
         // A `{ }` in expression position is always a block, and applying a name
-        // to it is ordinary juxtaposition: `completeness_check { assert p }`.
+        // to it is ordinary juxtaposition: `assume { complete }`.
         assert_eq!(
-            sexpr(&expr("completeness_check { assert p }")),
-            "(app completeness_check (block assert p))"
+            sexpr(&expr("assume { complete }")),
+            "(app assume (block complete))"
         );
         // Trailing `;` is allowed.
         assert_eq!(sexpr(&expr("{ let x = 1; }")), "(block let x=1)");

@@ -47,8 +47,7 @@ pub(super) fn op_map_bags(
         return Err(error(
             "a reducing `map_bags` needs completeness over the current key (a \
              fold over a partial bag is silently wrong); establish it with \
-             `completeness_check { ... }` or `assume { complete }` first, \
-             after any `demote` (the fact does not survive a key coarsening)",
+             `assume { complete }` first, after any `demote` (the fact does not survive a key coarsening)",
             span,
         ));
     }

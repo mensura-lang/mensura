@@ -8,9 +8,8 @@
 //! operations execute (`flat_map`, `map_bags`, `promote`, the joins,
 //! `split`/`union`, `unpivot`), plus the Tier B stages `pivot` and `demote`
 //! (Tier B only for their lineage effect, ADR 0020/0024; batch evaluation
-//! is unaffected), and the establish stages (`assume`,
-//! `completeness_check`) are identities: their facts are proven at compile
-//! time and trusted at runtime (`ROADMAP.md` M2).
+//! is unaffected), and `assume` is an identity: its claim is checked at
+//! compile time and trusted at runtime (`ROADMAP.md` M2).
 
 use std::collections::BTreeMap;
 
@@ -459,9 +458,8 @@ fn eval_pipeline(
     }
 }
 
-/// Apply a pipeline stage to its input.  The establish stages (`assume`,
-/// `completeness_check`) are runtime identities: their facts are proven at
-/// compile time and trusted here (`ROADMAP.md` M2).
+/// Apply a pipeline stage to its input.  `assume` is a runtime identity:
+/// its claim is checked at compile time and trusted here (`ROADMAP.md` M2).
 fn apply_op(
     env: &BTreeMap<String, TableVal>,
     contracts: &Contracts,
@@ -496,7 +494,7 @@ fn apply_op(
         // through (ADR 0048 decision 5); every other claim is about one
         // table.  Claims are compile-time facts, so the data is unchanged.
         "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
-        "assume" | "completeness_check" => Ok(TableVal::Table(expect_table(input)?)),
+        "assume" => Ok(TableVal::Table(expect_table(input)?)),
         "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
         "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
         "closed" => Ok(TableVal::Table(eval_closed(

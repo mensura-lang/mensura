@@ -31,7 +31,7 @@ mod split;
 mod view;
 mod windows;
 
-use assume::{op_assume, op_completeness_check};
+use assume::op_assume;
 use bags::op_map_bags;
 use dense::op_dense;
 use join::{JoinKind, op_join};
@@ -329,7 +329,6 @@ fn dispatch_op(
         "unpivot" => op_unpivot(input, args, span),
         "pivot" => op_pivot(input, args, span),
         "assume" => op_assume(input, args, span),
-        "completeness_check" => op_completeness_check(sources, input, args, span),
         "window" => op_window(sources, input, args, span),
         "closed" => op_closed(input, args, span),
         "last" => op_last(input, args, span),
@@ -339,7 +338,7 @@ fn dispatch_op(
             // pointed diagnostic ("no `map` in Mensura: `flat_map` receives a
             // row, `map_bags` receives the bag") instead of the generic
             // edit-distance suggestion below.
-            const OPS: [&str; 16] = [
+            const OPS: [&str; 15] = [
                 "promote",
                 "demote",
                 "flat_map",
@@ -351,7 +350,6 @@ fn dispatch_op(
                 "unpivot",
                 "pivot",
                 "assume",
-                "completeness_check",
                 "window",
                 "closed",
                 "last",
@@ -373,7 +371,7 @@ fn dispatch_op(
     // its own output cardinality, the conservative rule until the per-op
     // transport table is mechanized.
     let result = match op {
-        "promote" | "demote" | "assume" | "completeness_check" | "window" | "closed" => result,
+        "promote" | "demote" | "assume" | "window" | "closed" => result,
         // `dense` adds rows at fresh keys of the key it already has, so
         // every grading it was handed still holds (ADR 0038 decision 4's
         // fact is about the window column, and the gradings are what let
@@ -389,7 +387,7 @@ fn dispatch_op(
     // content-identity stages carry both, having changed nothing either
     // fact speaks about.
     Ok(match op {
-        "map_bags" | "assume" | "completeness_check" | "dense" | "demote" => result,
+        "map_bags" | "assume" | "dense" | "demote" => result,
         _ => clear_grid_facts(result),
     })
 }
@@ -818,8 +816,6 @@ mod tests {
                 "more than once",
             ),
             ("readings |> assume { whatever }", "assume"),
-            ("readings |> completeness_check { assert k.ts }", "boolean"),
-            ("readings |> completeness_check { }", "at least one"),
         ] {
             assert_rejects(&s, src, needle);
         }
@@ -1818,7 +1814,7 @@ mod tests {
     fn round_trip_survives_a_content_identity_stage() {
         let s = sample_sources();
         // What a snapshot mechanism could not do (ADR 0024): the gradings
-        // ride through `assume`/`completeness_check`, so the round trip
+        // ride through `assume`, so the round trip
         // still restores `singletons` with an establish step between the
         // moves, and with it `Complete`: the exact round trip is graded
         // `singletons`, so the key move re-derives the fact rather than
@@ -2037,15 +2033,6 @@ mod tests {
             .expect("ok"),
         );
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
-    }
-
-    #[test]
-    fn completeness_check_establishes_completeness() {
-        let s = sample_sources();
-        let t = table_of(
-            pipe_ty(&s, "readings |> completeness_check { assert k.ts > 0 }").expect("ok"),
-        );
-        assert_eq!(t.qualifiers.completeness, Completeness::Complete);
     }
 
     #[test]

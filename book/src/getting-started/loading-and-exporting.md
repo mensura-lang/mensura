@@ -134,14 +134,15 @@ file that has any.  A load rejects:
 
 - a cell that does not read as its field's type;
 - a missing key field, or a missing attribute that is not declared with `?`;
-- two rows with the same key and different attributes, in a store declared
-  with `attr`;
+- two rows with the same key, in a store declared with `attr`, even when
+  they agree in every column;
 - a reference to a row its `domain` store does not hold;
 - a file without a column for one of the store's fields;
 - a quantity whose unit nothing states.
 
-Two rows that agree in every column count once in a store declared with
-`attr`.  A store declared with `attr*` keeps every row.
+A store declared with `attr*` keeps every row.  A file that repeats a
+store's rows on purpose says so in its bindings, as the next section
+shows.
 
 At most 20 errors are printed per store; `--max-errors` changes that.
 
@@ -181,8 +182,9 @@ m-02;2026-02-11;failure;0.4
 delimiter = ";"
 
 [[load]]
-store = "machines"
-file  = "log.csv"
+store    = "machines"
+file     = "log.csv"
+collapse = true
 
 [load.columns]
 id           = "Machine"
@@ -218,8 +220,10 @@ m-02        3      0.4
 
 Three things happened here:
 
-- `machines` took one row per machine.  The log repeats `m-01`, but the two
-  rows agree in every column `machines` reads, so they count once.
+- `machines` took one row per machine.  The log repeats `m-01` on every
+  inspection, and `collapse = true` lets the repeats count once, because
+  they agree in every column `machines` reads.  A repeat that disagrees is
+  still an error.
 - `visit = { index = true }` numbered the inspections by their position in the
   file, since the log has no column that identifies one.
 - `missing = ["n/a"]` made `n/a` a missing score.
@@ -235,6 +239,7 @@ The options are:
 | a column | `missing` | the missing texts of this column only |
 | a column | `unit` | the unit a quantity's cells are written in |
 | a column | `index` | number the rows instead of reading a column |
+| a `[[load]]` entry | `collapse` | rows that repeat a key identically count once |
 
 `[load.options]` sets the same three options for one file.  A bindings file
 lists every store and registry of the program, and every field must find its

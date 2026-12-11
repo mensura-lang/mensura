@@ -219,8 +219,8 @@ present in the table carries its `(k, v)` row for every variant `v`.  Its
 reference is `A`'s finite type domain, not the population, so it is
 extensional and decidable per fiber; neither fact implies the other (a
 faithfully recorded but sparse table is complete without being exhaustive).
-It is established by `unpivot` by mechanism, by a `completeness_check`
-witness, or by `assume`, and consumed by `pivot`'s totality upgrade
+It is established by `unpivot` by mechanism, or by `assume`, and
+consumed by `pivot`'s totality upgrade
 (section 6.6).
 
 ### 3.5  Lineage and disjointness (table-scoped qualifier)
@@ -952,7 +952,7 @@ cardinality is derived as "some grading is a subset of the current key".
 A grading is a fact about the flat table, indifferent to which columns
 currently form the key, so the key moves change the key, leave the
 gradings untouched, and re-run the subset check; the content-identity
-stages (`assume`, `completeness_check`) carry the gradings; every other
+stage (`assume`) carries the gradings; every other
 operation resets them to match its own output cardinality until its
 transport row is mechanized.  A `singletons` source seeds its key as a
 grading, which is what makes the pair truly inverse: either round-trip
@@ -1277,7 +1277,8 @@ disjointness fact through a Tier A pipeline intact (section 9).
 ## 8.  Completeness: establish, clear, consume
 
 Completeness (each key's bag holds all its rows, section 3.4) is established in
-one of five ways (`07`, "Completeness: establish, clear, consume"):
+one of four ways, or claimed (`07`, "Completeness: establish, clear,
+consume"):
 
 - **mechanism**: a `registry` source is complete by construction at its
   **own declared key** (overview pillar 7, `13-registries.md`, ADR 0033
@@ -1287,10 +1288,6 @@ one of five ways (`07`, "Completeness: establish, clear, consume"):
   cardinality already would, while on an `attr*` registry it is
   contentful, pinning the reference population per entity, so a reducer
   at the registry's own key needs no further discharge;
-- **check**: `completeness_check { assert ... }`, a pipe stage that establishes
-  the fact locally; each `assert` is a boolean expression, and together they
-  witness that the partition is complete over the current key.  The stage is
-  placed ahead of the consuming operation and after the last coarsening;
 - **annotation**: `@complete_over(col)` on a source store, establishing the fact
   globally (grammar deferred to the annotation family, section 13);
 - **closedness**: `closed` (section 6.8) over a windowed table whose
@@ -1324,22 +1321,22 @@ fact, which is carried through the operation (section 6.2).  Over a
 `singletons` input the reducer's obligation discharges trivially
 (`fiberCompleteWrt_of_functional`), so only a reduction over a `bag` -- a
 coarsened key, or a `bag` store -- needs an establishment step, placed
-after the coarsening it folds under.  `assume { ... }` is the escape
-hatch when the obligation cannot be discharged.  (`pivot` formerly
+after the coarsening it folds under.  `assume { complete }` is the
+escape hatch when no mechanism establishes the fact.  (`pivot` formerly
 carried an obligation too; ADR 0020 dissolves it into the `exhaustive`
 totality upgrade of section 6.6.)
 
 ```
 enrollments
 |> demote course                                             // coarsen; the fine-key fact is forfeited
-|> completeness_check { assert row_count open_offerings == 0 }   // establish at the folded key
-|> map_bags |k, b| (.total_credits = bag.sum b.credits)            // consume; back to singletons
+|> assume { complete }                                        // claim at the folded key
+|> map_bags |k, b| (.total_credits = bag.sum b.credits)        // consume; back to singletons
 ```
 
-Remove the check (and `@complete_over`, and `assume`) and the reducing
-`map_bags` is rejected; the `demote` alone would still be admitted.  Move
-the check ahead of the `demote` and it is rejected too: the check would
-witness the fine key, and the coarsening forfeits that fact.
+Remove the claim and the reducing `map_bags` is rejected; the `demote`
+alone would still be admitted.  Move the claim ahead of the `demote` and
+it is rejected too: the claim would cover the fine key, and the
+coarsening forfeits that fact.
 
 ## 9.  Lineage and disjointness (the tag hierarchy)
 
@@ -1648,8 +1645,8 @@ suite itself is M1 work (`ROADMAP.md`, M1).
 - Filter with `flat_map` (ADR 0015): `map |_, r| if r.degraded then r else ()` keeps
   or drops a row and stays `singletons`; `flat_map |k, r| (r, r)` expands to `bag`.
 - Coarsen, then establish at the folded key (`07`): `demote course
-  |> completeness_check { ... } |> map_bags ...` (the coarsening clears,
-  the check establishes at the retained key, the reducer consumes;
+  |> assume { complete } |> map_bags ...` (the coarsening clears, the
+  claim establishes at the retained key, the reducer consumes;
   ADR 0023, ADR 0035).
 - Reindex only: `demote` with no downstream reducer and no establish
   step (a possibly partial bag is an honest rekey; ADR 0023).
