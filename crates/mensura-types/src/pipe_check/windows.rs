@@ -306,9 +306,8 @@ pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeT
         return Err(error(
             "`last` reduces each fiber to one row, which is silently wrong \
              on a partial bag, so it needs completeness over the current key; \
-             establish it with `completeness_check { ... }` or \
-             `assume { complete }` first, after any `demote` (the fact does \
-             not survive a key coarsening)",
+             establish it with `assume { complete }` first, after any \
+             `demote` (the fact does not survive a key coarsening)",
             span,
         ));
     }
@@ -328,10 +327,9 @@ pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeT
 ///
 /// Not a new qualifier and not a new algebra primitive: a **new
 /// establishment mechanism** for the existing completeness fact, joining
-/// `completeness_check`/`assume` (ADR 0017), the registry rule (ADR 0033),
-/// and the exhaustive-axis rule (ADR 0035).  Like `completeness_check` it is
-/// a checked stage; unlike it, it *drops* rows rather than asserting over
-/// them, because an open window is not an error, it is a window whose answer
+/// `assume` (ADR 0017), the registry rule (ADR 0033), and the
+/// exhaustive-axis rule (ADR 0035).  It is a checked stage: it *drops* rows
+/// rather than claiming over them, because an open window is not an error, it is a window whose answer
 /// does not exist yet, and absence is the honest representation.
 ///
 /// The establishment is mechanism-grade: the windowing fact supplies `size`

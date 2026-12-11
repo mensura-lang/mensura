@@ -103,7 +103,6 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 | keep each bag's newest row | `last column`, or `last (desc column)` |
 | complete the window grid | `dense w population column` |
 | state a fact the checker cannot derive | `assume { complete }`, `assume { arranged }`, `assume { confined }` |
-| prove completeness | `completeness_check { assert condition }` |
 
 A `flat_map` body returns one record, an `if` whose branches are a record
 and `()` to filter, or a collection `(record, record)` to expand.

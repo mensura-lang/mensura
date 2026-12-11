@@ -108,7 +108,7 @@ import bag
 
 enrollments
 |> demote course                                        // coarsen; the finer key's fact is forfeited
-|> completeness_check { assert row_count open_offerings == 0 }  // establish at the folded key
+|> assume { complete }                                   // claim it at the folded key
 |> map_bags |k, b| (.total = bag.sum b.credits)         // consume
 ```
 
@@ -117,15 +117,14 @@ needs no fact at all, because at most one row per key means a present bag
 is already whole; only a coarsened key, or a bag store, can hold a partial
 bag for a fold to be silently wrong on.
 
-A table earns the fact in one of a few ways: by **mechanism** (a `registry`
-source is complete by construction, at its own declared key, see
-[Registries](../modelling/registries.md)), by a **check** (the
-`completeness_check` stage above), by an **annotation** (`@complete_over(col)`
-on a source store), or, over a time window, by **closedness** and by
-**enumeration** of the grid: two mechanisms strong enough to remove the claim
-from a streaming rollup entirely, and the subject of
-[Finality and the grid](../windows/finality.md).  When none of these apply,
-`assume { ... }` admits the operation by fiat, locally and visibly.
+A table earns the fact by **mechanism**: a `registry` source is complete by
+construction, at its own declared key (see
+[Registries](../modelling/registries.md)), and over a time window
+**closedness** and **enumeration** of the grid establish it, strong enough to
+remove the claim from a streaming rollup entirely (the subject of
+[Finality and the grid](../windows/finality.md)).  When no mechanism applies,
+as in the example above, `assume { complete }` admits the operation by fiat,
+locally and visibly: the program states the claim where it is relied on.
 
 **What other systems cannot do.**  `SELECT student, sum(credits) ... GROUP BY
 student` will compute a per-student total over whatever rows happen to be loaded.

@@ -68,10 +68,9 @@ whole," which must be established upstream.  A raw `store` does not carry it:
 unlike a `registry`, which is a complete census by construction, a store
 accumulates observations that can have gaps (a machine offline for a stretch
 leaves holes in its bag), so completeness is a claim you make, not a given.
-`assume { complete }` makes that claim by fiat, locally and visibly; a
-`completeness_check { ... }` stage would prove it instead.  (A `map_bags`
-over a default store's own key needs no such discharge: with at most one row
-per key, a present bag is already whole.)
+`assume { complete }` makes that claim by fiat, locally and visibly.  (A
+`map_bags` over a default store's own key needs no such discharge: with at
+most one row per key, a present bag is already whole.)
 
 Declaring the source a `registry` instead removes the discharge entirely:
 the same pipeline with no `assume` compiles, because the declaration is the

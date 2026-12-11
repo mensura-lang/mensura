@@ -76,6 +76,10 @@ pub struct Load {
     pub store: String,
     pub file: String,
     pub options: Options,
+    /// Whether a key repeated with identical attributes loads as one row,
+    /// for a wide file that repeats a store's columns (ADR 0064).  Without
+    /// it, any repeated key is an error.
+    pub collapse: bool,
     /// By column name, dotted for a flattened key component (ADR 0032).
     pub columns: BTreeMap<String, ColumnBinding>,
 }
@@ -109,6 +113,7 @@ impl Bindings {
                     store: s.store.clone(),
                     file: format!("{}.csv", s.store),
                     options: Options::default(),
+                    collapse: false,
                     columns: BTreeMap::new(),
                 })
                 .collect(),
@@ -460,9 +465,15 @@ file = "depts.csv"
         let depts = "\u{feff}code , name, floor_area [meter] \r\n math\u{a0},Mathematics , 120.5\r\n\
                      cs,\"Computing, applied\",\"\"\r\n";
         assert_eq!(run(None, &[("depts.csv", depts)]), Ok(plain.clone()));
-        // An identical repeated row of a one-row-per-key store is one row.
+        // With `collapse`, an identical repeated row of a one-row-per-key
+        // store is one row (ADR 0064).
         let depts = format!("{DEPTS}math,Mathematics,120.5\n");
-        assert_eq!(run(None, &[("depts.csv", &depts)]), Ok(plain.clone()));
+        let collapsing = format!("{EXPLICIT}collapse = true\n");
+        assert!(collapsing.ends_with("store = \"depts\"\nfile = \"depts.csv\"\ncollapse = true\n"));
+        assert_eq!(
+            run(Some(&collapsing), &[("depts.csv", &depts)]),
+            Ok(plain.clone())
+        );
         // The written-out default bindings are the default bindings.
         assert_eq!(run(Some(EXPLICIT), &[]), Ok(plain));
     }
@@ -607,6 +618,17 @@ delimiter = ","
                 &["record 3", "`code` = math", "different row"],
             ),
             (
+                "one key, the same row twice",
+                "depts.csv",
+                "code,name,floor_area [meter]\nmath,M,\ncs,C,\nmath,M,\n",
+                &[
+                    "record 3",
+                    "`code` = math",
+                    "repeats record 1",
+                    "`collapse = true`",
+                ],
+            ),
+            (
                 "a dangling reference",
                 "seats.csv",
                 "dept.code,row,level,occupied,since\nphys,1,senior,true,\n",
@@ -622,6 +644,12 @@ delimiter = ","
     fn bindings_that_do_not_fit_the_program_are_rejected() {
         // (case, program, bindings, needles)
         let table: &[Case] = &[
+            (
+                "collapse on a store that keeps every row",
+                PROGRAM,
+                "[[load]]\nstore = \"visits\"\nfile = \"visits.csv\"\ncollapse = true\n",
+                &["`visits`", "`collapse`"],
+            ),
             (
                 "a store without an entry",
                 PROGRAM,

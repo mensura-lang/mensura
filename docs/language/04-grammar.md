@@ -566,8 +566,8 @@ collection *or* all-labeled, never mixed.  A heterogeneous sequence
 a statement block
 (`let`/`assert` statements and an optional trailing result expression),
 separated by `;`.  Records moved into `( )` means a `{ }` in expression
-position is *always* a block, so `completeness_check { assert ... }` is just
-`completeness_check` applied to a block, with no special grammar.  Field, let,
+position is *always* a block, so `assume { complete }` is just `assume`
+applied to a block, with no special grammar.  Field, let,
 and lambda-return ascriptions reuse the declaration grammar's `type`.
 
 ### Why the expression grammar is LL(1)
@@ -763,7 +763,7 @@ identifiers, as the keyword-free lexer intends.
   `exposing` import refinement (`12-modules-and-imports.md`).
 - The pipeline operations (`flat_map`, `map_bags`, `promote`/`demote`,
   joins, `split`/`union`, `unpivot`/`pivot`, `window`, `closed`,
-  `last`, `dense`, `completeness_check`) are
+  `last`, `dense`, `assume`) are
   specified in `07-pipelines.md`; they are builtins applied through the
   expression grammar above (record literals, blocks, juxtaposition) and add no
   new grammar.

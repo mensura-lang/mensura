@@ -177,11 +177,10 @@ unchanged, as do the ordering and storage consequences recorded there.
 ## Completeness by mechanism
 
 A registry's table is `Complete` at its declared boundary, whatever its
-cardinality.  This is the mechanism arm of the three ways completeness
-is established (`07-pipelines.md`, `09-typing-reference.md` section 8):
+cardinality.  This is the mechanism arm of the ways completeness is
+established (`07-pipelines.md`, `09-typing-reference.md` section 8):
 
 - **mechanism**: a registry source is complete by construction;
-- **check**: `completeness_check { assert ... }` establishes it locally;
 - **fiat**: `assume { complete }` admits it, visibly.
 
 The fact holds at the source, **at the registry's own key**.  Row-wise

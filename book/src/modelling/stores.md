@@ -35,7 +35,9 @@ present.
 ## Recurring observations
 
 By default a store holds **at most one row per key**: a `Machine` is observed
-once or not at all, and an accidental duplicate is rejected.  Some
+once or not at all, and an accidental duplicate is rejected: a file that
+lists a key twice fails to load, even when both rows agree (see
+[Loading and exporting](../getting-started/loading-and-exporting.md)).  Some
 observations of an entity genuinely recur, though: sensor readings from a
 machine, transactions of an account.  Writing the attribute block as `attr*`
 (the `*` is "many") declares a **bag store**, which holds many rows per key:

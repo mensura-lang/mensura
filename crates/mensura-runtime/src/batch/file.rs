@@ -100,7 +100,7 @@ fn load(table: &Table, defaults: &Options) -> Result<Load, String> {
     known(
         table,
         "a `load` entry",
-        &["store", "file", "options", "columns"],
+        &["store", "file", "options", "collapse", "columns"],
     )?;
     let store = text(table, "store", "a `load` entry")?;
     let what = format!("the `load` entry of `{store}`");
@@ -108,6 +108,12 @@ fn load(table: &Table, defaults: &Options) -> Result<Load, String> {
     let options = match table.get("options") {
         Some(value) => options(value, &format!("{what}, `options`"), defaults)?,
         None => defaults.clone(),
+    };
+    let collapse = match table.get("collapse") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| format!("{what}: `collapse` is `true` or `false`"))?,
+        None => false,
     };
     let mut columns = BTreeMap::new();
     if let Some(value) = table.get("columns") {
@@ -123,6 +129,7 @@ fn load(table: &Table, defaults: &Options) -> Result<Load, String> {
         store,
         file,
         options,
+        collapse,
         columns,
     })
 }

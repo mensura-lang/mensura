@@ -302,15 +302,13 @@ impl Reach {
     pub fn unary(&self, op: &str, shape: &Shape) -> Reach {
         let mut out = self.clone();
         out.fresh_split = None;
-        let keep_attrs = matches!(op, "demote" | "promote" | "assume" | "completeness_check");
+        let keep_attrs = matches!(op, "demote" | "promote" | "assume");
         out.settle(shape, keep_attrs);
         // On every path that keeps or establishes a gather, its fields are
         // the intact key: a strict per-key map keeps the key, `demote`
         // restricts it, and `promote` grows it by an intact field.
         let gathered = match op {
-            "flat_map" | "map_bags" | "assume" | "completeness_check" | "promote" => {
-                self.gather.is_some()
-            }
+            "flat_map" | "map_bags" | "assume" | "promote" => self.gather.is_some(),
             // A root read only for values is read at keys the gather does
             // not follow, so it establishes none.
             "demote" => {
