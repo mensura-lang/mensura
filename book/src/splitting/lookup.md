@@ -5,8 +5,9 @@ site a machine stands on, the hours of the machine a repair was made on, the
 average of the group a row belongs to.  `lookup` brings it in.  For each row
 of the input, it computes a key, finds the row with that key in another
 table, and adds that row's columns to the input row (if the other table
-has several rows at the key, the input row is repeated once for each).  `lookup_total` does the
-same, but keeps only the rows that found a match.
+has several rows at the key, the input row is repeated once for each).
+`lookup_total` does the same, but requires every row to find a match: a
+row that finds none stops the run.
 
 This part of the book is about splitting tables without leaking information
 from one side into the other, and a lookup is where that question first
@@ -21,7 +22,7 @@ one it lands on.  This page covers the lookup itself.
 
 `machines` records, for each machine, the code of the site it stands on.
 `sites` records each site's region.  `located` adds the region to every
-machine:
+machine, and `located_only` keeps the machines whose site was found:
 
 ```mensura,ignore
 machines |> lookup sites |_, r| (.code = r.site)
@@ -55,7 +56,11 @@ the two views hold:
 | m2 | s2 | 20 | south |
 
 There is no site `s9`, so `m3` finds nothing.  `lookup` keeps `m3` with its
-`region` missing; `lookup_total` drops it.
+`region` missing, and the `flat_map` of `located_only` then drops the rows
+whose `region` is missing (see
+[Missing and invalid values](../transforming/missing-and-invalid.md)).
+`lookup_total` would refuse `m3` instead, as
+[below](#lookup-or-lookup_total).
 
 ## The two arguments
 
@@ -122,7 +127,7 @@ types say so.
 | | unmatched row | added columns |
 | --- | --- | --- |
 | `lookup` | kept, with the added columns missing | **optional** |
-| `lookup_total` | dropped | as total as they were in the looked-up table |
+| `lookup_total` | an error: the run stops | as total as they were in the looked-up table |
 
 Because `lookup` may leave a row unmatched, every column it adds is
 optional, even one that is total in the table looked into.  Arithmetic on an
@@ -135,19 +140,31 @@ machines |> lookup sites |_, r| (.code = r.site)
 ```
 
 `lookup_total` adds the columns as they are, so a column that is total in
-`sites` is total in the result.  Use it when you know every row will find a
-match (as with the `domain`-backed keys above), or when dropping the rows
-that do not is what you want: `lookup_total` is a lookup and a filter in one
-stage.
+`sites` is total in the result.  Use it when every row is meant to find a
+match, as with the `domain`-backed keys above.  Whether a key is present
+depends on the rows, so the checker cannot prove it; `lookup_total` checks
+it when the program runs.  With the rows of the first example,
+`machines |> lookup_total sites |_, r| (.code = r.site)` stops the run:
 
-The checker does not try to prove that every key is present, so it cannot
-make `lookup`'s columns total for you.  When you know they will be, write
-`lookup_total`.
+```console
+$ mensura run fleet.mensura --data .
+error: view `located_total`: dropped every output: `lookup_total` found no
+row of `sites` at (code = s9); every row must find one: use `lookup` to keep
+unmatched rows with the looked-up columns missing
+1 error; no output was written
+```
 
-Dropping rows has one more consequence: the input's bags can lose rows.
+A lookup that finds nothing is often a sign that the table looked into was
+computed from the wrong rows.  `lookup_total` says so at the first key it
+cannot find, rather than handing on a smaller table.  When some
+rows are expected to find nothing, write `lookup`, and either supply a
+value with `??` or drop those rows with a `flat_map`, as `located_only`
+does.  `--keep-going` finishes the run without the view (see
+[Loading and exporting](../getting-started/loading-and-exporting.md#when-a-result-is-too-large)).
+
 `lookup` keeps every row, so a fact like the `exhaustive` axis of
 [pivoting](../transforming/pivot.md) survives it, while `lookup_total`
-forfeits that fact.  Completeness (see
+does not carry that fact.  Completeness (see
 [Views](../transforming/views.md#aggregating-over-a-bag)) survives both when
 the table looked into has one row per key, so a reducing `map_bags` after
 either needs no new `assume` if none was needed before.  Looking into a bag
@@ -175,7 +192,7 @@ is the exception, covered [below](#looking-into-a-bag).
 ```
 
 `inspections` holds several scores per site.  With scores 7.5 and 4.0 at
-`s1`, 9.0 at `s2`, and the machines of the first example:
+`s1`, 9.0 at `s2`, and the machines `m1` at `s1` and `m2` at `s2`:
 
 | `inspected`: id | site | score |
 | --- | --- | --- |
@@ -184,8 +201,9 @@ is the exception, covered [below](#looking-into-a-bag).
 | m2 | s2 | 9.0 |
 
 `m1` appears twice, once per inspection of its site, so `inspected` is a
-bag keyed by machine; `m3` is dropped because `lookup_total` found no
-match (`lookup` would keep it once, with `score` missing).  To get back to
+bag keyed by machine.  A machine on a site with no inspection, such as
+`m3` of the first example, would stop the run (`lookup` would keep it
+once, with `score` missing).  To get back to
 one row per machine, reduce the bag with `map_bags`, as
 `worst_inspection` does:
 
@@ -276,7 +294,7 @@ keep `age` and `mean_age` beside the new `gap`.
 | south | 3 | 42.0 | 42.0 | 0.0 |
 
 Every patient's cohort appears in `cohort_mean`, since `cohort_mean` was
-built from the same patients, so `lookup_total` drops nothing and keeps
+built from the same patients, so `lookup_total` finds every row and keeps
 `mean_age` total.  With `lookup`, `mean_age` and `gap` would be optional.
 
 The `assume { complete }` is the usual obligation of a reducing `map_bags`
@@ -294,7 +312,8 @@ is checked.
 
 ## Reading the errors
 
-Each of these is reported by `mensura check` at the expression it is about.
+All but the last are reported by `mensura check` at the expression they
+are about.
 
 - ``a lookup key is a record naming the key fields of `sites`: write
   `(.code = ...)` ``: the key lambda returns a bare value.  Wrap it in a
@@ -319,3 +338,7 @@ Each of these is reported by `mensura check` at the expression it is about.
   `let (a, b) = ...` and look into the one you mean.
 - `` unknown source `nowhere` ``: no store, registry, view, or `let`
   binding has that name.
+- ``` `lookup_total` found no row of `sites` at (code = s9) ```, reported
+  by `mensura run`: a row's key is not in the table looked into.  Check
+  that the table was computed from the rows you meant; if some rows are
+  expected to find nothing, use `lookup`.

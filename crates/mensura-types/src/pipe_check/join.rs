@@ -20,7 +20,7 @@ use super::{PipeTy, Sources, error, expect_table, lambda_params, te};
 #[derive(Clone, Copy)]
 pub(super) enum JoinKind {
     Left,
-    Inner,
+    Total,
 }
 
 /// `lookup` / `lookup_total right |k, r| (.f = ...)` (section 6.4, Tier A): join a fixed
@@ -29,9 +29,10 @@ pub(super) enum JoinKind {
 /// A `singletons` right table preserves cardinality and the left's
 /// completeness; a `bag` right table multiplies rows in, so the result is a
 /// `bag`, whole only where both sides' fibers are. Lineage is preserved. `lookup`
-/// never drops a row, so it carries `exhaustive` (`lookup_exhaustive`);
-/// `lookup_total` can drop unmatched rows out of a fiber, destroying it
-/// (ADR 0020 section 2).
+/// never drops a row, so it carries `exhaustive` (`lookup_exhaustive`).
+/// `lookup_total` fails the view on an unmatched row rather than dropping
+/// it (ADR 0065), but its facts stay those of the filter the formal model
+/// proves (`lookupTotal_*`): conservative, and `exhaustive` is not carried.
 pub(super) fn op_join(
     sources: &Sources,
     input: PipeTy,
@@ -89,7 +90,7 @@ pub(super) fn op_join(
         columns.push(rc.clone());
         let optional = match kind {
             JoinKind::Left => true,
-            JoinKind::Inner => right.qualifiers.totality.is_optional(&rc.name),
+            JoinKind::Total => right.qualifiers.totality.is_optional(&rc.name),
         };
         if optional {
             totality.mark_optional(rc.name.clone());
@@ -126,12 +127,12 @@ pub(super) fn op_join(
             completeness,
             exhaustive: match kind {
                 JoinKind::Left => left.qualifiers.exhaustive,
-                JoinKind::Inner => Exhaustive::new(),
+                JoinKind::Total => Exhaustive::new(),
             },
             functional: Functional::new(),
             arranged: Arranged::Unclaimed,
             // A join is not content-identity in ADR 0024's sense (it
-            // widens the row and, for the inner form, can drop one), so
+            // widens the row), so
             // the window facts and the source's intake contracts are reset
             // conservatively (ADR 0037 decision 2).
             windows: Windows::none(),

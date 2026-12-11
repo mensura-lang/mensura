@@ -36,7 +36,7 @@ both rows.
 | 0022 | Stores declare `singletons` or `bag` (`attr*`) | Accepted |
 | 0023 | The reducing `map_bags` consumes completeness | Accepted; amended by 0035 |
 | 0024 | `promote`/`demote` inverse; key gradings | Accepted |
-| 0025 | Nomenclature sweep; the translation reference | Accepted |
+| 0025 | Nomenclature sweep; the translation reference | Accepted; `lookup_total` per 0065 |
 | 0026 | Dimensions as `D[real]` over the seven SI bases | Accepted |
 | 0027 | Top-level `let`, `import`, bundled modules | Accepted |
 | 0028 | The bundled `si` standard library | Accepted |
@@ -76,3 +76,4 @@ both rows.
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
 | 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
+| 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |

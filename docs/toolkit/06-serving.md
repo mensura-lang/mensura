@@ -190,8 +190,9 @@ reading it sees the value too, so it drops exactly the outputs that
 depend on it instead of computing over the rows that survived.  One that
 reaches a place needing a concrete value (a filter's condition, a key,
 an order) drops the view's whole output, and the whole output of every
-view reading it.  A dropped output returns when a later write changes
-its inputs or the program is redeployed.
+view reading it.  A `lookup_total` row that finds no match (ADR 0065)
+drops the view's whole output the same way.  A dropped output returns
+when a later write changes its inputs or the program is redeployed.
 
 Startup typechecks the program, refusing on any diagnostic exactly as
 `check` does, runs the schema guard, binds, prints one line with the

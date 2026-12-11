@@ -9,6 +9,8 @@ name says what it does to a reader with no SQL or PL folklore to unlearn.  Reali
 and corpus, the checker/runtime/LSP/highlighter crates, and the Lean
 formalization (`formal/`).  `00-overview.md` carries the authoritative
 glossary, including the new `bag` entry this ADR leans on.
+`lookup_total` no longer drops unmatched rows: an unmatched row fails
+the view (`0065-lookup-total-requires-a-match.md`).
 
 This ADR is also the **translation reference** for earlier ADRs.  ADRs
 are append-only history and keep the names they were written with, so

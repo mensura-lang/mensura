@@ -78,6 +78,11 @@ patients.  `train_features` and `test_features` declare their parts.
 `test_features` reads training values through the lookup, and the flow
 `train -> test` allows that.
 
+`train_features` uses `lookup_total`, since every training cohort has a
+mean.  `test_features` uses `lookup`: a test cohort with no training
+patient has no mean, and `lookup` keeps its rows with `gap` missing,
+where `lookup_total` would stop the run at that cohort.
+
 Declaring the part is what protects a view against a later edit.  If
 `train_features` were changed to read `(by_patient.train,
 by_patient.test) |> union`, its rows would come from both parts, the

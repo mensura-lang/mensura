@@ -1011,8 +1011,12 @@ projection for the aligned rule; every other key is unaligned.  Cardinality: pre
 a non-functional right table multiplies rows in, raising the bound to `bag`.
 Totality:
 `lookup` makes the added right columns **optional** (an unmatched left row is
-kept with them missing); `lookup_total` drops unmatched rows and adds no
-optionality.  Completeness: preserved on the left when the right table is
+kept with them missing); `lookup_total` adds no optionality and requires
+every left row to match, so an unmatched row is an evaluation error that
+drops the view's whole output (ADR 0065).  Its facts stay those of the
+filter the formal model proves, so it does not carry `exhaustive`; on
+every input where it succeeds its output equals that filter's.
+Completeness: preserved on the left when the right table is
 `singletons`; against a `bag`, the result is complete only when both sides'
 fibers are whole (complete, or `singletons`).  Lineage: preserved.  Tier A
 (`lookup_splitSafe`, `lookupTotal_splitSafe`, `lookup_preservesDisjoint`,

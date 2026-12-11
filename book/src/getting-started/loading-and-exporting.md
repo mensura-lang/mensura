@@ -164,6 +164,10 @@ so that a script can tell a partial run from a clean one.  To handle large
 values in the program instead, see
 [`try`](../transforming/missing-and-invalid.md#catching-a-result-too-large-try).
 
+A `lookup_total` whose row finds no match stops the run the same way,
+naming the key it could not find, and `--keep-going` finishes without the
+view (see [Looking up another table](../splitting/lookup.md#lookup-or-lookup_total)).
+
 ## When the files do not match the names
 
 Real files rarely use the program's names.  A bindings file says which file

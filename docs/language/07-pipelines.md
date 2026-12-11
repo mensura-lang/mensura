@@ -248,8 +248,14 @@ Cardinality: preserved when the right table is functional (`singletons`); a
 right table with several rows per key multiplies them in, raising the bound
 to `bag`.  Totality:
 `lookup` makes the added right columns **optional**, since an unmatched left
-row is kept with them missing; `lookup_total` drops unmatched rows, so it adds no
-optionality.  Completeness: preserved on the left when the right table is
+row is kept with them missing; `lookup_total` adds no optionality, and
+requires every left row to match: an unmatched row is an evaluation error
+naming the right table and the key, which drops the view's whole output
+(`docs/decisions/0065-lookup-total-requires-a-match.md`).  A lookup meant
+to keep only the matching rows is `lookup` followed by a narrowing
+`flat_map` (`if r.c is missing then () else r`).  The checker keeps
+`lookup_total`'s facts conservative: it does not carry `exhaustive`.
+Completeness: preserved on the left when the right table is
 `singletons`; against a `bag`, the result is complete only when both sides'
 fibers are whole (complete, or `singletons`), since a partial right bag
 leaves holes in every fiber that gathers it.  Tier A

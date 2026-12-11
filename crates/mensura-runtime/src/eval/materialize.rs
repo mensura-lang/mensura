@@ -49,8 +49,8 @@ impl From<EvalError> for RunError {
 
 /// What [`materialize_views`] produced: the log position every view now
 /// reflects (ADR 0045 decision 5), each view's name and row count, the
-/// outputs dropped as unrepresentable, and the views those drops degrade
-/// (ADR 0060 decision 3).
+/// outputs dropped as unrepresentable or by an unmatched `lookup_total`
+/// row, and the views those drops degrade (ADR 0060 decision 3, ADR 0065).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Materialized {
     pub position: u64,
@@ -219,7 +219,7 @@ pub fn materialize_views<B: StorageBackend>(
                     dropped.extend(drops);
                     evaluated.insert(plan.name.clone(), table);
                 }
-                Err(e) if e.unrepresentable => drop_all = Some(e.message),
+                Err(e) if e.drops_output => drop_all = Some(e.message),
                 Err(e) => return Err(in_view(e.into())),
             }
         }

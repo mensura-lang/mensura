@@ -93,7 +93,7 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 | move columns into the key | `promote column ...` |
 | move columns out of the key | `demote column ...` |
 | read another table at a key | `lookup table \|k, r\| key_record` |
-| the same, where every row finds one | `lookup_total table \|k, r\| key_record` |
+| the same, where every row must find one | `lookup_total table \|k, r\| key_record` |
 | divide into two tables | `split \|k\| condition` |
 | put two tables back together | `(left, right) \|> union` |
 | spread an enum column into columns | `pivot name value` |

@@ -22,7 +22,8 @@ export of every store as loaded and of every view; `errors` is every
 load error found.
 
 `on_drop` says what to do with a view output that cannot be computed
-because a result is unrepresentable (ADR 0060).  `Stop`, the default,
+because a result is unrepresentable (ADR 0060) or a `lookup_total` row
+found no match (ADR 0065).  `Stop`, the default,
 fails the run naming every dropped output: the input is files the user
 can fix and run again.  `KeepGoing` completes the run without them and
 lists them in `outputs`.
