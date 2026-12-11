@@ -62,6 +62,31 @@ noncomputable def pivot [Fintype N] (T : Table (K × N) Unit (fun _ => V)) :
 def Functional {H : Type _} {σ : H → Type} (T : Table K H σ) : Prop :=
   ∀ k, (T.rows k).card ≤ 1
 
+/-- A table that holds, at every key, a sub-bag of a functional table's rows
+is functional: removing rows cannot create a second row at a key. -/
+theorem Functional.of_le {H : Type _} {σ : H → Type} {T U : Table K H σ}
+    (hT : Functional T) (hle : ∀ k, U.rows k ≤ T.rows k) : Functional U :=
+  fun k => (Multiset.card_le_card (hle k)).trans (hT k)
+
+/-- Each side of a `split` holds, at every key, the source's rows or none. -/
+theorem split_fst_le {H : Type _} {σ : H → Type} (s : K → Bool)
+    (T : Table K H σ) (k : K) : (split s T).1.rows k ≤ T.rows k := by
+  cases h : s k <;> simp [split, h]
+
+theorem split_snd_le {H : Type _} {σ : H → Type} (s : K → Bool)
+    (T : Table K H σ) (k : K) : (split s T).2.rows k ≤ T.rows k := by
+  cases h : s k <;> simp [split, h]
+
+/-- **Both sides of a `split` of a functional table are functional.**  The
+propagation row behind `singletons` and its gradings on a `split` side and
+on a part of a partition: a two-part partition is a `split` of its source,
+so each part has at most one row per key whenever the source does.  Nested
+partitions follow by applying it again to a side. -/
+theorem split_functional {H : Type _} {σ : H → Type} (s : K → Bool)
+    {T : Table K H σ} (hT : Functional T) :
+    Functional (split s T).1 ∧ Functional (split s T).2 :=
+  ⟨hT.of_le (split_fst_le s T), hT.of_le (split_snd_le s T)⟩
+
 /-! ### Reshape: unpivot is split-safe, pivot is not, and they are inverses -/
 
 /-- `unpivot` is a union-homomorphism (it is flatMap-like over the input key). -/
