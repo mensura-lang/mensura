@@ -751,6 +751,24 @@ dimensionless values only.  An unrepresentable result (`exp` past the
 range, `abs` or `div` of the least `int`) keeps the plain type, as `*`
 does.  The facts are proved in `formal/Mensura/Expr/Sign.lean`.
 
+The **`calendar` and `unicode` functions** follow the same rules, over
+fixed domains and with no dimension:
+
+| Function | Arguments | Result | Adds `!` unless | Facts of the result |
+|---|---|---|---|---|
+| `calendar.year`, `.month`, `.day` | `date` | `int` | never | positive |
+| `calendar.weekday`, `.day_of_year` | `date` | `int` | never | none |
+| `calendar.add_days`, `.add_months` | `int`, `date` | `date` | never | none |
+| `calendar.date_in` | `text`, `instant` | `date` | always (an unknown zone) | none |
+| `unicode.lower`, `.upper`, `.trim` | `text` | `text` | never | none |
+| `unicode.contains`, `.starts_with`, `.ends_with` | `text`, `text` | `bool` | never | none |
+| `unicode.byte_length`, `.code_points` | `text` | `int` | never | non-negative |
+
+A date leaving years 0001-9999 is unrepresentable.  The facts are the
+ranges of the date domain and of a count, so they need no lemma.
+`weekday` and `day_of_year` are written in Mensura over the primitives;
+the checker infers no fact for them.
+
 Testing a *row* for absence (`card 0`) is not an expression-level operation
 for now (`06`, "Missing and invalid values").
 

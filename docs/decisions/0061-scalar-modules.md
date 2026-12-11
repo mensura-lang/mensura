@@ -2,16 +2,21 @@
 
 ## Status
 
-Accepted.  `math` is implemented, with `stats` rewritten on it
-(decision 10); `calendar` and `unicode` come next.  Three refinements
-came with the implementation: the primitives are spelled `__abs` and
+Accepted and implemented: `math`, with `stats` rewritten on it
+(decision 10), then `calendar` and `unicode`.  Four refinements came
+with the implementation: the primitives are spelled `__abs` and
 so on, under a new rule that a name starting with `__` is reserved for
 the toolchain, a lex error in a program and allowed in a bundled
 module's source (`04-grammar.md`); a const expression
 computes a `math` call, a failure there being a diagnostic; and the
 facts table gains two rows, each proved in `Sign.lean`: `abs` and
 `sqrt` also keep exactly one, and `mod` by a positive divisor is
-non-negative.  Issue #112.  Builds on ADR 0027 (bundled modules), ADR 0031
+non-negative; and `year`, `month`, and `day` are positive and
+`byte_length` and `code_points` non-negative, facts read off the date
+domain's range and a count's, not derived by rounding, so they need no
+lemma.  The IANA release is tzdata 2026f, bundled in `jiff-tzdb`; the
+case mapping is the standard library's, held to the pinned Unicode
+version by a test.  Issue #112.  Builds on ADR 0027 (bundled modules), ADR 0031
 (primitives as values, derived vocabulary as const bindings), ADR 0053
 (`cast`), ADR 0054 (NFC, the pinned Unicode version), ADR 0056 (the
 failure marker and the sign facts), ADR 0057 (`format`), and ADR 0060

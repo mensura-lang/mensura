@@ -70,10 +70,20 @@ const STATS_SOURCE: &str = include_str!("../stdlib/stats.mensura");
 /// `math_matches_its_oracle` pins each binding's name and arity.
 const MATH_SOURCE: &str = include_str!("../stdlib/math.mensura");
 
+/// The `calendar` standard library (ADR 0061): functions on civil dates.
+/// The oracle test in `calendar_matches_its_oracle` pins each binding.
+const CALENDAR_SOURCE: &str = include_str!("../stdlib/calendar.mensura");
+
+/// The `unicode` standard library (ADR 0061): functions on text.  The
+/// oracle test in `unicode_matches_its_oracle` pins each binding.
+const UNICODE_SOURCE: &str = include_str!("../stdlib/unicode.mensura");
+
 /// Every bundled module, for the "unknown module" diagnostic.  Kept beside
 /// [`bundled`] so a new module cannot be added without appearing in the
 /// suggestion.
-pub(crate) const BUNDLED_MODULES: [&str; 5] = ["si", "bag", "series", "stats", "math"];
+pub(crate) const BUNDLED_MODULES: [&str; 7] = [
+    "si", "bag", "series", "stats", "math", "calendar", "unicode",
+];
 
 /// Resolve a bundled module by name, memoized.  `None` means no bundled
 /// module has that name (the importer's "unknown module" case); `Err` is
@@ -84,12 +94,16 @@ pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<Strin
     static SERIES: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static STATS: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static MATH: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
+    static CALENDAR: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
+    static UNICODE: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     match name {
         "si" => Some(SI.get_or_init(|| load("si", SI_SOURCE))),
         "bag" => Some(BAG.get_or_init(|| load("bag", BAG_SOURCE))),
         "series" => Some(SERIES.get_or_init(|| load("series", SERIES_SOURCE))),
         "stats" => Some(STATS.get_or_init(|| load("stats", STATS_SOURCE))),
         "math" => Some(MATH.get_or_init(|| load("math", MATH_SOURCE))),
+        "calendar" => Some(CALENDAR.get_or_init(|| load("calendar", CALENDAR_SOURCE))),
+        "unicode" => Some(UNICODE.get_or_init(|| load("unicode", UNICODE_SOURCE))),
         _ => None,
     }
 }
@@ -422,6 +436,60 @@ mod tests {
             body = inner;
         }
         arity
+    }
+
+    /// Every binding of `module` is a function of the oracle's arity, and
+    /// every binding has an oracle row.
+    fn assert_oracle(module: &str, oracle: &[(&str, usize)]) {
+        let env = bundled(module)
+            .expect("bundled")
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{module} resolves cleanly: {e:?}"));
+        for (name, arity) in oracle {
+            let Some(ConstValue::Closure(c)) = env.values.get(*name) else {
+                panic!("{module} has no function binding `{name}`: stale oracle row");
+            };
+            assert_eq!(arity_of(c), *arity, "`{module}.{name}`");
+        }
+        assert_eq!(
+            env.values.len(),
+            oracle.len(),
+            "a {module} binding has no oracle row"
+        );
+    }
+
+    #[test]
+    fn calendar_matches_its_oracle() {
+        assert_oracle(
+            "calendar",
+            &[
+                ("year", 1),
+                ("month", 1),
+                ("day", 1),
+                ("add_days", 2),
+                ("add_months", 2),
+                ("date_in", 2),
+                ("weekday", 1),
+                ("day_of_year", 1),
+            ],
+        );
+    }
+
+    #[test]
+    fn unicode_matches_its_oracle() {
+        assert_oracle(
+            "unicode",
+            &[
+                ("lower", 1),
+                ("upper", 1),
+                ("trim", 1),
+                ("contains", 2),
+                ("starts_with", 2),
+                ("ends_with", 2),
+                ("byte_length", 1),
+                ("code_points", 1),
+            ],
+        );
     }
 
     #[test]

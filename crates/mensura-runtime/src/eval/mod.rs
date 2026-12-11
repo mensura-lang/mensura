@@ -2849,6 +2849,144 @@ mod tests {
     }
 
     #[test]
+    fn calendar_and_unicode_functions_evaluate_and_fail_as_typed() {
+        // ADR 0061.  A zone the bundled database lacks is invalid, a date
+        // past year 9999 unrepresentable.
+        let src = r#"
+            import calendar
+            import unicode
+            unit Visit { id: int }
+            registry visits { unit { Visit } attr { on: date  at: instant  zone: text  note: text } }
+        "#;
+        let row = |id: i64, on: &str, at: &str, zone: &str, note: &str| {
+            vec![
+                Value::Int(id),
+                Value::Date(on.into()),
+                Value::Instant(at.into()),
+                Value::Text(zone.into()),
+                Value::Text(note.into()),
+            ]
+        };
+        let rows = vec![(
+            "visits",
+            vec![
+                // 02:30 UTC is still the previous evening in Sao Paulo.
+                row(
+                    1,
+                    "2024-02-29",
+                    "2024-03-01T02:30:00.000Z",
+                    "America/Sao_Paulo",
+                    " Straße\n",
+                ),
+                row(
+                    2,
+                    "9999-12-31",
+                    "2024-03-01T02:30:00.000Z",
+                    "Mars/Olympus",
+                    "ok",
+                ),
+            ],
+        )];
+        let out = eval_over(
+            src,
+            r#"view v {
+                 visits |> flat_map |_, r| (
+                   .wd = calendar.weekday r.on,
+                   .doy = calendar.day_of_year r.on,
+                   .next = calendar.add_days 1 r.on,
+                   .local = calendar.date_in r.zone r.at !! r.on,
+                   .up = unicode.upper (unicode.trim r.note),
+                   .bytes = unicode.byte_length r.note,
+                   .has = unicode.contains "ß" r.note
+                 )
+               }"#,
+            &rows,
+        );
+        let (d, i, t) = (
+            |s: &str| Value::Date(s.into()),
+            Value::Int,
+            |s: &str| Value::Text(s.into()),
+        );
+        // Columns: id, bytes, doy, has, local, next, up, wd.
+        assert_eq!(
+            out[0][1..],
+            [
+                i(9),
+                i(60),
+                Value::Bool(true),
+                d("2024-02-29"),
+                d("2024-03-01"),
+                t("STRASSE"),
+                i(4)
+            ]
+        );
+        // An unknown zone falls back through `!!`; one day past 9999-12-31
+        // is unrepresentable.
+        assert_eq!(out[1][4], d("9999-12-31"));
+        assert!(unrepresentable(&out[1][5]).contains("`calendar.add_days`"));
+    }
+
+    #[test]
+    fn the_bundled_tzdata_is_the_documented_release() {
+        // `calendar.date_in` reads this IANA release (`jiff-tzdb`, pinned
+        // exactly).  A new release can move a civil date, so moving it is
+        // a release note, and the documented version moves with it.
+        assert_eq!(jiff_tzdb::VERSION, "2026f");
+    }
+
+    #[test]
+    fn weekday_and_day_of_year_agree_with_the_day_count() {
+        // The module defines both in Mensura; check them against the epoch
+        // day count (1970-01-01 was a Thursday) over every year's first
+        // three months and its end, for years spread over 1 to 9999.
+        use mensura_syntax::temporal::{date_to_days, days_to_date};
+        let src = r#"
+            import calendar
+            unit Day { id: int }
+            registry days { unit { Day } attr { on: date } }
+        "#;
+        let mut dates = Vec::new();
+        for year in (1..=9999)
+            .step_by(97)
+            .chain([1600, 1900, 2000, 2024, 2100, 9999])
+        {
+            let first = date_to_days(&format!("{year:04}-01-01")).unwrap();
+            for offset in (0..75).chain(300..366) {
+                if let Some(d) = days_to_date(first + offset) {
+                    dates.push(d);
+                }
+            }
+        }
+        let rows: Vec<_> = dates
+            .iter()
+            .enumerate()
+            .map(|(i, d)| vec![Value::Int(i as i64), Value::Date(d.clone())])
+            .collect();
+        let out = eval_over(
+            src,
+            r#"view v {
+                 days |> flat_map |_, r| (
+                   .doy = calendar.day_of_year r.on,
+                   .wd = calendar.weekday r.on
+                 )
+               }"#,
+            &[("days", rows)],
+        );
+        for row in out {
+            let Value::Int(i) = row[0] else { panic!() };
+            let date = &dates[i as usize];
+            let days = date_to_days(date).unwrap();
+            let jan1 = date_to_days(&format!("{}-01-01", &date[..4])).unwrap();
+            assert_eq!(row[1], Value::Int(days - jan1 + 1), "day_of_year {date}");
+            assert_eq!(
+                row[2],
+                Value::Int((days + 3).rem_euclid(7) + 1),
+                "weekday {date}"
+            );
+        }
+    }
+
+    #[test]
     fn a_real_sum_is_exact_then_rounded_once() {
         // ADR 0062.  Added in key order, `1e100 + 1.0 - 1e100` is `0.0`.
         let src = r#"

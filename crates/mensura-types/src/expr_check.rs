@@ -259,11 +259,38 @@ pub enum Builtin {
     Ln,
     Div,
     Mod,
+    /// The `calendar` module's primitives (ADR 0061 decision 8), named
+    /// like `math`'s.
+    Year,
+    Month,
+    Day,
+    AddDays,
+    AddMonths,
+    DateIn,
+    /// The `unicode` module's primitives (ADR 0061 decision 9).
+    Lower,
+    Upper,
+    Trim,
+    Contains,
+    StartsWith,
+    EndsWith,
+    ByteLength,
+    CodePoints,
+}
+
+/// The fixed signature of a `calendar` or `unicode` primitive: its argument
+/// domains, its result domain, whether the data can make it undefined (so
+/// it adds `!`), and the facts of its result.
+struct Signature {
+    args: &'static [ColumnType],
+    result: ColumnType,
+    undefined: bool,
+    facts: Facts,
 }
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 11] = [
+    pub const ALL: [Builtin; 25] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
@@ -275,7 +302,58 @@ impl Builtin {
         Builtin::Ln,
         Builtin::Div,
         Builtin::Mod,
+        Builtin::Year,
+        Builtin::Month,
+        Builtin::Day,
+        Builtin::AddDays,
+        Builtin::AddMonths,
+        Builtin::DateIn,
+        Builtin::Lower,
+        Builtin::Upper,
+        Builtin::Trim,
+        Builtin::Contains,
+        Builtin::StartsWith,
+        Builtin::EndsWith,
+        Builtin::ByteLength,
+        Builtin::CodePoints,
     ];
+
+    /// The signature of a primitive whose arguments and result have fixed
+    /// domains, which is every `calendar` and `unicode` primitive.
+    fn signature(self) -> Option<Signature> {
+        use ColumnType::{Bool, Date, Instant, Int, Text};
+        const NONNEG: Facts = Facts {
+            nonzero: false,
+            nonneg: true,
+            one: false,
+        };
+        let sig = |args, result, undefined, facts| {
+            Some(Signature {
+                args,
+                result,
+                undefined,
+                facts,
+            })
+        };
+        match self {
+            // A year, a month, and a day of the month are each at least 1.
+            Builtin::Year | Builtin::Month | Builtin::Day => {
+                sig(&[Date], Int, false, Facts::POSITIVE)
+            }
+            // Out of range is unrepresentable (ADR 0060), not undefined.
+            Builtin::AddDays | Builtin::AddMonths => sig(&[Int, Date], Date, false, Facts::NONE),
+            // An unknown zone is undefined.
+            Builtin::DateIn => sig(&[Text, Instant], Date, true, Facts::NONE),
+            Builtin::Lower | Builtin::Upper | Builtin::Trim => {
+                sig(&[Text], Text, false, Facts::NONE)
+            }
+            Builtin::Contains | Builtin::StartsWith | Builtin::EndsWith => {
+                sig(&[Text, Text], Bool, false, Facts::NONE)
+            }
+            Builtin::ByteLength | Builtin::CodePoints => sig(&[Text], Int, false, NONNEG),
+            _ => None,
+        }
+    }
 
     /// Whether this is a module's primitive, named with a reserved `__`
     /// name that only a bundled module's source can spell (ADR 0061
@@ -294,6 +372,20 @@ impl Builtin {
             Builtin::Ln => "math.ln",
             Builtin::Div => "math.div",
             Builtin::Mod => "math.mod",
+            Builtin::Year => "calendar.year",
+            Builtin::Month => "calendar.month",
+            Builtin::Day => "calendar.day",
+            Builtin::AddDays => "calendar.add_days",
+            Builtin::AddMonths => "calendar.add_months",
+            Builtin::DateIn => "calendar.date_in",
+            Builtin::Lower => "unicode.lower",
+            Builtin::Upper => "unicode.upper",
+            Builtin::Trim => "unicode.trim",
+            Builtin::Contains => "unicode.contains",
+            Builtin::StartsWith => "unicode.starts_with",
+            Builtin::EndsWith => "unicode.ends_with",
+            Builtin::ByteLength => "unicode.byte_length",
+            Builtin::CodePoints => "unicode.code_points",
             other => other.name(),
         }
     }
@@ -312,6 +404,20 @@ impl Builtin {
             Builtin::Ln => "__ln",
             Builtin::Div => "__div",
             Builtin::Mod => "__mod",
+            Builtin::Year => "__year",
+            Builtin::Month => "__month",
+            Builtin::Day => "__day",
+            Builtin::AddDays => "__add_days",
+            Builtin::AddMonths => "__add_months",
+            Builtin::DateIn => "__date_in",
+            Builtin::Lower => "__lower",
+            Builtin::Upper => "__upper",
+            Builtin::Trim => "__trim",
+            Builtin::Contains => "__contains",
+            Builtin::StartsWith => "__starts_with",
+            Builtin::EndsWith => "__ends_with",
+            Builtin::ByteLength => "__byte_length",
+            Builtin::CodePoints => "__code_points",
         }
     }
 
@@ -327,6 +433,7 @@ impl Builtin {
             Builtin::Map => 2,
             Builtin::Try | Builtin::Abs | Builtin::Sqrt | Builtin::Exp | Builtin::Ln => 1,
             Builtin::Div | Builtin::Mod => 2,
+            other => other.signature().map_or(0, |s| s.args.len()),
         }
     }
 
@@ -1641,7 +1748,53 @@ fn saturated_builtin(
             };
             type_int_division(which, a, b, head_span)
         }
+        _ => {
+            let Some(sig) = which.signature() else {
+                unreachable!("every other primitive has a fixed signature");
+            };
+            type_fixed(which, &sig, applied, head_span)
+        }
     }
+}
+
+/// A `calendar` or `unicode` primitive (ADR 0061): each argument a single
+/// value of its slot's domain, the markers lifting as for an operator
+/// (decision 3), and `!` added where the data can make it undefined.
+fn type_fixed(
+    which: Builtin,
+    sig: &Signature,
+    applied: &[BuiltinArg],
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    let mut opt = Optionality::new(false, sig.undefined);
+    for (want, arg) in sig.args.iter().zip(applied) {
+        let BuiltinArg::Ty(ty) = arg else {
+            unreachable!("no combiner slot");
+        };
+        let (domain, arg_opt, _) = math_operand(which, ty, span)?;
+        if domain != *want {
+            let wanted: Vec<String> = sig
+                .args
+                .iter()
+                .map(|d| format!("`{}`", domain_name(d)))
+                .collect();
+            return Err(vec![TypeError::new(
+                format!(
+                    "`{}` takes {}, found `{}`",
+                    which.surface(),
+                    wanted.join(" and "),
+                    domain_name(&domain)
+                ),
+                span,
+            )]);
+        }
+        opt = opt.join(arg_opt);
+    }
+    Ok(Ty::Value {
+        domain: sig.result.clone(),
+        opt,
+        facts: sig.facts,
+    })
 }
 
 /// The scalar argument of a `math` primitive: its domain, markers, and
@@ -4013,7 +4166,7 @@ mod tests {
     /// fixtures reading as a user would write them.
     fn test_ambient() -> Ambient {
         let mut ambient = intrinsics();
-        for name in ["bag", "series", "stats", "math"] {
+        for name in ["bag", "series", "stats", "math", "calendar", "unicode"] {
             let env = crate::modules::bundled(name)
                 .expect("bundled")
                 .as_ref()
@@ -5449,6 +5602,47 @@ mod tests {
                 .any(|e| e.message.contains("expects a single value")),
             "{errs:?}"
         );
+    }
+
+    // ADR 0061.  `r.at` is a `date`, `r.note` a `text?`, `r.size` an `int`.
+
+    #[test]
+    fn calendar_and_unicode_functions_type_by_their_signatures() {
+        use ColumnType::{Bool, Date, Int, Real, Text};
+        let row = row_ctx();
+        for (src, want) in [
+            ("calendar.year r.at", (Int, "")),
+            ("calendar.weekday r.at", (Int, "")),
+            ("calendar.day_of_year r.at", (Int, "")),
+            ("calendar.add_days r.size r.at", (Date, "")),
+            ("calendar.add_months 1 r.at", (Date, "")),
+            // A month is at least 1, so it divides plainly.
+            ("1.0 / cast[real] (calendar.month r.at)", (Real, "")),
+            // Markers lift.
+            ("unicode.lower r.note", (Text, "?")),
+            ("unicode.contains \"x\" r.note", (Bool, "?")),
+            ("unicode.byte_length r.note", (Int, "?")),
+            ("unicode.trim (unicode.upper \"a\")", (Text, "")),
+        ] {
+            assert_eq!(markers(&row, src), want, "{src}");
+        }
+        for (src, needle) in [
+            (
+                "calendar.year r.size",
+                "`calendar.year` takes `date`, found `int`",
+            ),
+            (
+                "calendar.date_in \"UTC\" r.at",
+                "takes `text` and `instant`",
+            ),
+            ("unicode.lower r.size", "`unicode.lower` takes `text`"),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
     }
 
     // ADR 0060.  `r.size` is an `int`, `r.peak` a `real?`.

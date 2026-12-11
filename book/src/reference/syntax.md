@@ -186,6 +186,22 @@ A module is used after `import`, and its members are written
 | `div`, `mod` | floor division of `int`s and its remainder |
 | `close_abs tol`, `close_rel r` | closeness of two values |
 
+**`calendar`** is functions on dates: `calendar.year d`.
+
+| | |
+|---|---|
+| `year`, `month`, `day`, `weekday`, `day_of_year` | parts of a `date`; Monday is `1` |
+| `add_days n`, `add_months n` | move a `date`; months clamp to the last day |
+| `date_in zone` | the `date` of an `instant` in an IANA zone |
+
+**`unicode`** is functions on text: `unicode.lower s`.
+
+| | |
+|---|---|
+| `lower`, `upper`, `trim` | |
+| `contains x`, `starts_with x`, `ends_with x` | whether the text has `x` |
+| `byte_length`, `code_points` | lengths in UTF-8 bytes and in code points |
+
 **`series`** computes one value per row of a bag, in an order:
 `series.cumsum (|r| r.x) (|r| r.at) b`, where the first function reads
 the value and the second reads what to order by.
@@ -213,7 +229,9 @@ scan `>>` (|r| r.x) (|r| r.at) b
 ```
 
 See [Descriptive statistics](../transforming/statistics.md),
-[Functions on numbers](../transforming/math.md), and
+[Functions on numbers](../transforming/math.md),
+[Functions on dates](../transforming/calendar.md),
+[Functions on text](../transforming/text.md), and
 [Views](../transforming/views.md).
 
 ## Running a program

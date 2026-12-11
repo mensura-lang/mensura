@@ -251,7 +251,9 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             };
             return Ok(RtVal::Bag(eval_mapped(scope, mapper, bag)?));
         }
-        "__abs" | "__sqrt" | "__exp" | "__ln" | "__div" | "__mod" => {
+        // A bundled module's primitive (ADR 0061): only those have
+        // reserved names.
+        name if mensura_syntax::is_reserved(name) => {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
                 values.push(eval_value(scope, arg)?);
@@ -273,13 +275,19 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
     internal(format!("`{name}` applied to an unsupported value"))
 }
 
-/// A `math` primitive (ADR 0061) on evaluated arguments.  The markers
-/// lift as for an operator, an unrepresentable argument first (ADR 0060),
-/// then a failed one, then a missing one; the numbers follow the shared
-/// semantics of `mensura_types::math`, so a const and a computed value
-/// agree.
+/// A `math`, `calendar`, or `unicode` primitive (ADR 0061) on evaluated
+/// arguments.  The markers lift as for an operator, an unrepresentable
+/// argument first (ADR 0060), then a failed one, then a missing one; the
+/// values follow the shared semantics of `mensura_types`, so a const and a
+/// computed value agree.
 fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
     use mensura_types::math::{self, Outcome};
+    use mensura_types::{calendar, text};
+    let date = |o: Outcome<String>| match o {
+        Outcome::Value(d) => Value::Date(d),
+        Outcome::Undefined(_) => Value::Invalid,
+        Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
+    };
     if let Some(v) = args.iter().find(|v| matches!(v, Value::Unrepresentable(_))) {
         return Ok(v.clone());
     }
@@ -307,7 +315,59 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         ("__ln", [Value::Real(x)]) => real(math::ln(*x)),
         ("__div", [Value::Int(a), Value::Int(b)]) => int(math::div(*a, *b)),
         ("__mod", [Value::Int(a), Value::Int(b)]) => int(math::modulo(*a, *b)),
+        ("__year" | "__month" | "__day", [Value::Date(d)]) => {
+            let (y, m, dd) = calendar::parts(d).map_err(EvalError::from)?;
+            Value::Int(match name {
+                "__year" => y,
+                "__month" => m,
+                _ => dd,
+            })
+        }
+        ("__add_days", [Value::Int(n), Value::Date(d)]) => {
+            date(calendar::add_days(*n, d).map_err(EvalError::from)?)
+        }
+        ("__add_months", [Value::Int(n), Value::Date(d)]) => {
+            date(calendar::add_months(*n, d).map_err(EvalError::from)?)
+        }
+        ("__date_in", [Value::Text(zone), Value::Instant(t)]) => date_in(zone, t)?,
+        ("__lower", [Value::Text(x)]) => Value::Text(text::lower(x)),
+        ("__upper", [Value::Text(x)]) => Value::Text(text::upper(x)),
+        ("__trim", [Value::Text(x)]) => Value::Text(text::trim(x)),
+        ("__contains", [Value::Text(n), Value::Text(x)]) => Value::Bool(text::contains(n, x)),
+        ("__starts_with", [Value::Text(n), Value::Text(x)]) => Value::Bool(text::starts_with(n, x)),
+        ("__ends_with", [Value::Text(n), Value::Text(x)]) => Value::Bool(text::ends_with(n, x)),
+        ("__byte_length", [Value::Text(x)]) => Value::Int(text::byte_length(x)),
+        ("__code_points", [Value::Text(x)]) => Value::Int(text::code_points(x)),
         _ => return internal(format!("`{name}` applied to values the checker rejects")),
+    })
+}
+
+/// `calendar.date_in zone t` (ADR 0061 decision 8): the civil date at `t`
+/// in an IANA zone.  The zone comes from the database bundled with the
+/// toolchain (`jiff-tzdb`), never the machine's, so the answer is the same
+/// everywhere; an unknown zone is invalid, and a date outside years
+/// 0001-9999 unrepresentable.
+fn date_in(zone: &str, instant: &str) -> Result<Value, EvalError> {
+    let Some((canonical, tzif)) = jiff_tzdb::get(zone) else {
+        return Ok(Value::Invalid);
+    };
+    let tz = jiff::tz::TimeZone::tzif(canonical, tzif).map_err(|e| {
+        EvalError::from(format!("the bundled zone `{canonical}` is unreadable: {e}"))
+    })?;
+    let ms = mensura_syntax::temporal::instant_to_ms(instant).map_err(EvalError::from)?;
+    let ts = jiff::Timestamp::from_millisecond(ms)
+        .map_err(|e| EvalError::from(format!("instant out of range: {e}")))?;
+    let civil = tz.to_datetime(ts).date();
+    let (y, m, d) = (
+        i64::from(civil.year()),
+        i64::from(civil.month()),
+        i64::from(civil.day()),
+    );
+    Ok(match mensura_syntax::temporal::civil_date(y, m, d) {
+        Some(s) => Value::Date(s),
+        None => Value::unrepresentable(
+            "`calendar.date_in` leaves the representable dates (years 0001-9999)",
+        ),
     })
 }
 

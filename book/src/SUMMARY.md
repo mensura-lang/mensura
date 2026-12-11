@@ -28,6 +28,8 @@
 - [Missing and invalid values](transforming/missing-and-invalid.md)
 - [Descriptive statistics](transforming/statistics.md)
 - [Functions on numbers](transforming/math.md)
+- [Functions on dates](transforming/calendar.md)
+- [Functions on text](transforming/text.md)
 - [Reshaping rows with flat_map](transforming/flat-map.md)
 - [Pivoting and unpivoting](transforming/pivot.md)
 

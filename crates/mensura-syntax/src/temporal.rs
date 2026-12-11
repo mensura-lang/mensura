@@ -206,6 +206,51 @@ pub fn ms_to_instant(ms: i64) -> Result<String, String> {
     ))
 }
 
+/// The year, month, and day of a *canonical* date (`YYYY-MM-DD`, as
+/// storage holds it).
+pub fn date_parts(s: &str) -> Result<(i64, i64, i64), String> {
+    let b = s.as_bytes();
+    let bad = || format!("`{s}` is not a normalized date (`YYYY-MM-DD`)");
+    let year = num(b, 0, 4).map_err(|()| bad())?;
+    let month = num(b, 5, 2).map_err(|()| bad())?;
+    let day = num(b, 8, 2).map_err(|()| bad())?;
+    if lit(b, 4, b'-').and_then(|()| lit(b, 7, b'-')).is_err() || b.len() != 10 {
+        return Err(bad());
+    }
+    check_civil_date(year, month, day).map_err(|_| bad())?;
+    Ok((year, month, day))
+}
+
+/// The canonical text of a civil date, or `None` outside the representable
+/// years 0001-9999 (ADR 0036 decision 6).  The day must exist in its month.
+pub fn civil_date(year: i64, month: i64, day: i64) -> Option<String> {
+    check_civil_date(year, month, day).ok()?;
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// Days since the Unix epoch of a canonical date.
+pub fn date_to_days(s: &str) -> Result<i64, String> {
+    let (y, m, d) = date_parts(s)?;
+    Ok(days_from_civil(y, m, d))
+}
+
+/// The canonical date `days` after the Unix epoch, or `None` outside the
+/// representable years.
+pub fn days_to_date(days: i64) -> Option<String> {
+    // Years 0001-9999 lie well inside this; beyond it the conversion's own
+    // arithmetic could overflow.
+    if !(-1_000_000..=4_000_000).contains(&days) {
+        return None;
+    }
+    let (y, m, d) = civil_from_days(days);
+    civil_date(y, m, d)
+}
+
+/// How many days `month` of `year` has.
+pub fn month_length(year: i64, month: i64) -> i64 {
+    days_in_month(year, month)
+}
+
 /// Read `n` ASCII digits at `at` as a number; `Err` on anything else.
 fn num(b: &[u8], at: usize, n: usize) -> Result<i64, ()> {
     let slice = b.get(at..at + n).ok_or(())?;
