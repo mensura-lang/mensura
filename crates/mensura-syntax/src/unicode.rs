@@ -6,15 +6,15 @@
 //! so the normalization tables and the general-category table are fixed in
 //! one place, at one Unicode version.
 
-use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// The Unicode version the toolchain pins (ADR 0054, decision 4): the
 /// version of both the normalization tables (`unicode-normalization`
-/// 0.1.24) and the general-category table (`unicode-general-category`
-/// 1.1.0).  The workspace `Cargo.toml` pins both crates exactly; a test
-/// below fails if either drifts from this constant.
-pub const UNICODE_VERSION: (u8, u8, u8) = (16, 0, 0);
+/// 0.1.26) and the general-category table (`unicode-properties` 0.1.5).
+/// The workspace `Cargo.toml` pins both crates exactly; a test below
+/// fails if either drifts from this constant.
+pub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);
 
 /// `s` in Normalization Form C.  Cheap on the common path: text the
 /// quick check proves NFC (all of ASCII, for one) is copied as is.
@@ -30,7 +30,7 @@ pub fn to_nfc(s: &str) -> String {
 /// category `Cn`, which includes the noncharacters.  Private-use code
 /// points are assigned (`Co`) and so are not unassigned.
 pub fn is_unassigned(c: char) -> bool {
-    get_general_category(c) == GeneralCategory::Unassigned
+    c.general_category() == GeneralCategory::Unassigned
 }
 
 /// The first code point of `s` unassigned in the pinned Unicode version.
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn both_tables_implement_the_pinned_unicode_version() {
         assert_eq!(unicode_normalization::UNICODE_VERSION, UNICODE_VERSION);
-        let (ma, mi, pa) = unicode_general_category::UNICODE_VERSION;
+        let (ma, mi, pa) = unicode_properties::UNICODE_VERSION;
         let (pma, pmi, ppa) = UNICODE_VERSION;
         assert_eq!((ma, mi, pa), (pma.into(), pmi.into(), ppa.into()));
     }
