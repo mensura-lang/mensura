@@ -1,11 +1,12 @@
-# 0060: Scalar operations in bundled modules: `math`, `calendar`, `unicode`
+# 0061: Scalar operations in bundled modules: `math`, `calendar`, `unicode`
 
 ## Status
 
 Proposed.  Issue #112.  Builds on ADR 0027 (bundled modules), ADR 0031
 (primitives as values, derived vocabulary as const bindings), ADR 0053
 (`cast`), ADR 0054 (NFC, the pinned Unicode version), ADR 0056 (the
-failure marker and the sign facts), and ADR 0057 (`format`).  Touches
+failure marker and the sign facts), ADR 0057 (`format`), and ADR 0060
+(undefined and unrepresentable results).  Touches
 `06-expressions.md`, `09-typing-reference.md`, `11-physical-units.md`,
 `expr_check`, the evaluator, the `stats` module, and
 `formal/Mensura/Expr/Sign.lean`.
@@ -40,15 +41,16 @@ Every function lifts `?` and `!` on each argument as an operator does
 (ADR 0039, ADR 0056 decision 2), and narrowing (ADR 0059) applies to
 its arguments as to any expression.
 
-### 4.  Failure: undefined is `!`, unrepresentable is an error
+### 4.  Failure follows ADR 0060
 
 - An operation the data can make **undefined** returns `!`, unless a
   sign fact rules the case out (ADR 0056 decisions 6 and 7): `sqrt` of
   a negative, `ln` of a non-positive, `div` and `mod` by zero, an
   unknown zone.
-- A result that exists but **cannot be represented** stops evaluation
-  with an error naming it, as `int` and `real` overflow already do:
-  `exp` too large, a `date` past the representable range.
+- A result that exists but **cannot be represented** keeps the plain
+  type, as `int` and `real` overflow do: `exp` too large, a `date` past
+  the representable range.  A program handles it with `try`; otherwise
+  the output is dropped and reported.
 
 ### 5.  Dimensions follow the function
 

@@ -71,4 +71,4 @@ both rows.
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
-| 0060 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Proposed |
+| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Proposed |
