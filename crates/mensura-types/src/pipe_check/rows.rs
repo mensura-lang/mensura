@@ -142,8 +142,12 @@ fn row_collection(
         }
         ExprKind::If { cond, then, els } => {
             let mut errs = require_known_bool(ctx, cond);
-            let then_rc = row_collection(ctx, then, input);
-            let els_rc = row_collection(ctx, els, input);
+            // A forwarded row carries the narrowed fields, so a guarded
+            // column comes out total (ADR 0059 decision 4).
+            let then_ctx = ctx.narrowed(cond, true);
+            let els_ctx = ctx.narrowed(cond, false);
+            let then_rc = row_collection(then_ctx.as_ref().unwrap_or(ctx), then, input);
+            let els_rc = row_collection(els_ctx.as_ref().unwrap_or(ctx), els, input);
             let then_rc = match then_rc {
                 Ok(rc) => Some(rc),
                 Err(e) => {

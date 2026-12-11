@@ -120,4 +120,26 @@ theorem coalesce_coalesceOpt (a b : Option α) (d : α) :
     coalesce (coalesceOpt a b) d = coalesce a (coalesce b d) := by
   cases a <;> rfl
 
+/-! ## Narrowing (ADR 0059)
+
+`if x is missing then a else b` types `b` with `x : α`.  Its meaning is
+the dependent elimination of `Option`: the guarded branch receives the
+present value.  The table-level rule is the filter: rows kept where a
+cell is present have it present. -/
+
+/-- The narrowed conditional: the `else` branch is a function of the
+present value. -/
+def narrowIf (x : Option α) (a : β) (b : α → β) : β := x.elim a b
+
+/-- The narrowed conditional is the unnarrowed one, reading `x` only
+where the test is false. -/
+theorem narrowIf_eq (x : Option α) (a : β) (b : α → β) :
+    narrowIf x a b = if h : x.isSome then b (x.get h) else a := by
+  cases x <;> rfl
+
+/-- A filter on "the cell is present" keeps only rows where it is. -/
+theorem filter_isSome_present {ρ : Type*} (s : Multiset ρ) (c : ρ → Option α)
+    {r : ρ} (hr : r ∈ s.filter (fun r => (c r).isSome)) : ∃ v, c r = some v :=
+  Option.isSome_iff_exists.mp (Multiset.mem_filter.mp hr).2
+
 end Mensura.Expr

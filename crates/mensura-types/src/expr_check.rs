@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Marker, Span, UnOp, flatten_app};
+use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Marker, Presence, Span, UnOp, flatten_app};
 
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
@@ -762,6 +762,33 @@ impl Context {
         self.names.get(name)
     }
 
+    /// The context a branch guarded by `cond` types in: where `cond` is
+    /// `truth`, each path its facts name loses the tested marker
+    /// (ADR 0059).  Values are immutable and only the taken branch runs,
+    /// so nothing inside the branch can undo a fact.
+    pub fn narrowed(&self, cond: &Expr, truth: bool) -> Option<Context> {
+        let mut facts = Vec::new();
+        collect_facts(cond, truth, &mut facts);
+        if facts.is_empty() {
+            return None;
+        }
+        let mut names = self.names.clone();
+        for (path, test) in facts {
+            if let Some((head, rest)) = path.split_first()
+                && let Some(ty) = names.get_mut(*head)
+            {
+                narrow_at(ty, rest, test);
+            }
+        }
+        Some(Context {
+            names,
+            ambient: self.ambient.clone(),
+            fn_depth: self.fn_depth,
+            fiber_facts: self.fiber_facts.clone(),
+            foreign: self.foreign,
+        })
+    }
+
     /// The context a const function's body types in: the pristine ambient,
     /// the closure's definition-site names, then the bound parameters,
     /// innermost last (a parameter shadows a capture, both shadow the top
@@ -788,6 +815,61 @@ impl Context {
             // A module's body stays foreign however deeply it curries.
             foreign: self.foreign || closure.foreign,
         }
+    }
+}
+
+/// A path a state test narrows: a name, or member access on one
+/// (ADR 0059 decision 1).
+fn narrowable_path(e: &Expr) -> Option<Vec<&str>> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(vec![n.as_str()]),
+        ExprKind::Member(base, field) => {
+            let mut path = narrowable_path(base)?;
+            path.push(field.name.as_str());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// The facts `cond` establishes where it evaluates to `truth`
+/// (ADR 0059 decision 2).  `and` and `or` are strict, so each side is read
+/// on its own.
+fn collect_facts<'e>(cond: &'e Expr, truth: bool, out: &mut Vec<(Vec<&'e str>, Presence)>) {
+    match &cond.kind {
+        ExprKind::Presence(base, test) if !truth => {
+            if let Some(path) = narrowable_path(base) {
+                out.push((path, *test));
+            }
+        }
+        ExprKind::Unary(UnOp::Not, inner) => collect_facts(inner, !truth, out),
+        ExprKind::Binary(BinOp::And, a, b) if truth => {
+            collect_facts(a, true, out);
+            collect_facts(b, true, out);
+        }
+        ExprKind::Binary(BinOp::Or, a, b) if !truth => {
+            collect_facts(a, false, out);
+            collect_facts(b, false, out);
+        }
+        _ => {}
+    }
+}
+
+/// Remove the marker `test` checks from the value at `path` inside `ty`.
+fn narrow_at(ty: &mut Ty, path: &[&str], test: Presence) {
+    match (ty, path.split_first()) {
+        (Ty::Value { opt, .. }, None) => {
+            *opt = Optionality::new(
+                opt.may_be_missing() && test != Presence::Missing,
+                opt.may_fail() && test != Presence::Invalid,
+            );
+        }
+        (Ty::Record(fields), Some((head, rest))) => {
+            if let Some(field) = fields.get_mut(*head) {
+                narrow_at(field, rest, test);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3216,16 +3298,21 @@ fn type_if(
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
     let mut errs = require_bool(ctx, cond, "an `if` condition");
+    // Each branch types under the facts its guard establishes (ADR 0059).
+    let then_ctx = ctx.narrowed(cond, true);
+    let els_ctx = ctx.narrowed(cond, false);
+    let then_ctx = then_ctx.as_ref().unwrap_or(ctx);
+    let els_ctx = els_ctx.as_ref().unwrap_or(ctx);
     // A literal `missing` or `invalid` branch takes the other branch's
     // type (ADR 0056 decision 9).
     let literal = match (&then.kind, &els.kind) {
         (ExprKind::Marker(_), ExprKind::Marker(_)) => None,
-        (ExprKind::Marker(m), _) => Some((*m, els, then)),
-        (_, ExprKind::Marker(m)) => Some((*m, then, els)),
+        (ExprKind::Marker(m), _) => Some((*m, els, els_ctx, then)),
+        (_, ExprKind::Marker(m)) => Some((*m, then, then_ctx, els)),
         _ => None,
     };
-    if let Some((marker, typed, lit)) = literal {
-        let ty = collect_ty(type_expr(ctx, typed), &mut errs);
+    if let Some((marker, typed, typed_ctx, lit)) = literal {
+        let ty = collect_ty(type_expr(typed_ctx, typed), &mut errs);
         let Some(ty) = ty.filter(|_| errs.is_empty()) else {
             return Err(errs);
         };
@@ -3244,8 +3331,8 @@ fn type_if(
             )]),
         };
     }
-    let then_ty = collect_ty(type_expr(ctx, then), &mut errs);
-    let els_ty = collect_ty(type_expr(ctx, els), &mut errs);
+    let then_ty = collect_ty(type_expr(then_ctx, then), &mut errs);
+    let els_ty = collect_ty(type_expr(els_ctx, els), &mut errs);
     let (Some(then_ty), Some(els_ty)) = (then_ty, els_ty) else {
         return Err(errs);
     };
@@ -4719,6 +4806,71 @@ mod tests {
         ] {
             assert_eq!(markers(&ctx, &src), want, "{src}");
         }
+    }
+
+    // ADR 0059.  `r.peak` is a `real?` and `r.note` a `text?`.
+
+    #[test]
+    fn a_state_test_narrows_the_branch_it_guards() {
+        use ColumnType::{Int, Real};
+        let ctx = row_ctx();
+        let both = "cast[int!, exact] r.peak";
+        for (src, want) in [
+            // Decisions 2 and 3: the guarded branch loses the marker.
+            ("if r.peak is missing then 0.0 else r.peak", (Real, "")),
+            (
+                "if not (r.peak is missing) then r.peak else 0.0",
+                (Real, ""),
+            ),
+            (
+                "if not (r.peak is missing) and not (r.note is missing) \
+                 then r.peak else 0.0",
+                (Real, ""),
+            ),
+            (
+                "if r.note is missing or r.peak is missing then 0.0 else r.peak",
+                (Real, ""),
+            ),
+            ("if r.peak is missing then r.peak else 0.0", (Real, "?")),
+            (
+                "if r.peak is missing or r.flag then 0.0 else r.peak",
+                (Real, ""),
+            ),
+            // Only the facts a condition establishes: neither side of an
+            // `or` holds where it is true, nor of an `and` where it is false.
+            (
+                "if r.peak is missing or r.flag then r.peak else 0.0",
+                (Real, "?"),
+            ),
+            (
+                "if not (r.peak is missing) and r.flag then 0.0 else r.peak",
+                (Real, "?"),
+            ),
+            // `??` carries no fact.
+            (
+                "if (r.peak > 0.0) ?? false then r.peak else 0.0",
+                (Real, "?"),
+            ),
+            // A computed expression has no path to narrow.
+            (
+                "if (r.peak + 1.0) is missing then 0.0 else r.peak",
+                (Real, "?"),
+            ),
+            // Each test removes its own marker.
+            (
+                &format!("if ({both}) is missing then 0 else {both}"),
+                (Int, "?!"),
+            ),
+            ("if r.peak is invalid then 0.0 else r.peak", (Real, "?")),
+        ] {
+            assert_eq!(markers(&ctx, src), want, "{src}");
+        }
+        // A narrowed value meets a decision boundary.
+        ty_of(
+            &ctx,
+            "if r.peak is missing then 0 else if r.peak > 1.0 then 1 else 2",
+        )
+        .expect("narrowed comparison is a total condition");
     }
 
     #[test]

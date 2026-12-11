@@ -50,7 +50,7 @@ both rows.
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
 | 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
-| 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries and `is known` is removed per 0056 |
+| 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries and `is known` is removed per 0056; narrowing per 0059 |
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
@@ -70,3 +70,4 @@ both rows.
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted, marker implemented, division and `stats` pending; record `parse` per 0057 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
+| 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |

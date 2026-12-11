@@ -357,10 +357,11 @@ view reading_rate {
        )
 }
 
-// A boundary discharge (ADR 0039 decision 3): a comparison over an optional
-// column is an optional boolean, and a filter must state the absent-row
-// policy in the program.  `?? false` keeps each machine's first reading out
-// of the warming set, which is the honest policy: no predecessor, no claim.
+// A comparison over an optional column is an optional boolean, so a filter
+// states the absent-row policy (ADR 0039 decision 3).  Here the policy is
+// the first branch: each machine's first reading has no predecessor and is
+// dropped.  The test narrows `r.previous` in the `else` branch (ADR 0059),
+// so the comparison is total and the view's `previous` column is too.
 view warming {
   readings
     |> demote taken_at
@@ -369,7 +370,9 @@ view warming {
          .temp     = b.temperature,
          .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b
        )
-    |> flat_map |_, r| if (r.temp > r.previous) ?? false then r else ()
+    |> flat_map |_, r|
+         if r.previous is missing then ()
+         else if r.temp > r.previous then r else ()
 }
 
 // Reducing folds each machine's readings, which is silently wrong on a

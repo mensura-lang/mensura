@@ -168,9 +168,8 @@ a known boolean, and the two branches must have the same type, which is the
 type of the whole expression.  Both branches are always present; there is no
 `else`-less form.  It is an ordinary value, so it nests anywhere an expression
 is expected, including a field value, `(.flag = if r.hot then 1 else 0)`, and
-a `flat_map` body, where `if c then r else ()` keeps or drops the row.  The
-conditional is the introduction site for the deferred narrowing by a state
-test.
+a `flat_map` body, where `if c then r else ()` keeps or drops the row.  Each
+branch is typed under the facts the condition establishes for it (below).
 
 ## Operators and precedence
 
@@ -479,10 +478,17 @@ Each asks about one state: a failed value is not missing and a missing
 one is not invalid, so a value that is neither is an ordinary value, and
 "present" is written `not (x is missing)`.
 
-Neither test narrows: the guarded branch still sees the marked type,
-because flow-sensitive narrowing is deferred (ADR 0039
-alternative 4; `??` and `!!` subsume the common cases and are
-forward-compatible with it).  The discharges are `??` and `!!`, above.
+A test **narrows** the branch it guards
+(`docs/decisions/0059-narrowing.md`).  When the tested expression is a
+path (a name or a field path at any depth), the branch where the test is
+false sees the path without the tested marker: in
+`if r.previous is missing then a else b`, `b` sees `r.previous : real`.
+`not` swaps the branches, `a and b` narrows the `then` branch by the facts
+of both sides, and `a or b` the `else` branch.  Any other condition, `??`
+included, carries no fact, and a computed expression is not narrowed.  A
+`flat_map` body that forwards `r` from a narrowed branch outputs the
+narrowed columns as total.  The discharges for a default are `??` and
+`!!`, above.
 
 A *row* (an entity) being absent is a different thing: it is the key
 having no rows at all (`card 0`), "not sampled."  A value-scoped

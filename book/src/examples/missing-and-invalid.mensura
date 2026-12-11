@@ -35,3 +35,13 @@ view whole_only {
          if (cast[int!, exact] r.level) is invalid then ()
          else (.level = cast[int!, exact] r.level !! 0)
 }
+
+view rising {
+  // Keep the rows that rose since the previous reading.  Past the test,
+  // `previous` is present: the comparison needs no default, and the
+  // output's `previous` column is not optional.
+  readings
+    |> flat_map |_, r|
+         if r.previous is missing then ()
+         else if r.level > r.previous then r else ()
+}

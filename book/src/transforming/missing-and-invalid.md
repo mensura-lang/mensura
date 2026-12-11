@@ -66,9 +66,21 @@ missing themselves.  Each asks about one state: an invalid value is not
 missing, and a missing value is not invalid.  A value that is present is
 `not (x is missing)`.
 
-A test does not change the type of `x` in the branch it guards.  After
-`if x is invalid then ... else ...`, the `else` branch still sees a value
-that may be invalid, and still discharges it with `!!`, as `whole_only`
+A test on a name or a field, such as `r.previous`, removes the marker in
+the branch it guards.  In `if r.previous is missing then a else b`, `b`
+sees `r.previous` as present, so it can compare it without a default.
+`not` swaps the branches, `and` combines what both sides establish in
+the `then` branch, and `or` does the same in the `else` branch:
+`if x is missing or y is missing then a else b` sees both present in `b`.
+Any other condition, `(x > y) ?? false` included, removes nothing.
+
+A row forwarded past the test keeps the narrowed field, so the output
+column is not optional: `rising` in the example drops the rows without a
+`previous` and its `previous` column is total.
+
+A test on a computed value removes nothing, since there is no name to
+narrow.  After `if (cast[int!, exact] r.level) is invalid then ...`, the
+`else` branch still casts again and discharges with `!!`, as `whole_only`
 does in the example.
 
 ## Where a marker must be gone

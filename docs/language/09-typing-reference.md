@@ -638,10 +638,21 @@ missing one makes it missing: failure wins.
 
 `is missing` and `is invalid` apply to values only, lifted results
 included, and return a *total* boolean.  Each tests one state, so a
-failed value is not missing and a missing one is not invalid.  They do
-**not** narrow: flow-sensitive narrowing is deferred (ADR 0039
-alternative 4).  The way to remove a marker is its discharge, and each
-discharge removes its own marker only:
+failed value is not missing and a missing one is not invalid.  A test on
+a path narrows the branch it guards (ADR 0059): with `T(c)` and `F(c)` the
+facts `c` establishes where it is true and false (`p is missing` gives
+`F = {p without ?}`, `p is invalid` gives `F = {p without !}`, `not`
+swaps them, `and` unions the `T`s, `or` unions the `F`s, anything else
+gives none),
+
+```
+Gamma |- c : bool    Gamma, T(c) |- a : U    Gamma, F(c) |- b : U
+------------------------------------------------------------------ (If)
+Gamma |- if c then a else b : U
+```
+
+Outside a guarded branch, the way to remove a marker is its discharge,
+and each discharge removes its own marker only:
 
 ```
 Gamma |- e : T[m1, f1]    Gamma |- d : T[m2, f2]
