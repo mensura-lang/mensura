@@ -250,17 +250,52 @@ pub enum Builtin {
     /// `try : T -> T!` (ADR 0060 decision 2): an unrepresentable result
     /// anywhere in the evaluation of its argument is a failed value.
     Try,
+    /// The `math` module's primitives (ADR 0061 decision 7).  Private:
+    /// only a bundled module's body can name them ([`Builtin::is_private`]),
+    /// so a program reaches them as `math.abs` and the rest.
+    Abs,
+    Sqrt,
+    Exp,
+    Ln,
+    Div,
+    Mod,
 }
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 5] = [
+    pub const ALL: [Builtin; 11] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
         Builtin::Map,
         Builtin::Try,
+        Builtin::Abs,
+        Builtin::Sqrt,
+        Builtin::Exp,
+        Builtin::Ln,
+        Builtin::Div,
+        Builtin::Mod,
     ];
+
+    /// Whether only a bundled module's source may name this primitive
+    /// (ADR 0061 decision 1).  A program's own name lookup does not see it.
+    pub fn is_private(self) -> bool {
+        self.surface() != self.name()
+    }
+
+    /// The spelling a program uses, for diagnostics: the module member
+    /// for a private primitive.
+    pub fn surface(self) -> &'static str {
+        match self {
+            Builtin::Abs => "math.abs",
+            Builtin::Sqrt => "math.sqrt",
+            Builtin::Exp => "math.exp",
+            Builtin::Ln => "math.ln",
+            Builtin::Div => "math.div",
+            Builtin::Mod => "math.mod",
+            other => other.name(),
+        }
+    }
 
     /// The surface spelling, for diagnostics and for the initial environment.
     pub fn name(self) -> &'static str {
@@ -270,6 +305,12 @@ impl Builtin {
             Builtin::Prescan => "prescan",
             Builtin::Map => "map",
             Builtin::Try => "try",
+            Builtin::Abs => "prim_abs",
+            Builtin::Sqrt => "prim_sqrt",
+            Builtin::Exp => "prim_exp",
+            Builtin::Ln => "prim_ln",
+            Builtin::Div => "prim_div",
+            Builtin::Mod => "prim_mod",
         }
     }
 
@@ -283,7 +324,8 @@ impl Builtin {
             Builtin::Scan | Builtin::Prescan => 4,
             // mapper, bag
             Builtin::Map => 2,
-            Builtin::Try => 1,
+            Builtin::Try | Builtin::Abs | Builtin::Sqrt | Builtin::Exp | Builtin::Ln => 1,
+            Builtin::Div | Builtin::Mod => 2,
         }
     }
 
@@ -296,7 +338,7 @@ impl Builtin {
     pub fn combiner_slot(self) -> Option<usize> {
         match self {
             Builtin::Fold | Builtin::Scan | Builtin::Prescan => Some(0),
-            Builtin::Map | Builtin::Try => None,
+            _ => None,
         }
     }
 
@@ -546,9 +588,9 @@ impl CombinerRow {
         match which {
             Builtin::Fold => self.folds,
             Builtin::Scan | Builtin::Prescan => self.scans,
-            // `map` and `try` have no combiner slot, so the question does
-            // not arise.
-            Builtin::Map | Builtin::Try => false,
+            // The others have no combiner slot, so the question does not
+            // arise.
+            _ => false,
         }
     }
 }
@@ -837,8 +879,14 @@ impl Context {
         }
     }
 
+    /// A name in scope.  A private primitive is in scope only inside a
+    /// bundled module's body (ADR 0061 decision 1), so to a program it is
+    /// an unknown name.
     pub fn lookup(&self, name: &str) -> Option<&Ty> {
-        self.names.get(name)
+        match self.names.get(name) {
+            Some(Ty::Builtin(p)) if p.which.is_private() && !self.foreign => None,
+            found => found,
+        }
     }
 
     /// The context a branch guarded by `cond` types in: where `cond` is
@@ -1580,7 +1628,164 @@ fn saturated_builtin(
             };
             type_try(arg, head_span)
         }
+        Builtin::Abs | Builtin::Sqrt | Builtin::Exp | Builtin::Ln => {
+            let [BuiltinArg::Ty(arg)] = applied else {
+                return Err(vec![TypeError::new(
+                    format!("`{}` expects one value", which.surface()),
+                    head_span,
+                )]);
+            };
+            type_math_unary(which, arg, head_span)
+        }
+        Builtin::Div | Builtin::Mod => {
+            let [BuiltinArg::Ty(a), BuiltinArg::Ty(b)] = applied else {
+                return Err(vec![TypeError::new(
+                    format!("`{}` expects two values", which.surface()),
+                    head_span,
+                )]);
+            };
+            type_int_division(which, a, b, head_span)
+        }
     }
+}
+
+/// The scalar argument of a `math` primitive: its domain, markers, and
+/// facts.  A bag or a row is an error: the functions lift over `?` and `!`
+/// as operators do (ADR 0061 decision 3), never over a bag.
+fn math_operand(
+    which: Builtin,
+    arg: &Ty,
+    span: Span,
+) -> Result<(ColumnType, Optionality, Facts), Vec<TypeError>> {
+    match arg {
+        Ty::Value { domain, opt, facts } => Ok((domain.clone(), *opt, *facts)),
+        other => Err(vec![TypeError::new(
+            format!(
+                "`{}` expects a single value, found {}",
+                which.surface(),
+                describe_ty(other)
+            ),
+            span,
+        )]),
+    }
+}
+
+/// `math.abs`, `math.sqrt`, `math.exp`, `math.ln` (ADR 0061 decisions 4, 5
+/// and 7).  An operation the data can make undefined adds `!` unless a sign
+/// fact rules the case out; an unrepresentable result (`exp` too large,
+/// `abs` of the least `int`) keeps the plain type (ADR 0060).  The facts of
+/// the result are proved in `formal/Mensura/Expr/Sign.lean`.
+fn type_math_unary(which: Builtin, arg: &Ty, span: Span) -> Result<Ty, Vec<TypeError>> {
+    let (domain, opt, facts) = math_operand(which, arg, span)?;
+    let name = which.surface();
+    let real_only = |what: &str| {
+        Err(vec![TypeError::new(
+            format!("`{name}` takes {what}, found `{}`", domain_name(&domain)),
+            span,
+        )])
+    };
+    let (domain, undefined, facts) = match (which, &domain) {
+        // Exact on every value, so it keeps non-zero and one.
+        (Builtin::Abs, ColumnType::Int | ColumnType::Real | ColumnType::Quantity(_)) => (
+            domain.clone(),
+            false,
+            Facts {
+                nonzero: facts.nonzero,
+                nonneg: true,
+                one: facts.one,
+            },
+        ),
+        (Builtin::Abs, _) => return real_only("an `int`, a `real`, or a quantity"),
+        (Builtin::Sqrt, ColumnType::Real) => (ColumnType::Real, !facts.nonneg, sqrt_facts(facts)),
+        (Builtin::Sqrt, ColumnType::Quantity(dim)) => match dim.sqrt() {
+            Some(half) => (half.applied(), !facts.nonneg, sqrt_facts(facts)),
+            None => {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "`{name}` of `{}` has no dimension: every exponent must \
+                         be even, as in an area",
+                        domain_name(&domain)
+                    ),
+                    span,
+                )]);
+            }
+        },
+        (Builtin::Sqrt, ColumnType::Int) => {
+            return real_only("a `real` or a quantity (convert with `cast[real]`)");
+        }
+        (Builtin::Sqrt, _) => return real_only("a `real` or a quantity"),
+        // `exp` underflows to zero, so the result is only non-negative.
+        (Builtin::Exp, ColumnType::Real) => (
+            ColumnType::Real,
+            false,
+            Facts {
+                nonzero: false,
+                nonneg: true,
+                one: false,
+            },
+        ),
+        (Builtin::Ln, ColumnType::Real) => (
+            ColumnType::Real,
+            !(facts.nonneg && facts.nonzero),
+            Facts::NONE,
+        ),
+        (Builtin::Exp | Builtin::Ln, ColumnType::Quantity(_)) => {
+            return real_only("a dimensionless `real` (divide by a unit first)");
+        }
+        (Builtin::Exp | Builtin::Ln, ColumnType::Int) => {
+            return real_only("a `real` (convert with `cast[real]`)");
+        }
+        (Builtin::Exp | Builtin::Ln, _) => return real_only("a dimensionless `real`"),
+        _ => unreachable!("a unary `math` primitive"),
+    };
+    Ok(Ty::Value {
+        domain,
+        opt: opt.join(Optionality::new(false, undefined)),
+        facts,
+    })
+}
+
+/// A square root is non-negative; it is non-zero and one exactly when its
+/// operand is.
+fn sqrt_facts(facts: Facts) -> Facts {
+    Facts {
+        nonzero: facts.nonzero && facts.nonneg,
+        nonneg: true,
+        one: facts.one,
+    }
+}
+
+/// `math.div` and `math.mod` (ADR 0061 decision 7): floor division on
+/// `int`, undefined by a divisor not known to be non-zero.  `mod` by a
+/// positive divisor is non-negative.
+fn type_int_division(which: Builtin, a: &Ty, b: &Ty, span: Span) -> Result<Ty, Vec<TypeError>> {
+    let (da, oa, _) = math_operand(which, a, span)?;
+    let (db, ob, fb) = math_operand(which, b, span)?;
+    if da != ColumnType::Int || db != ColumnType::Int {
+        return Err(vec![TypeError::new(
+            format!(
+                "`{}` takes two `int`s, found `{}` and `{}`",
+                which.surface(),
+                domain_name(&da),
+                domain_name(&db)
+            ),
+            span,
+        )]);
+    }
+    let facts = if which == Builtin::Mod && fb.nonneg && fb.nonzero {
+        Facts {
+            nonzero: false,
+            nonneg: true,
+            one: false,
+        }
+    } else {
+        Facts::NONE
+    };
+    Ok(Ty::Value {
+        domain: ColumnType::Int,
+        opt: oa.join(ob).join(Optionality::new(false, !fb.nonzero)),
+        facts,
+    })
 }
 
 /// `try e : T!` (ADR 0060 decision 2): the argument's type with the
@@ -3813,7 +4018,7 @@ mod tests {
     /// fixtures reading as a user would write them.
     fn test_ambient() -> Ambient {
         let mut ambient = intrinsics();
-        for name in ["bag", "series", "stats"] {
+        for name in ["bag", "series", "stats", "math"] {
             let env = crate::modules::bundled(name)
                 .expect("bundled")
                 .as_ref()
@@ -5180,6 +5385,77 @@ mod tests {
         ] {
             assert_eq!(markers(&row, src).1, want, "{src}");
         }
+    }
+
+    // ADR 0061.  `r.size` is an `int`, `r.temperature` a `real`, `r.peak`
+    // a `real?`.
+
+    #[test]
+    fn math_functions_type_by_their_rows() {
+        use ColumnType::{Bool, Int, Quantity, Real};
+        let row = row_ctx();
+        let length = Quantity(Dimension::base("length").unwrap());
+        for (src, want) in [
+            // Undefined is `!` unless a sign fact rules it out.
+            ("math.sqrt r.temperature", (Real, "!")),
+            ("math.sqrt (r.temperature * r.temperature)", (Real, "")),
+            ("math.sqrt (math.abs r.temperature)", (Real, "")),
+            ("math.sqrt r.peak", (Real, "?!")),
+            ("math.ln r.temperature", (Real, "!")),
+            ("math.ln 2.0", (Real, "")),
+            ("math.div r.size r.size", (Int, "!")),
+            ("math.div r.size 2", (Int, "")),
+            ("math.mod r.size 7", (Int, "")),
+            // Too large is plain (ADR 0060).
+            ("math.exp r.temperature", (Real, "")),
+            ("math.abs r.size", (Int, "")),
+            // Dimensions follow the function.
+            (
+                "math.sqrt (r.temperature * r.temperature * meter * meter)",
+                (length.clone(), ""),
+            ),
+            ("math.abs (r.temperature * meter)", (length.clone(), "")),
+            ("math.sign (r.temperature * meter)", (Real, "")),
+            (
+                "math.close_abs (0.1 * meter) (r.temperature * meter) meter",
+                (Bool, ""),
+            ),
+            ("math.close_rel 0.01 r.temperature 1.0", (Bool, "")),
+            // The result facts: a root of a non-zero square is non-zero, an
+            // `exp` may underflow to zero, and `mod` by a positive divisor
+            // is non-negative.
+            ("1.0 / math.sqrt 4.0", (Real, "")),
+            ("1.0 / math.abs r.temperature", (Real, "!")),
+            ("1.0 / math.exp r.temperature", (Real, "!")),
+            ("math.sqrt (cast[real] (math.mod r.size 3))", (Real, "")),
+            ("math.sqrt (cast[real] (math.mod r.size (-3)))", (Real, "!")),
+        ] {
+            assert_eq!(markers(&row, src), want, "{src}");
+        }
+        for (src, needle) in [
+            (
+                "math.sqrt (r.temperature * meter)",
+                "every exponent must be even",
+            ),
+            ("math.sqrt r.size", "convert with `cast[real]`"),
+            ("math.exp (r.temperature * meter)", "dimensionless"),
+            ("math.div r.temperature 2.0", "takes two `int`s"),
+            ("math.abs r.note", "`math.abs` takes"),
+            // The primitives are the module's alone.
+            ("prim_sqrt", "unknown name `prim_sqrt`"),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+        let errs = ty_of(&bag_ctx(), "math.sqrt b.temperature").expect_err("a bag");
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("expects a single value")),
+            "{errs:?}"
+        );
     }
 
     // ADR 0060.  `r.size` is an `int`, `r.peak` a `real?`.

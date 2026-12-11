@@ -317,6 +317,19 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // shadowed by a binding a reader would mistake for it.  ADR 0060
         // adds `try`.
         const EXPR_BUILTINS: [&str; 7] = ["cast", "fold", "map", "scan", "prescan", "desc", "try"];
+        // A private primitive is looked up at a module function's call
+        // site (ADR 0061 decision 1), so a program's binding of its name
+        // would replace it inside `math`.
+        if crate::expr_check::Builtin::from_name(&name.name).is_some_and(|b| b.is_private()) {
+            errors.push(ResolveError::new(
+                format!(
+                    "`{}` is reserved for the bundled modules and cannot be declared",
+                    name.name
+                ),
+                name.span,
+            ));
+            continue;
+        }
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
                 format!(
@@ -401,7 +414,8 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
     let ascription = |ty: &TypeExpr| -> Result<ColumnType, ResolveError> {
         resolve_type(ty, units, enums, dim_aliases)
     };
-    let (const_values, const_errors) = eval_const_bindings(const_decls, &modules, &ascription);
+    let (const_values, const_errors) =
+        eval_const_bindings(const_decls, &modules, &ascription, false);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -2061,6 +2075,60 @@ mod tests {
             filter_condition(&program, 0),
             "((r.temperature > 350.0) and (r.distance > (2.0 * 1000.0)))"
         );
+    }
+
+    #[test]
+    fn math_folds_at_const_time_and_keeps_its_primitives() {
+        // ADR 0061: a const application computes, with the same rules.
+        let program = resolve_program(
+            r#"
+            import math
+            let side { math.sqrt (2.25 * meter * meter) }
+            let half { math.div 7 2 }
+            unit Machine { id: text }
+            store readings {
+              unit { Machine }
+              attr* { distance: length[real]  n: int }
+            }
+            view near {
+              readings |> flat_map |_, r|
+                if r.distance < side and r.n > half then r else ()
+            }
+        "#,
+        )
+        .expect("should resolve");
+        assert_eq!(
+            filter_condition(&program, 0),
+            "((r.distance < 1.5) and (r.n > 3))"
+        );
+        for (src, needle) in [
+            // A const expression is never failed or unrepresentable.
+            (
+                "import math\nlet bad { math.sqrt (-1.0) }",
+                "`math.sqrt` of a negative number",
+            ),
+            (
+                "import math\nlet bad { math.exp 1000.0 }",
+                "real overflow in `math.exp`",
+            ),
+            (
+                "import math\nlet bad { math.div 1 0 }",
+                "`math.div` by zero",
+            ),
+            (
+                "import math\nlet bad { math.sqrt (2.0 * meter) }",
+                "every exponent even",
+            ),
+            // The primitives are the module's alone.
+            ("let bad { prim_sqrt 4.0 }", "unknown name `prim_sqrt`"),
+            ("let prim_sqrt { 1.0 }", "reserved for the bundled modules"),
+        ] {
+            let errs = errors(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
     }
 
     #[test]

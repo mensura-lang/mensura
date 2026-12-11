@@ -7,6 +7,7 @@ use mensura_syntax::{BinOp, Expr, ExprKind};
 
 use crate::value::Value;
 
+use super::exact_sum::ExactSum;
 use super::scalar::{arithmetic, compare, eval_mapped, eval_scalar, mapper_elements};
 use super::{EvalError, RtVal, Scope, internal};
 
@@ -168,7 +169,7 @@ pub(super) fn eval_fold(
     };
     let mapped = eval_mapped(scope, mapper, bag)?;
     if raw == "+"
-        && let Some(sum) = int_sum(&mapped)
+        && let Some(sum) = int_sum(&mapped).or_else(|| real_sum(&mapped))
     {
         return Ok(RtVal::V(sum));
     }
@@ -199,6 +200,28 @@ fn int_sum(values: &[Value]) -> Option<Value> {
         }
     }
     Some(int_of(acc))
+}
+
+/// A `+` fold over `real` (ADR 0062): the exact sum, rounded once, so the
+/// result is the same under any order, split, or plan, and unrepresentable
+/// exactly when the rounded sum is.  `None` unless every value is a `real`.
+fn real_sum(values: &[Value]) -> Option<Value> {
+    let mut acc = ExactSum::new();
+    for v in values {
+        match v {
+            Value::Real(x) => acc.add(*x),
+            _ => return None,
+        }
+    }
+    Some(real_of(&acc))
+}
+
+/// An exact sum as a `real`, or unrepresentable beyond its range.
+fn real_of(acc: &ExactSum) -> Value {
+    match acc.round() {
+        Some(x) => Value::Real(x),
+        None => Value::unrepresentable("real overflow in `+`"),
+    }
 }
 
 /// An exact integer as an `int`, or unrepresentable outside its range.
@@ -321,6 +344,24 @@ pub(super) fn eval_scan(
             } else {
                 acc += i128::from(x);
                 out[row] = int_of(acc);
+            }
+        }
+        return Ok(RtVal::Bag(out));
+    }
+    // A `real` running sum is exact and rounded at each prefix (ADR 0062).
+    if raw == "+" && values.iter().all(|v| matches!(v, Value::Real(_))) {
+        let mut out = vec![Value::Missing; n];
+        let mut acc = ExactSum::new();
+        for &row in &perm {
+            let Value::Real(x) = values[row] else {
+                unreachable!("checked above");
+            };
+            if exclusive {
+                out[row] = real_of(&acc);
+                acc.add(x);
+            } else {
+                acc.add(x);
+                out[row] = real_of(&acc);
             }
         }
         return Ok(RtVal::Bag(out));

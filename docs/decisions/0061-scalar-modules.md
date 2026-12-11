@@ -2,7 +2,14 @@
 
 ## Status
 
-Proposed.  Issue #112.  Builds on ADR 0027 (bundled modules), ADR 0031
+Accepted.  `math` is implemented, with `stats` rewritten on it
+(decision 10); `calendar` and `unicode` come next.  Three refinements
+came with the implementation: the primitives are spelled `prim_abs` and
+so on, names a program cannot see or declare; a const expression
+computes a `math` call, a failure there being a diagnostic; and the
+facts table gains two rows, each proved in `Sign.lean`: `abs` and
+`sqrt` also keep exactly one, and `mod` by a positive divisor is
+non-negative.  Issue #112.  Builds on ADR 0027 (bundled modules), ADR 0031
 (primitives as values, derived vocabulary as const bindings), ADR 0053
 (`cast`), ADR 0054 (NFC, the pinned Unicode version), ADR 0056 (the
 failure marker and the sign facts), ADR 0057 (`format`), and ADR 0060

@@ -300,6 +300,22 @@ slowly and invisibly.  A result outside the representable range (years
 0001-9999) is likewise unrepresentable.  The extents that matter most are const expressions, so the M5
 windows slice moves their check to compile time (ADR 0030).
 
+### Scalar functions: `math` (ADR 0061)
+
+Functions on numbers live in the bundled `math` module, imported like
+any other: `math.abs`, `math.sqrt`, `math.exp`, `math.ln`, `math.div`
+and `math.mod` (floor division and its remainder, which has the
+divisor's sign), `math.sign`, and the closeness predicates
+`math.close_abs tol a b` and `math.close_rel r a b`.  They lift `?` and
+`!` like operators.  An undefined case is `!` unless a sign fact rules
+it out (`math.sqrt (x * x)` and `math.ln 2.0` are plain), and a result
+too large keeps the plain type, as `*` does.  Dimensions follow the
+function: the root of an area is a length.  `int / int` stays undefined,
+and rounding a `real` stays `cast[int, mode]`.  Closeness is never an
+equality: it is not transitive, so it is no key and no `lookup`
+criterion, and it has no default tolerance.  `09-typing-reference.md`
+section 5.6 tabulates the rules.
+
 ### Conversions: `cast` (ADR 0053)
 
 Typing is strict, with no implicit `int`/`real` coercion, so a

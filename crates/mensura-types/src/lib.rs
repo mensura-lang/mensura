@@ -8,6 +8,7 @@
 mod consts;
 pub mod expr_check;
 mod lower;
+pub mod math;
 pub mod model;
 mod modules;
 pub mod pipe_check;

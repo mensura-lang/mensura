@@ -55,6 +55,10 @@ pub struct Closure {
     /// so a parameter shadows a captured local (the `Name` lookup searches
     /// innermost-first).
     pub env: Vec<(String, ConstValue)>,
+    /// Whether the body came from a bundled module's source, which alone
+    /// may name a private primitive (ADR 0061 decision 1).  A closure
+    /// created while evaluating such a body inherits it.
+    pub foreign: bool,
 }
 
 impl ConstValue {
@@ -89,10 +93,10 @@ impl ConstValue {
             ConstValue::Closure(c) => Some(Ty::Fn(std::sync::Arc::new(TyClosure {
                 params: c.params.clone(),
                 body: c.body.clone(),
-                // A const declared in the file being checked; a module's
-                // members are marked foreign as they enter the ambient
-                // (`Ty::from_module`).
-                foreign: false,
+                // A module's members are also marked foreign as they enter
+                // the ambient (`Ty::from_module`); a closure a module body
+                // returned to the program (`math.div 7`) is foreign too.
+                foreign: c.foreign,
                 names: c
                     .env
                     .iter()
@@ -151,8 +155,10 @@ pub(crate) fn eval_const_bindings(
     decls: &[ConstDecl],
     modules: &BTreeMap<String, &'static ModuleEnv>,
     resolve_ascription: &dyn Fn(&TypeExpr) -> Result<ColumnType, ResolveError>,
+    foreign: bool,
 ) -> (BTreeMap<String, ConstValue>, Vec<ResolveError>) {
     let mut ev = Evaluator {
+        foreign,
         decls: decls
             .iter()
             .map(|d| (d.name.name.as_str(), d))
@@ -210,6 +216,7 @@ pub(crate) fn eval_const_expr(
     modules: &BTreeMap<String, &'static ModuleEnv>,
 ) -> Result<ConstValue, Vec<ResolveError>> {
     let mut ev = Evaluator {
+        foreign: false,
         decls: BTreeMap::new(),
         modules,
         done: consts.clone(),
@@ -287,6 +294,9 @@ struct Evaluator<'a> {
     /// Current function-application nesting depth; see [`MAX_APPLY_DEPTH`].
     depth: u32,
     errors: Vec<ResolveError>,
+    /// Whether the expression being evaluated came from a bundled module's
+    /// source; see [`Closure::foreign`].
+    foreign: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -402,7 +412,14 @@ impl<'a> Evaluator<'a> {
             ExprKind::Bool(b) => Some(ConstValue::Bool(*b)),
             ExprKind::Name(name) => match locals.iter().rev().find(|(n, _)| n == name) {
                 Some((_, v)) => Some(v.clone()),
-                None => self.value_of(name, e.span),
+                // A primitive named bare is its eta-expansion, as a partial
+                // application is: `let sqrt { prim_sqrt }` (ADR 0061).
+                None => match builtin_head(e) {
+                    Some(builtin) if self.foreign || !builtin.is_private() => {
+                        self.eta_expand_builtin(e, builtin, 0, locals)
+                    }
+                    _ => self.value_of(name, e.span),
+                },
             },
             ExprKind::Member(base, field) => self.member(base, field, locals),
             ExprKind::Block(block) => self.eval_block(block, locals),
@@ -443,6 +460,7 @@ impl<'a> Evaluator<'a> {
                     params: params.clone(),
                     body: (**body).clone(),
                     env: locals.clone(),
+                    foreign: self.foreign,
                 })))
             }
             ExprKind::App(..) => {
@@ -457,7 +475,12 @@ impl<'a> Evaluator<'a> {
                 // `reify`) then works unchanged, and the eta-expansion is
                 // sound because a builtin is a pure function of its
                 // arguments.
-                if let Some(builtin) = builtin_head(head) {
+                if let Some(builtin) = builtin_head(head)
+                    && (self.foreign || !builtin.is_private())
+                {
+                    if builtin.is_private() && args.len() == builtin.arity() {
+                        return self.eval_math(builtin, &args, e.span, locals);
+                    }
                     return self.eta_expand_builtin(e, builtin, args.len(), locals);
                 }
                 let mut f = self.eval_expr(head, locals)?;
@@ -554,6 +577,7 @@ impl<'a> Evaluator<'a> {
             params: vec![params[params.len() - 1].clone()],
             body,
             env: Vec::new(),
+            foreign: self.foreign,
         }));
         for p in params.iter().rev().skip(1) {
             let ConstValue::Closure(inner) = value else {
@@ -570,6 +594,7 @@ impl<'a> Evaluator<'a> {
                     span: spine.span,
                 },
                 env: Vec::new(),
+                foreign: self.foreign,
             }));
         }
         let ConstValue::Closure(outermost) = value else {
@@ -640,7 +665,10 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.depth += 1;
+        let outer = self.foreign;
+        self.foreign |= c.foreign;
         let result = self.eval_expr(&c.body, &mut env);
+        self.foreign = outer;
         self.depth -= 1;
         result
     }
@@ -857,6 +885,73 @@ impl<'a> Evaluator<'a> {
             return self.fail(format!("{reason} in a const expression"), lspan);
         }
         out
+    }
+
+    /// A saturated `math` primitive over constants (ADR 0061).  A const
+    /// expression has no `!` and no unrepresentable value, so either case
+    /// is a diagnostic here.
+    fn eval_math(
+        &mut self,
+        builtin: Builtin,
+        args: &[&Expr],
+        span: Span,
+        locals: &mut Vec<(String, ConstValue)>,
+    ) -> Option<ConstValue> {
+        use crate::math::{self, Outcome};
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.eval_expr(arg, locals)?);
+        }
+        let name = builtin.surface();
+        let real = |o: Outcome<f64>, dim: Dimension| match o {
+            Outcome::Value(m) => Outcome::Value(ConstValue::Real { magnitude: m, dim }),
+            Outcome::Undefined(r) => Outcome::Undefined(r),
+            Outcome::Unrepresentable(r) => Outcome::Unrepresentable(r),
+        };
+        let int = |o: Outcome<i64>| match o {
+            Outcome::Value(n) => Outcome::Value(ConstValue::Int(n)),
+            Outcome::Undefined(r) => Outcome::Undefined(r),
+            Outcome::Unrepresentable(r) => Outcome::Unrepresentable(r),
+        };
+        let outcome = match (builtin, values.as_slice()) {
+            (Builtin::Abs, [ConstValue::Int(n)]) => int(math::abs_int(*n)),
+            (Builtin::Abs, [ConstValue::Real { magnitude, dim }]) => {
+                Outcome::Value(ConstValue::Real {
+                    magnitude: math::abs_real(*magnitude),
+                    dim: *dim,
+                })
+            }
+            (Builtin::Sqrt, [ConstValue::Real { magnitude, dim }]) => match dim.sqrt() {
+                Some(half) => real(math::sqrt(*magnitude), half),
+                None => {
+                    return self.fail(
+                        format!("`{name}` of a quantity needs every exponent even"),
+                        span,
+                    );
+                }
+            },
+            (Builtin::Exp, [ConstValue::Real { magnitude, dim }]) if dim.is_dimensionless() => {
+                real(math::exp(*magnitude), *dim)
+            }
+            (Builtin::Ln, [ConstValue::Real { magnitude, dim }]) if dim.is_dimensionless() => {
+                real(math::ln(*magnitude), *dim)
+            }
+            (Builtin::Div, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::div(*a, *b)),
+            (Builtin::Mod, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::modulo(*a, *b)),
+            _ => {
+                let found: Vec<String> = values.iter().map(|v| v.describe()).collect();
+                return self.fail(
+                    format!("`{name}` is not defined on {}", found.join(" and ")),
+                    span,
+                );
+            }
+        };
+        match outcome {
+            Outcome::Value(v) => Some(v),
+            Outcome::Undefined(r) | Outcome::Unrepresentable(r) => {
+                self.fail(format!("{r} in a const expression"), span)
+            }
+        }
     }
 
     fn fail(&mut self, message: impl Into<String>, span: Span) -> Option<ConstValue> {

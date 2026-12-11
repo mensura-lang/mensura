@@ -1,0 +1,56 @@
+// The `math` standard library: scalar functions on numbers (ADR 0061).
+//
+// Six bindings are the toolchain's primitives, named here and only here: a
+// program cannot write `prim_sqrt`, and reaches each as `math.sqrt` (ADR 0061
+// decision 1).  The rest are definitions over them, readable below.
+//
+// Bundled with the toolchain: a bare `import math` resolves here and only
+// here (ADR 0027, Decision 6).  The oracle test in
+// `crates/mensura-types/src/modules.rs` (`math_matches_its_oracle`) pins the
+// exported names.
+//
+// Conventions, stated once because every binding follows them:
+//
+// - **Markers lift** as for an operator: a `real?` argument gives a `real?`
+//   result, a `real!` one a `real!` (ADR 0061 decision 3).
+// - **Undefined is `!`**: `sqrt` of a negative, `ln` of a number that is not
+//   positive, `div` and `mod` by zero, unless the checker knows the case
+//   cannot happen (a square, a count, a positive literal).
+// - **Too large is not `!`**: `exp` past the `real` range and `abs` of the
+//   least `int` keep the plain type, as `*` does; catch them with `try`
+//   (ADR 0060).
+// - **Dimensions follow the function**: `abs` keeps one, `sqrt` halves one
+//   whose exponents are all even (the root of an area is a length), and
+//   `exp` and `ln` take dimensionless values only.
+
+// The absolute value of an `int`, a `real`, or a quantity.
+let abs { prim_abs }
+
+// The square root, correctly rounded.
+let sqrt { prim_sqrt }
+
+// `e` raised to a dimensionless value, and the natural logarithm.
+let exp { prim_exp }
+let ln { prim_ln }
+
+// Floor division of `int`s and its remainder: `div a b` rounds toward
+// negative infinity, and `mod a b` has the divisor's sign, so
+// `div a b * b + mod a b == a` and `mod a b` is in `[0, b)` for a positive
+// `b`.  `int / int` stays undefined; round a `real` with `cast[int, mode]`.
+let div { prim_div }
+let mod { prim_mod }
+
+// `-1.0`, `0.0`, or `1.0`, of any quantity: comparing `x` with `-x` needs no
+// zero of `x`'s dimension.
+let sign { |x| if x < -x then -1.0 else if -x < x then 1.0 else 0.0 }
+
+// Closeness, a predicate only: it is not transitive, so it is never a key or
+// a `lookup` criterion.  There is no default tolerance.
+//
+// `close_abs tol a b`: within `tol`, which has the operands' dimension.
+let close_abs { |tol| |a| |b| prim_abs (a - b) <= tol }
+
+// `close_rel r a b`: within the fraction `r` of the larger magnitude.
+// Nothing is relatively close to zero but zero; `close_abs t a b or
+// close_rel r a b` is Python's `isclose`.
+let close_rel { |r| |a| |b| prim_abs (a - b) <= r * (prim_abs a >> prim_abs b) }

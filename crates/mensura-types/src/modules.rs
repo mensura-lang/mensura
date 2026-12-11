@@ -65,10 +65,15 @@ const SERIES_SOURCE: &str = include_str!("../stdlib/series.mensura");
 /// The oracle test in `stats_matches_its_oracle` pins each binding's name.
 const STATS_SOURCE: &str = include_str!("../stdlib/stats.mensura");
 
+/// The `math` standard library (ADR 0061): the scalar functions on numbers.
+/// Its six primitives are named only here (decision 1).  The oracle test in
+/// `math_matches_its_oracle` pins each binding's name and arity.
+const MATH_SOURCE: &str = include_str!("../stdlib/math.mensura");
+
 /// Every bundled module, for the "unknown module" diagnostic.  Kept beside
 /// [`bundled`] so a new module cannot be added without appearing in the
 /// suggestion.
-pub(crate) const BUNDLED_MODULES: [&str; 4] = ["si", "bag", "series", "stats"];
+pub(crate) const BUNDLED_MODULES: [&str; 5] = ["si", "bag", "series", "stats", "math"];
 
 /// Resolve a bundled module by name, memoized.  `None` means no bundled
 /// module has that name (the importer's "unknown module" case); `Err` is
@@ -78,11 +83,13 @@ pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<Strin
     static BAG: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static SERIES: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     static STATS: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
+    static MATH: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
     match name {
         "si" => Some(SI.get_or_init(|| load("si", SI_SOURCE))),
         "bag" => Some(BAG.get_or_init(|| load("bag", BAG_SOURCE))),
         "series" => Some(SERIES.get_or_init(|| load("series", SERIES_SOURCE))),
         "stats" => Some(STATS.get_or_init(|| load("stats", STATS_SOURCE))),
+        "math" => Some(MATH.get_or_init(|| load("math", MATH_SOURCE))),
         _ => None,
     }
 }
@@ -126,7 +133,7 @@ fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
         crate::resolve::resolve_type_builtin(ty)
     };
     let modules = BTreeMap::new();
-    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names);
+    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names, true);
     if errs.is_empty() {
         Ok(ModuleEnv { values })
     } else {
@@ -402,6 +409,47 @@ mod tests {
             ("median", 0),
             ("quantile", 1),
         ]
+    }
+
+    /// The arity of a function binding: its curried parameters.
+    fn arity_of(c: &crate::consts::Closure) -> usize {
+        let mut arity = 1;
+        let mut body = &c.body;
+        while let mensura_syntax::ExprKind::Lambda { body: inner, .. } = &body.kind {
+            arity += 1;
+            body = inner;
+        }
+        arity
+    }
+
+    #[test]
+    fn math_matches_its_oracle() {
+        let env = bundled("math")
+            .expect("math is bundled")
+            .as_ref()
+            .expect("math resolves cleanly");
+        let oracle = [
+            ("abs", 1),
+            ("sqrt", 1),
+            ("exp", 1),
+            ("ln", 1),
+            ("div", 2),
+            ("mod", 2),
+            ("sign", 1),
+            ("close_abs", 3),
+            ("close_rel", 3),
+        ];
+        for (name, arity) in oracle {
+            let Some(ConstValue::Closure(c)) = env.values.get(name) else {
+                panic!("math has no function binding `{name}`: stale oracle row");
+            };
+            assert_eq!(arity_of(c), arity, "`{name}`");
+        }
+        assert_eq!(
+            env.values.len(),
+            oracle.len(),
+            "a binding has no oracle row"
+        );
     }
 
     #[test]

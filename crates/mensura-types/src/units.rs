@@ -73,6 +73,16 @@ impl Dimension {
         Dimension(std::array::from_fn(|i| self.0[i].saturating_mul(n)))
     }
 
+    /// The square root: exponents halve, so every one must be even
+    /// (ADR 0061 decision 5); `None` otherwise.
+    pub fn sqrt(self) -> Option<Dimension> {
+        if self.0.iter().all(|e| e % 2 == 0) {
+            Some(Dimension(std::array::from_fn(|i| self.0[i] / 2)))
+        } else {
+            None
+        }
+    }
+
     /// This dimension applied to the `real` backing, as a column domain:
     /// the smart constructor that collapses the group identity to bare
     /// `real`, so [`ColumnType::Quantity`] never holds the dimensionless
