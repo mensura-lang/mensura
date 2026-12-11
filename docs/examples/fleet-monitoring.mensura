@@ -353,7 +353,8 @@ view reading_rate {
        )
     |> flat_map |_, r| (
          .at   = r.at,
-         .rate = (r.temp - r.previous) / (r.at - r.prev_at)
+         // Two readings at one instant leave the rate undefined.
+         .rate = (r.temp - r.previous) / (r.at - r.prev_at) !! missing
        )
 }
 

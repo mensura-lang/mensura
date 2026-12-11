@@ -634,10 +634,12 @@ the same row shape.  A ratio is the worked non-example:
 single combiner produced it, and filling its parts would compute
 `0 / 0.0`, so the column is optional and honestly absent.  Note the trap
 in the decomposed spelling: `.sum` and `.n` each fill with a *total*
-zero, so recombining them downstream divides zero by zero, an
-evaluation error on the first filled row, and ADR 0039's lifting cannot
-save what is not optional.  Compute the ratio upstream of `dense`, or
-let the consumer read `.n = 0`.
+zero, so recombining them downstream divides zero by zero on the first
+filled row, and ADR 0039's lifting cannot save what is not optional.
+The checker cannot tell a stored count is non-zero, so that division is
+`real!` (ADR 0056 decision 6) and needs a `!!` saying what a filled row
+means.  Compute the ratio upstream of `dense`, or let the consumer read
+`.n = 0`.
 
 Properties.  **Content**: unchanged, except that the no-identity columns
 become optional.  **Cardinality**: `singletons` in and `singletons` out;

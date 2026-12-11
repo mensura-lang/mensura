@@ -435,11 +435,25 @@ fn rank_literal_against(lit: Value, other: &Value) -> Value {
     }
 }
 
+/// Whether `x op y` has no real value: a zero divisor, zero to a negative
+/// power, or a negative base to a fractional power.
+fn undefined(op: BinOp, x: f64, y: f64) -> bool {
+    match op {
+        BinOp::Div => y == 0.0,
+        BinOp::Pow => (x == 0.0 && y < 0.0) || (x < 0.0 && y.fract() != 0.0),
+        _ => false,
+    }
+}
+
 /// A real result, which is always finite: what IEEE would make `NaN` or an
 /// infinity is an evaluation error instead (issue #134).
 fn finite(op: BinOp, x: f64, y: f64, result: f64) -> Result<Value, EvalError> {
     if result.is_finite() {
         Ok(Value::Real(result))
+    } else if undefined(op, x, y) {
+        // The data made the operation undefined, which the checker typed
+        // as `real!` (ADR 0056 decision 6); overflow stays an error.
+        Ok(Value::Invalid)
     } else {
         err(mensura_types::non_finite_reason(op, x, y, result))
     }

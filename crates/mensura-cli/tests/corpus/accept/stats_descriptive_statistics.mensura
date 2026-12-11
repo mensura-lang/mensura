@@ -4,7 +4,8 @@
 // A dimensioned column keeps its dimension: the mean and deviation of a
 // length are lengths, its variance an area, and a correlation is
 // dimensionless whatever its two columns are.  An `int` column is converted
-// first, since `/` is `real`-only.
+// first, since `/` is `real`-only.  A statistic undefined on too few
+// values is `real!`, and `!! missing` stores it as absent.
 import si
 import stats
 
@@ -26,15 +27,15 @@ view summary {
     |> assume { complete }
     |> map_bags |k, b| (
          .mean = stats.mean b.temperature,
-         .var = stats.var_samp b.temperature,
-         .sd = stats.std_samp b.temperature,
+         .var = stats.var_samp b.temperature !! missing,
+         .sd = stats.std_samp b.temperature !! missing,
          .sd_pop = stats.std_pop b.temperature,
-         .spread = stats.std_samp b.vibration,
+         .spread = stats.std_samp b.vibration !! missing,
          .area = stats.var_pop b.vibration,
-         .r = stats.corr (|r| r.temperature) (|r| r.vibration) b,
-         .cov = stats.cov_samp (|r| r.temperature) (|r| r.vibration) b,
-         .skew = stats.skew_samp b.temperature,
-         .kurt = stats.kurt_samp b.temperature,
+         .r = stats.corr (|r| r.temperature) (|r| r.vibration) b !! missing,
+         .cov = stats.cov_samp (|r| r.temperature) (|r| r.vibration) b !! missing,
+         .skew = stats.skew_samp b.temperature !! missing,
+         .kurt = stats.kurt_samp b.temperature !! missing,
          .median = stats.median b.vibration,
          .q1 = stats.quantile 0.25 b.temperature,
          .q3 = b.temperature |> stats.quantile 0.75,

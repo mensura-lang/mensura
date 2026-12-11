@@ -315,7 +315,7 @@ fn flatten_key(
                 flatten_key(t, &path, out, errs, span);
             }
         }
-        Ty::Value { domain, opt } => {
+        Ty::Value { domain, opt, .. } => {
             out.insert(prefix.to_string(), (domain.clone(), *opt));
         }
         _ => errs.push(te(

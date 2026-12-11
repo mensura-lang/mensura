@@ -307,13 +307,14 @@ before the fill, both were the same row.  Consume the absence with `??` where
 a default is a true statement about the domain, or serve it and let the reader
 see it.
 
-One trap, because it is easy to write and passes the checker.  Materialize a
-sum and a count and divide them downstream, and every filled row divides zero
-by zero, which stops the run with an evaluation error.  Both filled components
-are *total* zeros, so nothing is optional and the checker cannot warn you.
-Compute the ratio upstream of `dense`, where the rule
-above sends it honestly optional, or let the consumer read `.n = 0` and know
-the mean does not exist.
+One trap, because it is easy to write.  Materialize a sum and a count and
+divide them downstream, and every filled row divides zero by zero.  Both
+filled components are *total* zeros, so nothing is optional; what saves you
+is that the checker cannot tell the count is non-zero, so the division may
+be invalid and it asks you to say what that means (`!! missing`).  Compute
+the ratio upstream of `dense`, where the rule above sends it honestly
+optional, or let the consumer read `.n = 0` and know the mean does not
+exist.
 
 ### The count, with no claims left
 

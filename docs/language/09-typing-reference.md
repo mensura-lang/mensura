@@ -366,6 +366,21 @@ A `real`-backed domain carries a dimension exponent vector, with bare
   dimensionless operands `^` keeps the matching-domain rule
   (`real ^ real`, `int ^ int`).
 
+A numeric value carries two **sign facts**, non-zero and non-negative
+(ADR 0056 decision 7; `06-expressions.md` lists the rules), which decide
+whether `/` and `^` may fail (decision 6):
+
+```
+Gamma |- a : U[m1, f1]    Gamma |- b : V[m2, f2]    nz(b)
+------------------------------------------------------------ (Div)
+Gamma |- a / b : (U/V)[m1 or m2, f1 or f2]
+```
+
+Without `nz(b)` the result also carries `!`.  `a ^ b` with a `real`
+exponent carries `!` unless `nn(a)` holds and either `nz(a)` holds or `b`
+is a non-negative literal; on a dimensioned base a negative exponent
+needs `nz(a)`.  `int ^ int` is unchanged.
+
 Since nothing coerces, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result
 type, the failure marker `!` included (ADR 0056), over a closed table:

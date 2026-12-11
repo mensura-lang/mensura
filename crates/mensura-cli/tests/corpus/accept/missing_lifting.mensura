@@ -26,7 +26,7 @@ view heating_rate {
          .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b,
          .prev_at  = series.lag (|r| r.taken_at) (|r| r.taken_at) b
        )
-    |> flat_map |_, r| (.rate = (r.temp - r.previous) / (r.at - r.prev_at))
+    |> flat_map |_, r| (.rate = (r.temp - r.previous) / (r.at - r.prev_at) !! missing)
 }
 
 view warming {

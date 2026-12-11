@@ -15,7 +15,7 @@ use mensura_syntax::{
     BinOp, Block, Expr, ExprKind, Ident, Span, Stmt, TypeExpr, UnOp, flatten_app,
 };
 
-use crate::expr_check::{Builtin, Optionality, Ty, TyClosure};
+use crate::expr_check::{Builtin, Facts, Optionality, Ty, TyClosure};
 use crate::model::ColumnType;
 use crate::modules::ModuleEnv;
 use crate::resolve::ResolveError;
@@ -99,9 +99,21 @@ impl ConstValue {
                     .filter_map(|(n, v)| Some((n.clone(), v.ty()?)))
                     .collect(),
             }))),
+            // A constant's sign is known exactly (ADR 0056 decision 7).
+            ConstValue::Int(n) => Some(Ty::Value {
+                domain: ColumnType::Int,
+                opt: Optionality::Total,
+                facts: Facts::of_value(*n as f64),
+            }),
+            ConstValue::Real { magnitude, .. } => Some(Ty::Value {
+                domain: self.domain()?,
+                opt: Optionality::Total,
+                facts: Facts::of_value(*magnitude),
+            }),
             _ => Some(Ty::Value {
                 domain: self.domain()?,
                 opt: Optionality::Total,
+                facts: Facts::NONE,
             }),
         }
     }
