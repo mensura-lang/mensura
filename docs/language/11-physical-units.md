@@ -170,6 +170,12 @@ bare `real`):
   `int` to dimensionless `real`, and a dimensioned operand or target is
   rejected.  A quantity is made with `x * si.km` and read as a number with
   `d / si.km`.
+- **`math` functions** (ADR 0061 decision 5) each state what they do to
+  a dimension: `math.abs` keeps it, `math.sqrt` halves it and needs every
+  exponent even (`math.sqrt` of an area is a length, of a length an
+  error), and `math.exp` and `math.ln` take dimensionless values only.
+  `math.close_abs`'s tolerance has the operands' dimension, so a bare
+  `0.1` against kelvins is rejected.
 - **Keys**: a dimensioned column is not key-eligible, exactly as `real`
   is not.
 

@@ -1,0 +1,31 @@
+import math
+
+unit Plot {
+  id: text
+}
+store plots {
+  unit { Plot }
+  attr {
+    area: (length^2)[real]
+    count: int
+    rate: real
+    target: real
+  }
+}
+view features {
+  plots
+  |> flat_map |_, r| (
+       // The root of an area is a length.  Nothing says a stored area is
+       // not negative, so the root may be invalid.
+       .side = math.sqrt r.area !! missing,
+       // A square is never negative, so its root is plain.
+       .magnitude = math.sqrt (r.rate * r.rate),
+       // A rate may be zero or negative, so its logarithm may be invalid.
+       .log_rate = math.ln r.rate !! missing,
+       // Floor division and its remainder: `-7` is `-1` dozen and `5`.
+       .dozens = math.div r.count 12,
+       .rest = math.mod r.count 12,
+       .on_target = math.close_rel 0.05 r.rate r.target,
+       .big_plot = math.abs r.area > 100.0 * meter * meter
+     )
+}

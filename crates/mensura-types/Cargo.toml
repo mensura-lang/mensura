@@ -8,3 +8,4 @@ description = "Name resolution and the resolved schema model for Mensura."
 
 [dependencies]
 mensura-syntax = { workspace = true }
+libm = { workspace = true }

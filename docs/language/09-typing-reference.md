@@ -424,6 +424,15 @@ intermediate where `fold` keeps the last), `map` transforms element-wise, and
 all are curried, so a partial application is an ordinary value.  Everything
 else is derived.
 
+**A `+` over `real` is correctly rounded** (ADR 0062).  A `fold` or a
+`scan` at `` `+` `` over `real` or a quantity sums exactly and rounds
+once (each prefix once, for a scan), so its value is a function of the
+bag, the same under any order or split; it is unrepresentable exactly
+when the rounded sum is beyond the `real` range.  Over `int` it sums in
+128 bits and checks only the result (ADR 0060).  Every other `real`
+operation rounds its exact result once, so a `real` is accurate up to
+rounding, with no promise about reassociated expressions.
+
 **The ordered primitives take the fiber, and both their lambdas take a row.**
 One extracts the value to accumulate, the other the key to order by.  Sorting
 values by a sibling column requires seeing the row that carries both, so the
@@ -702,7 +711,8 @@ failed, at every stage and not only the last, which is why the table
 model of section 3 has no failure qualifier.  A declared type takes no
 `!`, and a const expression has none.  The operations that produce a `!`
 are the exact cast (section 5.3), the literal `invalid`, `/` and `^`
-where the sign facts cannot rule the undefined case out, and `try`.
+where the sign facts cannot rule the undefined case out, the `math`
+functions below on the same terms, and `try`.
 
 An **unrepresentable** result (ADR 0060), whose answer exists but lies
 outside its type's range (overflow, a rounded cast outside `int`, an
@@ -722,6 +732,24 @@ a view's output drops the outputs at its key, and one that reaches a
 place needing a concrete value (a condition shaping the table, a key, an
 order) drops the view's whole output; each drop is reported
 (`docs/toolkit/06-serving.md`).
+
+The **`math` functions** (ADR 0061) lift `?` and `!` on each argument as
+an operator does, take single values (never a bag), and each states its
+domain, its dimension, when it adds `!`, and the facts of its result:
+
+| Function | Argument | Result | Adds `!` unless | Facts of the result |
+|---|---|---|---|---|
+| `math.abs` | `int`, `D[real]` | the same | never | non-negative; non-zero and one as the argument |
+| `math.sqrt` | `D^2[real]` | `D[real]` | the argument is non-negative | non-negative; non-zero and one as the argument |
+| `math.exp` | `real` | `real` | never | non-negative |
+| `math.ln` | `real` | `real` | the argument is positive | none |
+| `math.div`, `math.mod` | `int`, `int` | `int` | the divisor is non-zero | `mod` by a positive divisor is non-negative |
+
+`D^2` means every base exponent is even, and the root halves each: the
+root of an area is a length, of a length an error.  `exp` and `ln` take
+dimensionless values only.  An unrepresentable result (`exp` past the
+range, `abs` or `div` of the least `int`) keeps the plain type, as `*`
+does.  The facts are proved in `formal/Mensura/Expr/Sign.lean`.
 
 Testing a *row* for absence (`card 0`) is not an expression-level operation
 for now (`06`, "Missing and invalid values").

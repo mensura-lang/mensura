@@ -70,6 +70,16 @@ squares the dimension, so `stats.var_pop b.vibration` is an area, while a
 correlation, a skewness, and a kurtosis have no dimension at all, whatever
 their columns measure.
 
+## The same answer every time
+
+Adding floating-point numbers in a different order can change the last
+digits of the sum, so in most tools a mean computed over a shuffled or
+partitioned table can differ from the same mean computed in one pass.  In
+Mensura every sum of `real` values is exact and rounded once at the end,
+and every statistic is built on such sums.  A statistic therefore has the
+same value however its rows were ordered or split, and a sum like
+`1e100 + 1.0 - 1e100` is `1.0`, not `0.0`.
+
 ## Missing values and integer columns
 
 A statistic never skips a missing value silently.  Over an optional column

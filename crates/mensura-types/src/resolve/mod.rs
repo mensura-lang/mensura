@@ -2064,6 +2064,57 @@ mod tests {
     }
 
     #[test]
+    fn math_folds_at_const_time() {
+        // ADR 0061: a const application computes, with the same rules.
+        let program = resolve_program(
+            r#"
+            import math
+            let side { math.sqrt (2.25 * meter * meter) }
+            let half { math.div 7 2 }
+            unit Machine { id: text }
+            store readings {
+              unit { Machine }
+              attr* { distance: length[real]  n: int }
+            }
+            view near {
+              readings |> flat_map |_, r|
+                if r.distance < side and r.n > half then r else ()
+            }
+        "#,
+        )
+        .expect("should resolve");
+        assert_eq!(
+            filter_condition(&program, 0),
+            "((r.distance < 1.5) and (r.n > 3))"
+        );
+        for (src, needle) in [
+            // A const expression is never failed or unrepresentable.
+            (
+                "import math\nlet bad { math.sqrt (-1.0) }",
+                "`math.sqrt` of a negative number",
+            ),
+            (
+                "import math\nlet bad { math.exp 1000.0 }",
+                "real overflow in `math.exp`",
+            ),
+            (
+                "import math\nlet bad { math.div 1 0 }",
+                "`math.div` by zero",
+            ),
+            (
+                "import math\nlet bad { math.sqrt (2.0 * meter) }",
+                "every exponent even",
+            ),
+        ] {
+            let errs = errors(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
+    #[test]
     fn consts_are_order_independent_but_not_recursive() {
         // `km` is declared after its user: order-independence.
         resolve_program(

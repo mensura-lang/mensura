@@ -38,7 +38,21 @@ pub struct Lexed {
 
 /// Lex `src` into its [`Lexed`] token stream and trivia channel.
 pub fn lex(src: &str) -> Result<Lexed, LexError> {
-    Lexer::new(src).run()
+    Lexer::new(src, false).run()
+}
+
+/// Tokenize the source of a module bundled with the toolchain, which alone
+/// may spell a reserved identifier ([`is_reserved`]): the primitives it
+/// binds, such as `__sqrt`.
+pub fn tokenize_bundled(src: &str) -> Result<Vec<Token>, LexError> {
+    Lexer::new(src, true).run().map(|lexed| lexed.tokens)
+}
+
+/// Whether `name` is reserved for the toolchain: it starts with `__`.  A
+/// program cannot spell one, so a built-in or a name the compiler
+/// generates can never collide with a program's own.
+pub fn is_reserved(name: &str) -> bool {
+    name.starts_with("__")
 }
 
 /// Tokenize `src` into a vector of tokens ending in [`TokenKind::Eof`],
@@ -49,9 +63,13 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
 }
 
 /// True if `s` is a valid Mensura identifier: a UAX#31 identifier, augmented
-/// with a leading `_` (the same profile the lexer accepts).  Shared so the
-/// resolver can validate names produced by template interpolation.
+/// with a leading `_` (the same profile the lexer accepts), and not
+/// reserved.  Shared so the resolver can validate names produced by
+/// template interpolation.
 pub fn is_identifier(s: &str) -> bool {
+    if is_reserved(s) {
+        return false;
+    }
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c == '_' || c.is_xid_start() => {}
@@ -66,14 +84,18 @@ struct Lexer<'a> {
     pos: usize,
     /// Comments collected so far, in source order.
     trivia: Vec<Trivia>,
+    /// Whether this is a bundled module's source, which may spell a
+    /// reserved identifier.
+    bundled: bool,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str) -> Self {
+    fn new(src: &'a str, bundled: bool) -> Self {
         Lexer {
             src,
             pos: 0,
             trivia: Vec::new(),
+            bundled,
         }
     }
 
@@ -114,7 +136,20 @@ impl<'a> Lexer<'a> {
             // the `No` category, so superscripts like `²` are not identifier
             // characters and never glue onto `time` in `time^2`.
             let kind = if c == '_' || c.is_xid_start() {
-                self.lex_ident()
+                let ident = self.lex_ident();
+                if let TokenKind::Ident(name) = &ident
+                    && is_reserved(name)
+                    && !self.bundled
+                {
+                    return Err(LexError::new(
+                        format!(
+                            "`{name}`: names starting with `__` are reserved for \
+                             the toolchain"
+                        ),
+                        Span::new(start, self.pos),
+                    ));
+                }
+                ident
             } else if c.is_ascii_digit() {
                 self.lex_number()?
             } else if c == '"' {
@@ -487,10 +522,17 @@ mod tests {
             ("01.5", "no leading zero"),
             ("9223372036854775808", "too large for an `int`"),
             ("1e400", "too large for a `real`"),
+            // Reserved for the toolchain's own names.
+            ("let __sqrt { 1 }", "reserved for the toolchain"),
+            ("__", "reserved for the toolchain"),
         ] {
             let err = tokenize(src).unwrap_err();
             assert!(err.message.contains(needle), "{src}: {}", err.message);
         }
+        // A name a template builds is held to the same reservation, and a
+        // bundled module's source alone may spell one.
+        assert!(!is_identifier("__sqrt") && is_identifier("_private"));
+        assert!(tokenize_bundled("let sqrt { __sqrt }").is_ok());
     }
 
     #[test]

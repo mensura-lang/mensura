@@ -13,8 +13,9 @@ explain it.
 ## Declarations
 
 A program is a sequence of declarations.  Names are `snake_case`, except
-units, enums, and shapes, which are `PascalCase`.  A comment runs from
-`//` to the end of the line.
+units, enums, and shapes, which are `PascalCase`.  A name may not start
+with `__`, which is reserved for the toolchain.  A comment runs from `//`
+to the end of the line.
 
 | Declaration | Form |
 |---|---|
@@ -177,6 +178,14 @@ A module is used after `import`, and its members are written
 | `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
 | `cov_pop`, `cov_samp`, `corr` | two columns: `stats.corr (\|r\| r.x) (\|r\| r.y) b` |
 
+**`math`** is functions on numbers: `math.sqrt x`.
+
+| | |
+|---|---|
+| `abs`, `sqrt`, `exp`, `ln`, `sign` | |
+| `div`, `mod` | floor division of `int`s and its remainder |
+| `close_abs tol`, `close_rel r` | closeness of two values |
+
 **`series`** computes one value per row of a bag, in an order:
 `series.cumsum (|r| r.x) (|r| r.at) b`, where the first function reads
 the value and the second reads what to order by.
@@ -203,7 +212,8 @@ fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
 ```
 
-See [Descriptive statistics](../transforming/statistics.md) and
+See [Descriptive statistics](../transforming/statistics.md),
+[Functions on numbers](../transforming/math.md), and
 [Views](../transforming/views.md).
 
 ## Running a program

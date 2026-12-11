@@ -55,6 +55,11 @@ contextual**: the parser recognizes words such as `unit`, `store`, `shape`,
 they are expected*, not by reserving them globally.
 
 An **identifier** is a UAX#31 identifier, with a leading `_` allowed.
+A name starting with `__` is **reserved for the toolchain** and is a
+lex error in a program: the primitives a bundled module binds
+(`__sqrt`, `docs/decisions/0061-scalar-modules.md`) and the names the
+compiler generates use that prefix, so neither can collide with a
+program's own names.  The same rule holds for a name a template builds.
 The lexer converts it to NFC, so two spellings equal by canonical
 equivalence are one name (`docs/decisions/0054-nfc-strings.md`).  Which
 characters may appear follows the `unicode-xid` tables, whose Unicode

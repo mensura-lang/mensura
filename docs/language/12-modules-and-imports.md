@@ -121,8 +121,8 @@ import si
 The language provides a deliberately small **initial environment**: the seven
 base units (`second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
 `candela`; ADR 0026, Decision 6), the reduction primitives `fold`, `scan`,
-`prescan`, and `map`, the order marker `desc`, `cast`, and the pipeline
-operations.
+`prescan`, and `map`, the order marker `desc`, `cast`, `try`, and the
+pipeline operations.
 
 ADR 0031 Decision 8 **amends ADR 0027 Decision 4** here: the aggregate
 combinators that decision named as intrinsics have left.  With `fold` a
@@ -146,6 +146,20 @@ test pins that.  `stats` adds no primitive and no combiner.  The module
 source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
 its members and their conventions; `09-typing-reference.md` section 5.4
 gives the typing rules every member inherits.
+
+The scalar functions on numbers live in the bundled `math` module
+(`docs/decisions/0061-scalar-modules.md`): `abs`, `sqrt`, `exp`, `ln`,
+`div`, `mod`, `sign`, `close_abs`, and `close_rel`.  The first six are
+the toolchain's **primitives**, in the initial environment under the
+names `__abs` and so on.  A name starting with `__` is reserved for the
+toolchain (`04-grammar.md`): a program cannot spell one, and only a
+bundled module's source may, so a program reaches them only as
+`math.sqrt` and the rest.  That keeps the initial environment as small
+as a program sees it while
+letting `math` (and `stats`, which takes the root of a variance) be
+written in Mensura.  The other three are definitions over them.  The
+module source (`crates/mensura-types/stdlib/math.mensura`) states each
+function's rule for markers, failure, and dimensions.
 
 Two properties of the module language shape how `stats` is written.  A
 module binding cannot name a sibling: a module closure's free names

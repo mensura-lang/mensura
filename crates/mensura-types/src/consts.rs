@@ -402,7 +402,12 @@ impl<'a> Evaluator<'a> {
             ExprKind::Bool(b) => Some(ConstValue::Bool(*b)),
             ExprKind::Name(name) => match locals.iter().rev().find(|(n, _)| n == name) {
                 Some((_, v)) => Some(v.clone()),
-                None => self.value_of(name, e.span),
+                // A primitive named bare is its eta-expansion, as a partial
+                // application is: `let sqrt { __sqrt }` (ADR 0061).
+                None => match builtin_head(e) {
+                    Some(builtin) => self.eta_expand_builtin(e, builtin, 0, locals),
+                    None => self.value_of(name, e.span),
+                },
             },
             ExprKind::Member(base, field) => self.member(base, field, locals),
             ExprKind::Block(block) => self.eval_block(block, locals),
@@ -458,6 +463,9 @@ impl<'a> Evaluator<'a> {
                 // sound because a builtin is a pure function of its
                 // arguments.
                 if let Some(builtin) = builtin_head(head) {
+                    if builtin.is_reserved() && args.len() == builtin.arity() {
+                        return self.eval_math(builtin, &args, e.span, locals);
+                    }
                     return self.eta_expand_builtin(e, builtin, args.len(), locals);
                 }
                 let mut f = self.eval_expr(head, locals)?;
@@ -476,11 +484,11 @@ impl<'a> Evaluator<'a> {
 
     /// Eta-expand a partially applied reduction primitive into a closure.
     ///
-    /// ``fold `+` (|v| v)`` becomes ``|x__0| fold `+` (|v| v) x__0``, which is
+    /// ``fold `+` (|v| v)`` becomes ``|__x0| fold `+` (|v| v) __x0``, which is
     /// extensionally the same function and is representable with the
-    /// machinery ADR 0030 already built.  The fresh parameter name carries a
-    /// `__` marker that no UAX#31 identifier from source can collide with, so
-    /// the expansion cannot capture a name the module wrote.
+    /// machinery ADR 0030 already built.  The fresh parameter name is
+    /// reserved (it starts with `__`), so the expansion cannot capture a
+    /// name the module wrote.
     ///
     /// The applied arguments stay unevaluated in the body, so the closure
     /// captures the locals they may name: in
@@ -530,7 +538,7 @@ impl<'a> Evaluator<'a> {
         // One parameter per remaining slot, applied in order.
         let params: Vec<Ident> = (applied..arity)
             .map(|i| Ident {
-                name: format!("x__{i}"),
+                name: format!("__x{i}"),
                 span: spine.span,
             })
             .collect();
@@ -857,6 +865,73 @@ impl<'a> Evaluator<'a> {
             return self.fail(format!("{reason} in a const expression"), lspan);
         }
         out
+    }
+
+    /// A saturated `math` primitive over constants (ADR 0061).  A const
+    /// expression has no `!` and no unrepresentable value, so either case
+    /// is a diagnostic here.
+    fn eval_math(
+        &mut self,
+        builtin: Builtin,
+        args: &[&Expr],
+        span: Span,
+        locals: &mut Vec<(String, ConstValue)>,
+    ) -> Option<ConstValue> {
+        use crate::math::{self, Outcome};
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.eval_expr(arg, locals)?);
+        }
+        let name = builtin.surface();
+        let real = |o: Outcome<f64>, dim: Dimension| match o {
+            Outcome::Value(m) => Outcome::Value(ConstValue::Real { magnitude: m, dim }),
+            Outcome::Undefined(r) => Outcome::Undefined(r),
+            Outcome::Unrepresentable(r) => Outcome::Unrepresentable(r),
+        };
+        let int = |o: Outcome<i64>| match o {
+            Outcome::Value(n) => Outcome::Value(ConstValue::Int(n)),
+            Outcome::Undefined(r) => Outcome::Undefined(r),
+            Outcome::Unrepresentable(r) => Outcome::Unrepresentable(r),
+        };
+        let outcome = match (builtin, values.as_slice()) {
+            (Builtin::Abs, [ConstValue::Int(n)]) => int(math::abs_int(*n)),
+            (Builtin::Abs, [ConstValue::Real { magnitude, dim }]) => {
+                Outcome::Value(ConstValue::Real {
+                    magnitude: math::abs_real(*magnitude),
+                    dim: *dim,
+                })
+            }
+            (Builtin::Sqrt, [ConstValue::Real { magnitude, dim }]) => match dim.sqrt() {
+                Some(half) => real(math::sqrt(*magnitude), half),
+                None => {
+                    return self.fail(
+                        format!("`{name}` of a quantity needs every exponent even"),
+                        span,
+                    );
+                }
+            },
+            (Builtin::Exp, [ConstValue::Real { magnitude, dim }]) if dim.is_dimensionless() => {
+                real(math::exp(*magnitude), *dim)
+            }
+            (Builtin::Ln, [ConstValue::Real { magnitude, dim }]) if dim.is_dimensionless() => {
+                real(math::ln(*magnitude), *dim)
+            }
+            (Builtin::Div, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::div(*a, *b)),
+            (Builtin::Mod, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::modulo(*a, *b)),
+            _ => {
+                let found: Vec<String> = values.iter().map(|v| v.describe()).collect();
+                return self.fail(
+                    format!("`{name}` is not defined on {}", found.join(" and ")),
+                    span,
+                );
+            }
+        };
+        match outcome {
+            Outcome::Value(v) => Some(v),
+            Outcome::Undefined(r) | Outcome::Unrepresentable(r) => {
+                self.fail(format!("{r} in a const expression"), span)
+            }
+        }
     }
 
     fn fail(&mut self, message: impl Into<String>, span: Span) -> Option<ConstValue> {

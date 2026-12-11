@@ -37,15 +37,17 @@
 //   and `quantile` divide only by a count, which is never zero, so they
 //   return a plain `real`.
 //
-// Two spellings are forced rather than chosen.  A binding cannot name a
+// - **Sums are exact.**  Every `fold `+`` over `real` sums exactly and
+//   rounds once (ADR 0062), so a statistic has the same bits however its
+//   bag was ordered, split, or computed.
+//
+// One spelling is forced rather than chosen.  A binding cannot name a
 // sibling (a module closure resolves free names at the call site, where
 // only `stats.mean` exists), so each defines the helpers it needs as block
-// locals, which its closure captures.  And a square root of a dimensioned
-// value has no type yet (ADR 0031's open question on half exponents), so
-// every `^ 0.5` below is taken of a dimensionless ratio: the standard
-// deviation is the range times the square root of `var / range^2`, and the
-// correlation and skewness take the sign apart and the root of a squared,
-// dimensionless ratio.
+// locals, which its closure captures.  For the same reason the square root
+// is the `math` module's primitive, `__sqrt`, which only a bundled
+// module can name: it is `math.sqrt`, and it halves a dimension, so the
+// formulas below are the textbook ones (ADR 0061 decision 10).
 
 // The arithmetic mean.
 let mean { |xs| fold `+` (|v| v) xs / cast[real] (fold `+` (|_| 1) xs) }
@@ -63,25 +65,20 @@ let var_samp {
   |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0)
 }
 
-// Standard deviation, the root of the variance above, taken through the
-// range so that the root's operand is dimensionless.  A constant bag has a
-// zero range, so the ratio is undefined and `!! 0.0` gives the answer,
-// zero.  A one-value sample is `invalid`, exactly as `var_samp` is.
+// Standard deviation, the root of the variance above.  A variance is a
+// sum of squares over a count, known non-negative, so `std_pop` is plain.
+// A one-value sample is `invalid`, exactly as `var_samp` is.
 let std_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  let range = |xs| fold `>>` (|v| v) xs - fold `<<` (|v| v) xs;
-  |xs| range xs * ((var xs / (range xs * range xs)) ^ 0.5 !! 0.0)
+  |xs| __sqrt (var xs)
 }
 let std_samp {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0);
-  let range = |xs| fold `>>` (|v| v) xs - fold `<<` (|v| v) xs;
-  |xs| if n xs > 1.0
-       then range xs * ((var xs / (range xs * range xs)) ^ 0.5 !! 0.0)
-       else invalid
+  |xs| if n xs > 1.0 then __sqrt (var xs) else invalid
 }
 
 // Covariance of two columns of the fiber, read by row mappers:
@@ -97,42 +94,38 @@ let cov_samp {
   |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows / (n rows - 1.0)
 }
 
-// Pearson's correlation coefficient.  The `n - ddof` divisors cancel, so
-// there is one.  Its magnitude is the root of `sxy^2 / (sxx * syy)`, a
-// dimensionless ratio whatever the two columns' dimensions; its sign is
-// `sxy`'s.  A constant column makes it `invalid`.
+// Pearson's correlation coefficient, `sxy / sqrt (sxx * syy)`.  The
+// `n - ddof` divisors cancel, so there is none, and the ratio is
+// dimensionless whatever the two columns' dimensions.  A constant column
+// makes it `invalid`.
 let corr {
   let n = |rows| cast[real] (fold `+` (|_| 1) rows);
   let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
   let s = |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows;
-  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
-  |x| |y| |rows| sign (s x y rows)
-    * (s x y rows * s x y rows / (s x x rows * s y y rows)) ^ 0.5
+  |x| |y| |rows| s x y rows / __sqrt (s x x rows * s y y rows)
 }
 
 // Skewness from the central moments `m2` and `m3` (sums of powers of the
 // deviations, over `n`).  `skew_pop` is `g1 = m3 / m2^(3/2)`, the biased
 // ratio (scipy's `skew` default); `skew_samp` is the adjusted
 // Fisher-Pearson `G1 = g1 * sqrt(n (n - 1)) / (n - 2)` (pandas' `skew`),
-// `invalid` below three values, and both are `invalid` on a constant bag.  As in `corr`, the root is of a dimensionless
-// ratio, `m3^2 / m2^3`, and the sign is `m3`'s.
+// `invalid` below three values, and both are `invalid` on a constant bag.
+// `m2^(3/2)` is written `m2 * sqrt m2`, which keeps the dimension.
 let skew_pop {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
   let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
-  |xs| sign (m3 xs) * (m3 xs * m3 xs / (m2 xs * m2 xs * m2 xs)) ^ 0.5
+  |xs| m3 xs / (m2 xs * __sqrt (m2 xs))
 }
 let skew_samp {
   let n = |xs| cast[real] (fold `+` (|_| 1) xs);
   let mean = |xs| fold `+` (|v| v) xs / n xs;
   let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
   let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  let sign = |v| if v > v - v then 1.0 else if v < v - v then -1.0 else 0.0;
-  let g1 = |xs| sign (m3 xs) * (m3 xs * m3 xs / (m2 xs * m2 xs * m2 xs)) ^ 0.5;
+  let g1 = |xs| m3 xs / (m2 xs * __sqrt (m2 xs));
   |xs| if n xs > 2.0
-       then g1 xs * (n xs * (n xs - 1.0)) ^ 0.5 / (n xs - 2.0)
+       then g1 xs * __sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
        else invalid
 }
 

@@ -23,6 +23,7 @@ use crate::value::{OrderedEnum, Row, Value};
 mod bags;
 mod cast;
 mod dense;
+mod exact_sum;
 mod fold;
 mod join;
 mod keys;
@@ -2734,6 +2735,7 @@ mod tests {
     const ENTRIES: &str = r#"
         import bag
         import series
+        import math
         unit Entry { team: text  id: text }
         registry entries {
           unit { Entry }
@@ -2815,5 +2817,69 @@ mod tests {
         assert_eq!(out[0][1], Value::Int(i64::MAX));
         assert!(unrepresentable(&out[1][1]).contains("overflow"));
         assert_eq!(out[2][1], Value::Int(i64::MAX));
+    }
+
+    #[test]
+    fn math_functions_evaluate_and_fail_as_typed() {
+        // ADR 0061: undefined is invalid, too large is unrepresentable.
+        let rows = eval_over(
+            ENTRIES,
+            r#"view v {
+                 entries |> flat_map |_, r| (
+                   .root = math.sqrt (cast[real] r.n) !! -1.0,
+                   .q = math.div r.n 3,
+                   .m = math.mod r.n 3,
+                   .lg = math.ln (cast[real] r.n) !! 0.0,
+                   .grown = math.exp (cast[real] r.n),
+                   .mag = math.abs r.n,
+                   .s = math.sign (cast[real] r.n)
+                 )
+               }"#,
+            &entries(&[("a", "1", -7), ("a", "2", 9), ("a", "3", 1000)]),
+        );
+        let r = Value::Real;
+        let i = Value::Int;
+        // Columns: team, id, grown, lg, m, mag, q, root, s.
+        assert_eq!(rows[0][3..], [r(0.0), i(2), i(7), i(-3), r(-1.0), r(-1.0)]);
+        assert_eq!(
+            rows[1][3..],
+            [r(9f64.ln()), i(0), i(9), i(3), r(3.0), r(1.0)]
+        );
+        assert!(unrepresentable(&rows[2][2]).contains("`math.exp`"));
+    }
+
+    #[test]
+    fn a_real_sum_is_exact_then_rounded_once() {
+        // ADR 0062.  Added in key order, `1e100 + 1.0 - 1e100` is `0.0`.
+        let src = r#"
+            import bag
+            import series
+            unit Entry { team: text  seq: int }
+            registry entries { unit { Entry } attr { x: real } }
+        "#;
+        let row = |seq: i64, x: f64| vec![Value::Text("a".into()), Value::Int(seq), Value::Real(x)];
+        let rows = vec![("entries", vec![row(1, 1e100), row(2, 1.0), row(3, -1e100)])];
+        let total = eval_over(
+            src,
+            r#"view v {
+                 entries |> demote seq |> assume { complete }
+                         |> map_bags |_, b| (.total = bag.sum b.x)
+               }"#,
+            &rows,
+        );
+        assert_eq!(total[0][1], Value::Real(1.0));
+        let running = eval_over(
+            src,
+            r#"view v {
+                 entries |> demote seq |> assume { complete }
+                         |> map_bags |_, b| (.running = series.cumsum (|r| r.x) (|r| r.seq) b)
+               }"#,
+            &rows,
+        );
+        let col: Vec<_> = running.iter().map(|r| r[1].clone()).collect();
+        assert_eq!(
+            col,
+            [Value::Real(1e100), Value::Real(1e100), Value::Real(1.0)]
+        );
     }
 }

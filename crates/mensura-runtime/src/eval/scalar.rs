@@ -251,6 +251,13 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             };
             return Ok(RtVal::Bag(eval_mapped(scope, mapper, bag)?));
         }
+        "__abs" | "__sqrt" | "__exp" | "__ln" | "__div" | "__mod" => {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(eval_value(scope, arg)?);
+            }
+            return Ok(RtVal::V(apply_math(name, &values)?));
+        }
         _ => {}
     }
     let [arg] = args else {
@@ -264,6 +271,44 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
         return eval_scalar(scope, arg);
     }
     internal(format!("`{name}` applied to an unsupported value"))
+}
+
+/// A `math` primitive (ADR 0061) on evaluated arguments.  The markers
+/// lift as for an operator, an unrepresentable argument first (ADR 0060),
+/// then a failed one, then a missing one; the numbers follow the shared
+/// semantics of `mensura_types::math`, so a const and a computed value
+/// agree.
+fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
+    use mensura_types::math::{self, Outcome};
+    if let Some(v) = args.iter().find(|v| matches!(v, Value::Unrepresentable(_))) {
+        return Ok(v.clone());
+    }
+    if args.iter().any(|v| matches!(v, Value::Invalid)) {
+        return Ok(Value::Invalid);
+    }
+    if args.iter().any(|v| matches!(v, Value::Missing)) {
+        return Ok(Value::Missing);
+    }
+    let real = |o: Outcome<f64>| match o {
+        Outcome::Value(x) => Value::Real(x),
+        Outcome::Undefined(_) => Value::Invalid,
+        Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
+    };
+    let int = |o: Outcome<i64>| match o {
+        Outcome::Value(n) => Value::Int(n),
+        Outcome::Undefined(_) => Value::Invalid,
+        Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
+    };
+    Ok(match (name, args) {
+        ("__abs", [Value::Int(n)]) => int(math::abs_int(*n)),
+        ("__abs", [Value::Real(x)]) => Value::Real(math::abs_real(*x)),
+        ("__sqrt", [Value::Real(x)]) => real(math::sqrt(*x)),
+        ("__exp", [Value::Real(x)]) => real(math::exp(*x)),
+        ("__ln", [Value::Real(x)]) => real(math::ln(*x)),
+        ("__div", [Value::Int(a), Value::Int(b)]) => int(math::div(*a, *b)),
+        ("__mod", [Value::Int(a), Value::Int(b)]) => int(math::modulo(*a, *b)),
+        _ => return internal(format!("`{name}` applied to values the checker rejects")),
+    })
 }
 
 fn eval_unary(scope: &Scope, op: UnOp, operand: &Expr) -> Result<RtVal, EvalError> {
