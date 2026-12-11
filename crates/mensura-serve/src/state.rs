@@ -2,12 +2,14 @@
 //! backend behind a lock, the configuration, and nothing that is not also
 //! in the database.  Stopping an instance loses nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mensura_runtime::{GuardOutcome, SqliteBackend, StorageBackend, StorageError};
+use mensura_runtime::{
+    DroppedOutput, GuardOutcome, Materialized, SqliteBackend, StorageBackend, StorageError,
+};
 use mensura_types::{ResolvedProgram, Schema, ViewPlan};
 use tokio::sync::Notify;
 
@@ -32,10 +34,41 @@ pub struct AppState {
 
 /// What `health` reports beyond the positions: the views whose last
 /// materialization failed, with the error and the position that caused
-/// it (decision 5).
+/// it (decision 5), and the view outputs the last materialization dropped
+/// as unrepresentable, with the views they degrade (ADR 0060 decision 3).
 #[derive(Clone, Debug, Default)]
 pub struct Health {
     pub failed_views: BTreeMap<String, FailedView>,
+    pub dropped: Vec<DroppedEntry>,
+    pub degraded: BTreeSet<String>,
+}
+
+/// One dropped view output, and the position at which it was first
+/// dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedEntry {
+    pub output: DroppedOutput,
+    pub position: u64,
+}
+
+impl Health {
+    /// Record a materialization's drops, keeping the first position at
+    /// which an output that is still dropped was dropped.
+    pub fn record_drops(&mut self, materialized: &Materialized) {
+        let earlier = std::mem::take(&mut self.dropped);
+        self.dropped = materialized
+            .dropped
+            .iter()
+            .map(|output| DroppedEntry {
+                output: output.clone(),
+                position: earlier
+                    .iter()
+                    .find(|e| e.output.view == output.view && e.output.key == output.key)
+                    .map_or(materialized.position, |e| e.position),
+            })
+            .collect();
+        self.degraded = materialized.degraded.clone();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted.  Implemented, except the column `template` of decision 2, which
+Accepted.  Amended by `0060-undefined-and-unrepresentable.md`: a dropped
+output stops the run by default, and `--keep-going` completes it.
+Implemented, except the column `template` of decision 2, which
 waits for the templates of `0057-format-and-parse.md`; a binding that
 carries one is rejected.  Specified in `docs/toolkit/08-batch-io.md`.
 Depends on step 1 of `0057-format-and-parse.md` (the shared

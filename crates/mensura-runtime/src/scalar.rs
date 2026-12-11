@@ -63,7 +63,7 @@ pub fn format_scalar(value: &Value) -> Option<String> {
         Value::Int(n) => n.to_string(),
         Value::Real(x) => format_real(*x),
         Value::Bool(b) => b.to_string(),
-        Value::Missing | Value::Invalid => return None,
+        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return None,
     })
 }
 

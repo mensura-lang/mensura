@@ -314,8 +314,9 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // since it lives in the bundled `series` module.  ADR 0053 retires
         // `to_real` (an ordinary name again, like the aggregates) and adds
         // `cast`, whose bracketed head is never looked up but must not be
-        // shadowed by a binding a reader would mistake for it.
-        const EXPR_BUILTINS: [&str; 6] = ["cast", "fold", "map", "scan", "prescan", "desc"];
+        // shadowed by a binding a reader would mistake for it.  ADR 0060
+        // adds `try`.
+        const EXPR_BUILTINS: [&str; 7] = ["cast", "fold", "map", "scan", "prescan", "desc", "try"];
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
                 format!(
@@ -2265,6 +2266,13 @@ mod tests {
             errs.iter()
                 .any(|e| e.message.contains("cannot carry a `: type` ascription"))
         );
+        // A const expression is never failed, so `try` has nothing to do
+        // there (ADR 0060 decision 2).
+        let errs = errors("let bad { try 1 }");
+        assert!(errs.iter().any(|e| {
+            e.message
+                .contains("`try` cannot be evaluated in a const binding")
+        }));
         // Arithmetic on a function names it in the diagnostic.
         let errs = errors("let f { |x| x }\nlet bad { f + 1 }");
         assert!(errs.iter().any(|e| {
@@ -2482,8 +2490,8 @@ mod tests {
         // A binding that would shadow an ambient builtin in head position is
         // an error (ADR 0027, Decision 3).  The protection covers exactly
         // what is still ambient, which after ADR 0031 Decision 8 and
-        // ADR 0053 is the primitives and `cast`.
-        for name in ["cast", "fold", "map"] {
+        // ADR 0053 is the primitives and `cast`, and `try` (ADR 0060).
+        for name in ["cast", "fold", "map", "try"] {
             let errs = errors(&format!("let {name} {{ |x| x }}"));
             assert!(
                 errs.iter().any(|e| e

@@ -177,9 +177,7 @@ pub(super) fn eval_dense(
     let window_ty = table.key[at].ty.clone();
     let to_grain = |v: &Value| -> Result<i64, EvalError> {
         match v {
-            Value::Instant(s) => {
-                temporal::instant_to_ms(s).map_err(|message| EvalError { message })
-            }
+            Value::Instant(s) => temporal::instant_to_ms(s).map_err(EvalError::from),
             Value::Int(n) => Ok(*n),
             _ => internal("`dense` on a bound that is not a point"),
         }
@@ -188,7 +186,7 @@ pub(super) fn eval_dense(
         match window_ty {
             Some(ColumnType::Instant) => temporal::ms_to_instant(g)
                 .map(Value::Instant)
-                .map_err(|message| EvalError { message }),
+                .map_err(EvalError::from),
             _ => Ok(Value::Int(g)),
         }
     };

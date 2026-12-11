@@ -1,0 +1,21 @@
+unit Meter {
+  id: text
+}
+
+store meters {
+  unit { Meter }
+  attr {
+    pulses: int
+    scale: int
+  }
+}
+
+view energy {
+  meters
+    |> flat_map |_, r| (
+         // A product past the `int` range becomes invalid, then zero.
+         .total = try (r.pulses * r.scale) !! 0,
+         // Or say which meters overflowed.
+         .too_large = try (r.pulses * r.scale) is invalid
+       )
+}

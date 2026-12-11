@@ -35,6 +35,18 @@ pub enum Value {
     /// It exists only inside the evaluator: the checker discharges every
     /// `!` before a row is built, so no row, storage, or wire value is it.
     Invalid,
+    /// An unrepresentable result (ADR 0060 decision 1), carrying the
+    /// reason.  Evaluator-only, like `Invalid`: it absorbs through every
+    /// operation, `try` turns it into `Invalid`, and a view output that
+    /// holds it is dropped and reported before anything is stored.
+    Unrepresentable(Arc<str>),
+}
+
+impl Value {
+    /// An unrepresentable result with this reason.
+    pub fn unrepresentable(reason: impl Into<String>) -> Value {
+        Value::Unrepresentable(reason.into().into())
+    }
 }
 
 /// A variant of an `ordered` enum: the enum's variants in declaration order
@@ -87,6 +99,7 @@ impl Value {
             Value::Bool(b) => b.to_string(),
             Value::Missing => "(missing)".to_string(),
             Value::Invalid => "(invalid)".to_string(),
+            Value::Unrepresentable(_) => "(unrepresentable)".to_string(),
         }
     }
 }

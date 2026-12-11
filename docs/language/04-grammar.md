@@ -525,6 +525,11 @@ and is rejected as a typing diagnostic.  The node is a `primary`, applied
 to its operand by ordinary juxtaposition, so `x |> cast[real]` is the same
 cast.  Empty brackets are a parse error.
 
+`try` (`docs/decisions/0060-undefined-and-unrepresentable.md`) adds no
+grammar either: it is an ambient builtin of one argument, applied by
+juxtaposition like `cast`, so `try a * b` is `(try a) * b` and the
+expression it covers is written in parentheses, `try (a * b)`.
+
 Punctuation (`== != < <= > >= + - * / ^ . | ( ) { } [ ] : ; ,`) the lexer
 already emits, so the records, blocks, and ascriptions here need no new
 tokens.  ADR 0031 adds five: `#` (free, since comments are `//`) plus

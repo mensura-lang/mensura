@@ -12,6 +12,10 @@ fiber); and a third fact, exactly one, holds of a unit and survives
 `*`, `/`, and an integer `^` exactly, so a unit product or power stays
 non-zero and `9.8 * meter / second^2` is plain.
 
+Amended by `0060-undefined-and-unrepresentable.md`: an overflow is
+unrepresentable, caught by `try` or dropping its output, rather than
+an evaluation error (decision 6).
+
 Amends ADR 0039 (decision boundaries also demand `!`-free
 values, and `is known` is removed) and ADR 0053 (the exact cast is
 `cast[int!, exact]`).  Touches

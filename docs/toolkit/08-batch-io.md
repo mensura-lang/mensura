@@ -12,7 +12,7 @@ grammar is the scalar grammar of
 ## The function
 
 ```
-batch(program, bindings, files) -> outputs | errors
+batch(program, bindings, files, on_drop) -> outputs | errors
 ```
 
 It lives in `mensura_runtime::batch`.  `program` is a resolved program,
@@ -20,6 +20,12 @@ It lives in `mensura_runtime::batch`.  `program` is a resolved program,
 field, and `files` maps a file name to its bytes.  `outputs` holds the
 export of every store as loaded and of every view; `errors` is every
 load error found.
+
+`on_drop` says what to do with a view output that cannot be computed
+because a result is unrepresentable (ADR 0060).  `Stop`, the default,
+fails the run naming every dropped output: the input is files the user
+can fix and run again.  `KeepGoing` completes the run without them and
+lists them in `outputs`.
 
 The function reads no filesystem, clock, environment, or locale, so
 equal arguments give equal bytes.  The command line, an agent harness,
@@ -181,8 +187,8 @@ A present empty text and a missing text both export as an empty cell.
 ## The command line
 
 ```
-mensura run <file> --data <dir>   [--out <dir>] [--show <name>]... [--max-errors <n>]
-mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors <n>]
+mensura run <file> --data <dir>   [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
+mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
 ```
 
 - `--data` uses the default bindings over a directory.  `--load` reads
@@ -193,6 +199,9 @@ mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors
   format.
 - `--max-errors` caps the load errors printed per store, 20 by default.
   The total is always printed.
+- `--keep-going` completes a run whose views drop outputs, prints a
+  warning naming each, and exits with status 3.  Without it the run
+  stops with an error, exit status 1.  It applies to `--db` runs too.
 - Either flag with `--db` is rejected.
 
 ## Validation
@@ -200,4 +209,5 @@ mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors
 `crates/mensura-runtime/src/batch.rs` pins the three laws of the ADR
 (determinism, agreement with `decode_jsonl` and `apply`, and the round
 trip of an export under the default bindings) and holds the rejection
-table.
+table.  It also pins that a dropped output stops the run by default and
+is left out and reported under `KeepGoing`.

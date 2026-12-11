@@ -37,6 +37,11 @@ use crate::state::{AppState, FailedView, StartError, Target};
 /// The response header carrying a position (decision 6).
 pub const POSITION_HEADER: &str = "Mensura-Position";
 
+/// The header on a read of a view the last materialization degraded: some
+/// of its outputs were dropped, here or upstream, so its static
+/// completeness does not hold (ADR 0060 decision 3).
+pub const DEGRADED_HEADER: &str = "Mensura-Degraded";
+
 /// How often the materializer checks for a new position when nothing has
 /// woken it: polling is the portable mechanism, and the in-process wake
 /// after each write is the optimization of it (decision 5).
@@ -139,7 +144,10 @@ pub async fn materialize_once(state: &AppState) -> Result<Materialized, RunError
     .expect("materialization does not panic");
     match result {
         Ok(materialized) => {
-            state.health().failed_views.clear();
+            let mut health = state.health();
+            health.failed_views.clear();
+            health.record_drops(&materialized);
+            drop(health);
             Ok(materialized)
         }
         Err(failure) => {
@@ -435,7 +443,13 @@ async fn read(
     })
     .await
     .map_err(|_| blocking_failed())??;
-    Ok((StatusCode::OK, position_header(position), Json(rows)).into_response())
+    let mut response = (StatusCode::OK, position_header(position), Json(rows)).into_response();
+    if is_view && state.health().degraded.contains(&table_name) {
+        response
+            .headers_mut()
+            .insert(DEGRADED_HEADER, HeaderValue::from_static("true"));
+    }
+    Ok(response)
 }
 
 async fn current_position(state: &AppState, name: &str, is_view: bool) -> Result<u64, ApiError> {
@@ -574,6 +588,27 @@ async fn health(State(state): State<AppState>) -> Result<Response, ApiError> {
             )
         })
         .collect();
+    let (dropped, degraded) = {
+        let health = state.health();
+        let dropped: Vec<serde_json::Value> = health
+            .dropped
+            .iter()
+            .map(|e| {
+                let key = e.output.key.as_ref().map(|key| {
+                    key.iter()
+                        .map(|(c, v)| (c.clone(), serde_json::Value::from(v.clone())))
+                        .collect::<serde_json::Map<_, _>>()
+                });
+                json!({
+                    "view": e.output.view,
+                    "key": key,
+                    "reason": e.output.reason,
+                    "position": e.position,
+                })
+            })
+            .collect();
+        (dropped, health.degraded.clone())
+    };
     let roles: Vec<&str> = state.config.roles.iter().map(|r| r.name()).collect();
     Ok(Json(json!({
         "ready": true,
@@ -583,6 +618,8 @@ async fn health(State(state): State<AppState>) -> Result<Response, ApiError> {
         "position": position,
         "views": views,
         "failed_views": failed,
+        "dropped_outputs": dropped,
+        "degraded_views": degraded,
     }))
     .into_response())
 }

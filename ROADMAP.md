@@ -205,7 +205,10 @@ mensura/
   exact cast fails, and so do `/` and `^` where the non-zero and
   non-negative facts (proved in `formal/`) cannot rule it out; the
   `stats` module's sample statistics are `real!`.  A state test narrows
-  the branch it guards (ADR 0059).
+  the branch it guards (ADR 0059).  An unrepresentable result (an
+  overflow) is caught by `try`, or else its output is dropped and
+  reported: a service stays live and flags the degraded views, and a
+  batch run stops unless `--keep-going` (ADR 0060).
 - **Design docs still to write** (each ahead of its milestone, per specs
   first): incremental refresh (`on_change`, the changelog, the plan IR,
   and the DBSP lowering) and the sampling qualifier that per-window

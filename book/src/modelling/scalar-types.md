@@ -76,15 +76,18 @@ negative number raised to a fractional power (`(-1.0) ^ 0.5`), or zero
 raised to a negative power, gives an
 [invalid](../transforming/missing-and-invalid.md) value instead, unless the
 checker can tell it never happens (dividing by `2.0`, by a count, or by
-a unit such as `second^2`, say).  A result too large to represent stops evaluation with an error naming it, as
-an `int` overflow does.  A literal too large for a `real` is rejected before
-the program runs.  A result too small to represent rounds to zero, as every
+a unit such as `second^2`, say).  A result too large to represent is
+**unrepresentable**, as an `int` overflow is: the value it would be part of
+is dropped and reported, unless the program catches it with
+[`try`](../transforming/missing-and-invalid.md#catching-a-result-too-large-try).
+A literal too large for a `real` is rejected before the program runs.  A result too small to represent rounds to zero, as every
 `real` result rounds.
 
 This keeps a failed computation out of your data.  In a dataframe, a z-score
 over a constant column or a mean over an empty group becomes a `NaN` that is
 stored, averaged, and compared without complaint (every comparison with it
-is false).  In Mensura the run stops at the division and says where.  When a
+is false).  In Mensura the division says it may be invalid, and the program
+must decide what that means before the value is stored.  When a
 divisor can be zero, say what that means in the program, for example
 `if sd > 0.0 then (x - m) / sd else 0.0`, or compute the ratio where its
 denominator cannot be zero.
@@ -131,7 +134,7 @@ The rounding modes are `floor`, `ceil`, `trunc`, `round`, and `round_even`.
 `round` sends a half away from zero (`2.5` becomes `3`, `-2.5` becomes `-3`);
 `round_even` sends it to the even neighbour (`2.5` becomes `2`, `0.5` becomes
 `0`), which avoids drifting upward when many halves are summed.  A value too
-large for an `int` stops evaluation with an error rather than wrapping.
+large for an `int` is unrepresentable rather than wrapped around.
 
 The `!` in `cast[int!, exact]` is part of the result type: a conversion that
 can fail must say so, and the compiler rejects `cast[int, exact]` and asks for

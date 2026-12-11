@@ -505,6 +505,15 @@ impl<'a> Evaluator<'a> {
                 spine.span,
             );
         }
+        if applied == arity && builtin == Builtin::Try {
+            // A const expression has no `!` (ADR 0056 decision 5), and a
+            // const overflow is already a diagnostic.
+            return self.fail(
+                "`try` cannot be evaluated in a const binding: a const \
+                 expression is never failed",
+                spine.span,
+            );
+        }
         if applied == arity {
             // Saturated at const time.  A reduction needs a *bag*, and there
             // are no const bags, so this cannot be evaluated here; it is also
