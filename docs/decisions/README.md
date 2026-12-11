@@ -70,3 +70,4 @@ both rows.
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted, marker implemented, division and `stats` pending; record `parse` per 0057 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted |
+| 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Proposed |
