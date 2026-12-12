@@ -311,7 +311,10 @@ impl<'a> Evaluator<'a> {
                 ));
             } else {
                 self.errors.push(ResolveError::new(
-                    format!("unknown name `{name}` in a const expression"),
+                    format!(
+                        "unknown name `{name}` in a const expression{}",
+                        crate::expr_check::import_hint(name)
+                    ),
                     span,
                 ));
             }
@@ -674,7 +677,10 @@ impl<'a> Evaluator<'a> {
         }
         let Some(env) = self.modules.get(module) else {
             return self.fail(
-                format!("unknown module `{module}` in a const expression"),
+                format!(
+                    "unknown module `{module}` in a const expression{}",
+                    crate::expr_check::import_hint(module)
+                ),
                 base.span,
             );
         };

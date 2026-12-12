@@ -164,6 +164,9 @@ always with `!`, and a text that does not match is an invalid value.
 With named placeholders the bracket lists one `.f: T!` per field, in
 any order, and the result is a record whose fields are invalid from the
 first piece of the text that does not match.
+`{:.Nf}` rounds the stored value to the nearest text with `N` decimals,
+a tie to the even digit, so format the value itself rather than rounding
+it first.
 
 Operators, from the loosest to the tightest:
 
@@ -183,7 +186,9 @@ Operators, from the loosest to the tightest:
 `x ?? d` is `d` when `x` is missing, and `x !! d` is `d` when `x` is
 invalid.  `<<` and `>>` are the smaller and the larger of two values, and
 `<:` and `:>` keep the left and the right.  Arithmetic never mixes `int`
-and `real`.  See [Missing and invalid values](../transforming/missing-and-invalid.md).
+and `real`.  After `flat_map |_, r| if r.x is missing then () else r`,
+`r.x` is total in the stages that follow, so a reducer over it needs no
+`??`.  See [Missing and invalid values](../transforming/missing-and-invalid.md).
 
 ## Library
 
@@ -284,5 +289,20 @@ mensura run program.mensura --load <bindings.toml> --out <dir>
 
 `--data` reads each store from `<store>.csv` in the directory, with one
 column per field, and `--out` writes each view to `<view>.csv`.  A
-bindings file renames columns and files.  See
-[Loading and exporting files](../getting-started/loading-and-exporting.md).
+bindings file, passed with `--load`, names the file of a store, the
+header of a field, and the cell texts read as missing; its file names
+are relative to itself:
+
+```toml
+[[load]]
+store = "readings"
+file  = "sensor_log.csv"
+
+[load.columns]
+temp = { header = "Temp", missing = ["n/a"] }
+```
+
+A field keeps its `snake_case` name whatever the header says.  See
+[Loading and exporting files](../getting-started/loading-and-exporting.md)
+and its section
+[When the files do not match the names](../getting-started/loading-and-exporting.md#when-the-files-do-not-match-the-names).

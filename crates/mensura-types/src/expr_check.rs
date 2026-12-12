@@ -1372,7 +1372,51 @@ fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>
         Some(ty) => Ok(ty.clone()),
         None if name == "format" => type_format(ctx, &[], span),
         None if name == "parse" => Err(vec![parse_needs_bracket(span)]),
-        None => Err(vec![TypeError::new(format!("unknown name `{name}`"), span)]),
+        None => Err(vec![TypeError::new(
+            format!("unknown name `{name}`{}", import_hint(name)),
+            span,
+        )]),
+    }
+}
+
+/// Where a value that may be invalid gets its marker: the smallest
+/// subexpression of `expr` that may be invalid while none of its operands
+/// may.  A diagnostic about the marker then points at the `cast`, the
+/// `parse`, or the `invalid` that produced it, not at the whole field.
+/// This only re-types operands in `expr`'s own context; a lambda or a
+/// block, whose body sees other names, is not entered.
+pub(crate) fn failure_origin(ctx: &Context, expr: &Expr) -> Span {
+    // A bare `invalid` has no type by itself, so it is recognized by form.
+    let may_fail = |e: &Expr| {
+        matches!(e.kind, ExprKind::Marker(Marker::Invalid))
+            || matches!(
+                type_expr(ctx, e),
+                Ok(Ty::Value { opt, .. } | Ty::Bag { opt, .. }) if opt.may_fail()
+            )
+    };
+    let operands: Vec<&Expr> = match &expr.kind {
+        ExprKind::App(f, a) => vec![f, a],
+        ExprKind::Unary(_, a) | ExprKind::Member(a, _) => vec![a],
+        // `!!` discharges its left side, so a failure that remains came
+        // from its right.
+        ExprKind::Binary(BinOp::Recover, _, d) => vec![d],
+        ExprKind::Binary(_, a, b) => vec![a, b],
+        ExprKind::If { then, els, .. } => vec![then, els],
+        _ => Vec::new(),
+    };
+    match operands.into_iter().find(|e| may_fail(e)) {
+        Some(inner) => failure_origin(ctx, inner),
+        None => expr.span,
+    }
+}
+
+/// The hint for an unknown name that is a bundled module the program did
+/// not import: a module is in scope only after its `import` (ADR 0027).
+pub(crate) fn import_hint(name: &str) -> String {
+    if crate::modules::BUNDLED_MODULES.contains(&name) {
+        format!("; `{name}` is a bundled module: add `import {name}`")
+    } else {
+        String::new()
     }
 }
 
@@ -2223,9 +2267,12 @@ fn accumulator_domain(mapped: &Ty, what: &str, span: Span) -> Result<ColumnType,
     if opt.may_be_missing() {
         return Err(vec![TypeError::new(
             format!(
-                // ADR 0039.
-                "{what} requires a total bag; this mapper may produce a missing value, \
-                 so discharge it with `??` upstream"
+                // ADR 0039; the filter narrows the field.
+                "{what} requires a total bag; this mapper may produce a missing value: \
+                 drop the rows where it is missing upstream, as in \
+                 `flat_map |_, r| if r.x is missing then () else r`, after which \
+                 `r.x` is total, or, to count a missing value as a stated default \
+                 instead, write `r.x ?? default` upstream"
             ),
             span,
         )]);
@@ -4516,7 +4563,14 @@ fn equatable_value(
         Ok((domain, opt)) if domain.is_equatable() => Some((domain, opt)),
         Ok((domain, _)) => {
             errs.push(TypeError::new(
-                format!("`==`/`!=` is not defined on {}", domain_name(&domain)),
+                // Only the `real`-backed domains are not equatable.
+                format!(
+                    "`==`/`!=` is not defined on {}: rounding makes exact equality \
+                     unreliable; compare within a tolerance with `math.close_abs tol a b` \
+                     (`|a - b| <= tol`) or `math.close_rel r a b` (within the fraction \
+                     `r` of the larger magnitude), after `import math`",
+                    domain_name(&domain)
+                ),
                 span,
             ));
             None
@@ -5198,8 +5252,10 @@ mod tests {
             Ok(total(ColumnType::Bool))
         );
         assert_eq!(ty_of(&ctx, "r.at == r.at"), Ok(total(ColumnType::Bool)));
-        let errs = ty_of(&ctx, "r.temperature == 30.0").expect_err("real equality");
-        assert!(errs[0].message.contains("not defined on real"));
+        for needle in ["not defined on real", "`math.close_abs", "`math.close_rel"] {
+            let errs = ty_of(&ctx, "r.temperature == 30.0").expect_err("real equality");
+            assert!(errs[0].message.contains(needle), "{needle}");
+        }
         let errs = ty_of(&ctx, "r.status == \"activ\"").expect_err("bad variant");
         assert!(errs[0].message.contains("not a variant of `Status`"));
     }
@@ -5390,8 +5446,23 @@ mod tests {
     #[test]
     fn aggregates_require_a_total_bag() {
         let ctx = bag_ctx();
-        let errs = ty_of(&ctx, "bag.sum b.peak").expect_err("optional bag");
-        assert!(errs[0].message.contains("total bag"));
+        // The hint leads with dropping the missing rows, which narrows the
+        // field; a default is the alternative.
+        for (src, needle) in [
+            ("bag.sum b.peak", "total bag"),
+            ("bag.sum b.peak", "if r.x is missing then () else r"),
+            (
+                "fold `+` (|r| r.peak) b",
+                "drop the rows where it is missing",
+            ),
+            (
+                "fold `+` (|r| r.peak) b",
+                "to count a missing value as a stated default",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(errs[0].message.contains(needle), "{src}: {needle}");
+        }
     }
 
     /// Projections, folds, and casts, one row per typing rule.  `true` in

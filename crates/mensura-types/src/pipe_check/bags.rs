@@ -151,7 +151,7 @@ fn bag_record_content(
         match ty {
             Ty::Bag { domain, opt } => {
                 saw_window = true;
-                errs.extend(failing_column(&name, opt, span));
+                errs.extend(failing_column(ctx, &name, opt, span, value));
                 if opt.may_be_missing() {
                     totality.mark_optional(name.clone());
                 }
@@ -160,7 +160,7 @@ fn bag_record_content(
             ty => match column_of(&ty) {
                 Some((domain, opt)) => {
                     saw_aggregate = true;
-                    errs.extend(failing_column(&name, opt, span));
+                    errs.extend(failing_column(ctx, &name, opt, span, value));
                     if opt.may_be_missing() {
                         totality.mark_optional(name.clone());
                     }
