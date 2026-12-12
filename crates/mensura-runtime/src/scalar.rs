@@ -6,6 +6,9 @@
 //! which the lexer shares; this module only dispatches on the column type
 //! and supplies what needs the schema, an enum's variants.
 
+use std::collections::BTreeMap;
+
+use mensura_syntax::formatting::{Kind, Spec, Template};
 use mensura_syntax::scalar::{
     NumberError, format_real, normalize_instant, parse_bool, parse_int, parse_real, validate_date,
 };
@@ -73,9 +76,68 @@ pub fn format_scalar(value: &Value) -> Option<String> {
 /// `mensura_syntax::formatting`'s.  `Err` only for a template the checker
 /// should have rejected.
 pub fn format_value(template: &str, value: Value) -> Result<Value, String> {
-    use mensura_syntax::formatting::{Kind, Spec, Template};
-    let kind = match &value {
-        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return Ok(value),
+    let t = Template::parse(template)?;
+    if t.is_named() {
+        return Err("`format` of a single value with named placeholders".into());
+    }
+    write_holes(&t, &[value])
+}
+
+/// `format template r` with named placeholders (ADR 0057 decision 2): each
+/// placeholder's field of `fields` in its place.  The text is failed if any
+/// of the template's fields is, otherwise missing if any is; fields the
+/// template does not name are ignored.  `Err` only for a template or a
+/// record the checker should have rejected.
+pub fn format_record(template: &str, fields: &BTreeMap<String, Value>) -> Result<Value, String> {
+    let t = Template::parse(template)?;
+    let values = t
+        .holes
+        .iter()
+        .map(|p| {
+            let field = p.field.as_ref().ok_or("`format` of a record with `{}`")?;
+            fields
+                .get(field)
+                .cloned()
+                .ok_or_else(|| format!("`format` of a record without `.{field}`"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    write_holes(&t, &values)
+}
+
+/// Write `values[i]` into the `i`th placeholder of `t`, lifting the
+/// markers: an unrepresentable value first, then a failed one, then a
+/// missing one, passes through as the whole text.
+fn write_holes(t: &Template, values: &[Value]) -> Result<Value, String> {
+    let markers: [fn(&Value) -> bool; 3] = [
+        |v| matches!(v, Value::Unrepresentable(_)),
+        |v| matches!(v, Value::Invalid),
+        |v| matches!(v, Value::Missing),
+    ];
+    for marker in markers {
+        if let Some(v) = values.iter().find(|v| marker(v)) {
+            return Ok(v.clone());
+        }
+    }
+    let mut texts = Vec::with_capacity(values.len());
+    for (p, value) in t.holes.iter().zip(values) {
+        let kind = value_kind(value).expect("a present value");
+        let text = match (Spec::parse(p.spec.as_deref(), kind)?, value) {
+            (Spec::Canonical, _) => format_scalar(value).expect("a present value has a text"),
+            (spec, Value::Int(n)) => spec.write_int(*n),
+            (spec, Value::Real(x)) => spec.write_real(*x),
+            (spec, Value::Date(d)) => spec.write_date(d),
+            (spec, Value::Instant(i)) => spec.write_instant(i),
+            _ => return Err("`format` with a spec its value's type takes none of".into()),
+        };
+        texts.push(text);
+    }
+    Ok(Value::Text(t.fill(&texts)))
+}
+
+/// The placeholder kind of a present value.
+fn value_kind(value: &Value) -> Option<Kind> {
+    Some(match value {
+        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return None,
         Value::Int(_) => Kind::Int,
         Value::Real(_) => Kind::Real,
         Value::Bool(_) => Kind::Bool,
@@ -83,17 +145,7 @@ pub fn format_value(template: &str, value: Value) -> Result<Value, String> {
         Value::Instant(_) => Kind::Instant,
         Value::Text(_) => Kind::Text,
         Value::Enum(_) | Value::OrderedEnum(_) => Kind::Enum,
-    };
-    let t = Template::parse(template)?;
-    let text = match (Spec::parse(t.spec.as_deref(), kind)?, &value) {
-        (Spec::Canonical, _) => format_scalar(&value).expect("a present value has a text"),
-        (spec, Value::Int(n)) => spec.write_int(*n),
-        (spec, Value::Real(x)) => spec.write_real(*x),
-        (spec, Value::Date(d)) => spec.write_date(d),
-        (spec, Value::Instant(i)) => spec.write_instant(i),
-        _ => return Err("`format` with a spec its value's type takes none of".into()),
-    };
-    Ok(Value::Text(t.fill(&text)))
+    })
 }
 
 /// `parse[T!] template text` (ADR 0057 decision 2, ADR 0068): the value of
@@ -102,51 +154,88 @@ pub fn format_value(template: &str, value: Value) -> Result<Value, String> {
 /// unrepresentable text passes through as it is.  `Err` only for a template
 /// or a type the checker should have rejected.
 pub fn parse_value(template: &str, ty: &ColumnType, text: Value) -> Result<Value, String> {
-    use mensura_syntax::formatting::{Kind, Spec, Template};
     let s = match text {
         Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return Ok(text),
         Value::Text(s) => s,
         _ => return Err("`parse` of a value that is not a text".into()),
     };
-    let kind = match ty {
-        ColumnType::Int => Kind::Int,
-        ColumnType::Real => Kind::Real,
-        ColumnType::Bool => Kind::Bool,
-        ColumnType::Date => Kind::Date,
-        ColumnType::Instant => Kind::Instant,
-        ColumnType::Text => Kind::Text,
-        ColumnType::Enum { .. } => Kind::Enum,
-        ColumnType::Quantity(_) => return Err("`parse` into a quantity".into()),
-    };
     let t = Template::parse(template)?;
-    let spec = Spec::parse(t.spec.as_deref(), kind)?;
-    let read = match ty {
-        ColumnType::Int => t
-            .extract(&s, kind, |x| spec.read_int(x).is_some())
-            .and_then(|x| spec.read_int(x))
-            .map(Value::Int),
-        ColumnType::Real => t
-            .extract(&s, kind, |x| spec.read_real(x).is_some())
-            .and_then(|x| spec.read_real(x))
-            .map(Value::Real),
-        ColumnType::Bool => t
-            .extract(&s, kind, |x| parse_bool(x).is_some())
-            .and_then(parse_bool)
-            .map(Value::Bool),
-        ColumnType::Date => t
-            .extract(&s, kind, |x| spec.read_date(x).is_some())
-            .and_then(|x| spec.read_date(x))
-            .map(Value::Date),
-        ColumnType::Instant => t
-            .extract(&s, kind, |x| spec.read_instant(x).is_some())
-            .and_then(|x| spec.read_instant(x))
-            .map(Value::Instant),
-        ColumnType::Text => t
-            .extract(&s, kind, |_| true)
-            .map(|x| Value::Text(unicode::to_nfc(x))),
+    if t.is_named() {
+        return Err("`parse[T!]` with named placeholders".into());
+    }
+    let mut values = read_holes(&t, std::slice::from_ref(ty), &s)?;
+    Ok(values.pop().expect("one placeholder"))
+}
+
+/// `parse[.f: F!, ...] template text`, the record form (ADR 0057 decision
+/// 2): each field of `fields` read from its named placeholder.  A field is
+/// the failed value unless the one pass got through the literal text after
+/// its placeholder (and through the end of the text for the last one), so
+/// the failed fields are a suffix in template order.  The checker admits a
+/// total text only; an unrepresentable one makes every field so.  `Err`
+/// only for a template or fields the checker should have rejected.
+pub fn parse_record(
+    template: &str,
+    fields: &[(String, ColumnType)],
+    text: Value,
+) -> Result<BTreeMap<String, Value>, String> {
+    let t = Template::parse(template)?;
+    let types = t
+        .holes
+        .iter()
+        .map(|p| {
+            let field = p.field.as_ref().ok_or("record `parse` with `{}`")?;
+            fields
+                .iter()
+                .find(|(name, _)| name == field)
+                .map(|(_, ty)| ty.clone())
+                .ok_or_else(|| format!("record `parse` without `.{field}`"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let values = match text {
+        Value::Text(s) => read_holes(&t, &types, &s)?,
+        Value::Unrepresentable(_) => vec![text; types.len()],
+        _ => return Err("record `parse` of a text that is not total".into()),
+    };
+    Ok(t.holes
+        .iter()
+        .zip(values)
+        .map(|(p, v)| (p.field.clone().expect("named"), v))
+        .collect())
+}
+
+/// Read each placeholder of `t` from `s` as `types[i]`: its value where the
+/// one pass confirmed it, the failed value from the first mismatch on.
+fn read_holes(t: &Template, types: &[ColumnType], s: &str) -> Result<Vec<Value>, String> {
+    let mut specs = Vec::with_capacity(types.len());
+    for (p, ty) in t.holes.iter().zip(types) {
+        let kind = column_kind(ty).ok_or("`parse` into a quantity")?;
+        specs.push(Spec::parse(p.spec.as_deref(), kind)?);
+    }
+    let text_like = |i: usize| matches!(types[i], ColumnType::Text | ColumnType::Enum { .. });
+    let read = |i: usize, x: &str| read_one(&specs[i], &types[i], x);
+    let confirmed = t.scan(s, text_like, |i, x| read(i, x).is_some());
+    let mut values: Vec<Value> = confirmed
+        .iter()
+        .enumerate()
+        .map(|(i, x)| read(i, x).expect("the pass confirmed it"))
+        .collect();
+    values.resize(types.len(), Value::Invalid);
+    Ok(values)
+}
+
+/// The value of type `ty` the whole text `x` is under `spec`, if any.
+fn read_one(spec: &Spec, ty: &ColumnType, x: &str) -> Option<Value> {
+    match ty {
+        ColumnType::Int => spec.read_int(x).map(Value::Int),
+        ColumnType::Real => spec.read_real(x).map(Value::Real),
+        ColumnType::Bool => parse_bool(x).map(Value::Bool),
+        ColumnType::Date => spec.read_date(x).map(Value::Date),
+        ColumnType::Instant => spec.read_instant(x).map(Value::Instant),
+        ColumnType::Text => Some(Value::Text(unicode::to_nfc(x))),
         ColumnType::Enum {
             variants, ordered, ..
-        } => t.extract(&s, kind, |_| true).and_then(|x| {
+        } => {
             let x = unicode::to_nfc(x);
             if !variants.contains(&x) {
                 None
@@ -155,10 +244,23 @@ pub fn parse_value(template: &str, ty: &ColumnType, text: Value) -> Result<Value
             } else {
                 Some(Value::Enum(x))
             }
-        }),
+        }
         ColumnType::Quantity(_) => None,
-    };
-    Ok(read.unwrap_or(Value::Invalid))
+    }
+}
+
+/// The placeholder kind of a type `parse` reads, `None` for a quantity.
+fn column_kind(ty: &ColumnType) -> Option<Kind> {
+    Some(match ty {
+        ColumnType::Int => Kind::Int,
+        ColumnType::Real => Kind::Real,
+        ColumnType::Bool => Kind::Bool,
+        ColumnType::Date => Kind::Date,
+        ColumnType::Instant => Kind::Instant,
+        ColumnType::Text => Kind::Text,
+        ColumnType::Enum { .. } => Kind::Enum,
+        ColumnType::Quantity(_) => return None,
+    })
 }
 
 /// A text as the language holds it: free of code points unassigned in the
@@ -434,6 +536,139 @@ mod tests {
                     "{template} {text:?}"
                 );
             }
+        }
+    }
+
+    fn record(fields: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        fields
+            .iter()
+            .map(|(f, v)| (f.to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn format_writes_each_field_in_its_placeholder() {
+        // ADR 0057 decision 2: each named placeholder takes its field,
+        // with its own spec; other fields are not read.
+        let row = record(&[
+            ("city", Value::Text("Lyon".into())),
+            ("temp", Value::Real(21.456)),
+            ("n", Value::Int(7)),
+            ("on", Value::Date("2026-03-07".into())),
+            ("unused", Value::Missing),
+        ]);
+        let t = |s: &str| Value::Text(s.into());
+        for (template, expected) in [
+            ("{.city}: {.temp:.1f} C", t("Lyon: 21.5 C")),
+            ("#{.n:03} {.city}", t("#007 Lyon")),
+            ("{.on:%-d %b %Y} ({.n})", t("7 Mar 2026 (7)")),
+            ("{{{.city}}}", t("{Lyon}")),
+        ] {
+            assert_eq!(format_record(template, &row), Ok(expected), "{template}");
+        }
+        // The text is failed if any field is, otherwise missing if any is.
+        let mixed = record(&[
+            ("a", Value::Int(1)),
+            ("m", Value::Missing),
+            ("f", Value::Invalid),
+        ]);
+        for (template, expected) in [
+            ("{.a} {.m}", Value::Missing),
+            ("{.m} {.f}", Value::Invalid),
+            ("{.f} {.m}", Value::Invalid),
+            ("{.a}", t("1")),
+        ] {
+            assert_eq!(format_record(template, &mixed), Ok(expected), "{template}");
+        }
+    }
+
+    #[test]
+    fn record_parse_fails_a_suffix_of_its_fields() {
+        // ADR 0057 decision 2: a field is valid once the pass got through
+        // the literal after it, and through the end for the last one.
+        let fields = vec![
+            ("price".to_string(), ColumnType::Real),
+            ("qty".to_string(), ColumnType::Int),
+        ];
+        let template = "{.price} USD x {.qty}";
+        for (text, price, qty) in [
+            ("12.5 USD x 3", Value::Real(12.5), Value::Int(3)),
+            ("12 EUR x 3", Value::Invalid, Value::Invalid),
+            ("12 USD x 3 and more", Value::Real(12.0), Value::Invalid),
+            ("12 USD x three", Value::Real(12.0), Value::Invalid),
+            ("x USD x 3", Value::Invalid, Value::Invalid),
+        ] {
+            assert_eq!(
+                parse_record(template, &fields, Value::Text(text.into())),
+                Ok(record(&[("price", price), ("qty", qty)])),
+                "{text:?}"
+            );
+        }
+        // An enum's text ends at its literal and must be a variant; a
+        // `text` takes everything up to the literal's first occurrence.
+        let fields = vec![
+            ("s".to_string(), status()),
+            ("note".to_string(), ColumnType::Text),
+        ];
+        for (text, s, note) in [
+            (
+                "[ok] fine",
+                Value::Enum("ok".into()),
+                Value::Text("fine".into()),
+            ),
+            ("[nope] fine", Value::Invalid, Value::Invalid),
+            (
+                "[ok] ] x",
+                Value::Enum("ok".into()),
+                Value::Text("] x".into()),
+            ),
+        ] {
+            assert_eq!(
+                parse_record("[{.s}] {.note}", &fields, Value::Text(text.into())),
+                Ok(record(&[("s", s), ("note", note)])),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_parse_reads_back_what_format_writes() {
+        // ADR 0057 decision 6 over the record form: both laws, on a
+        // lossless template.
+        let template = "{.who}: {.n:,} on {.on:%d/%m/%Y}, {.x:+}";
+        let fields = vec![
+            ("who".to_string(), ColumnType::Text),
+            ("n".to_string(), ColumnType::Int),
+            ("on".to_string(), ColumnType::Date),
+            ("x".to_string(), ColumnType::Real),
+        ];
+        for row in [
+            record(&[
+                ("who", Value::Text("pump 3".into())),
+                ("n", Value::Int(-1_234_567)),
+                ("on", Value::Date("2026-12-31".into())),
+                ("x", Value::Real(-0.25)),
+            ]),
+            record(&[
+                ("who", Value::Text(String::new())),
+                ("n", Value::Int(0)),
+                ("on", Value::Date("2026-01-01".into())),
+                ("x", Value::Real(1e21)),
+            ]),
+        ] {
+            let Ok(Value::Text(text)) = format_record(template, &row) else {
+                panic!("formats");
+            };
+            assert_eq!(
+                parse_record(template, &fields, Value::Text(text.clone())),
+                Ok(row.clone()),
+                "{text:?}"
+            );
+            let back = parse_record(template, &fields, Value::Text(text.clone())).expect("reads");
+            assert_eq!(
+                format_record(template, &back),
+                Ok(Value::Text(text.clone()))
+            );
         }
     }
 

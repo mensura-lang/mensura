@@ -19,7 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Ident, Marker, Presence, Span, UnOp, flatten_app};
+use mensura_syntax::{
+    BinOp, Expr, ExprKind, Ident, Marker, Presence, Span, TypeArg, UnOp, flatten_app,
+};
 
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
@@ -1420,8 +1422,8 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     let ExprKind::Name(name) = &head.kind else {
         return Err(not_applicable(ctx, head));
     };
-    // `format` takes as many values as its template has placeholders, so it
-    // is typed on its own, like `desc`.  A local of that name shadows it.
+    // `format` takes a value or a record as its template says, so it is
+    // typed on its own, like `desc`.  A local of that name shadows it.
     if name == "format" && ctx.lookup(name).is_none() {
         return type_format(ctx, &args, head.span);
     }
@@ -2579,12 +2581,14 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
     }
 }
 
-/// `format t x` (ADR 0057, step 1): the text of `x` in template `t`, a
-/// string literal with one anonymous placeholder whose spec must fit `x`'s
-/// type.  Never fails; it lifts `?` and `!` from `x`.  A quantity is
-/// rejected (decision 7): the unit belongs in the template's text.
+/// `format t x` (ADR 0057): the text of `x` in template `t`, a string
+/// literal with one anonymous placeholder whose spec must fit `x`'s type.
+/// With named placeholders, `format t r` writes each named field of the
+/// record `r`, which may carry others.  Never fails; it lifts `?` and `!`
+/// from the values it writes.  A quantity is rejected (decision 7): the
+/// unit belongs in the template's text.
 fn type_format(ctx: &Context, args: &[&Expr], head_span: Span) -> Result<Ty, Vec<TypeError>> {
-    use mensura_syntax::formatting::{Kind, Spec, Template};
+    use mensura_syntax::formatting::{Spec, Template};
     let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
     let Some((template, values)) = args.split_first() else {
         return err(
@@ -2601,58 +2605,94 @@ fn type_format(ctx: &Context, args: &[&Expr], head_span: Span) -> Result<Ty, Vec
         );
     };
     let t = Template::parse(src).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    let what = if t.is_named() { "record" } else { "value" };
     let value = match values {
         [value] => value,
         [] => {
             return err(
-                "`format` needs the value for its template's placeholder, as \
-                 in `format \"{}\" x`"
-                    .to_string(),
+                format!(
+                    "`format` needs the {what} for its template's \
+                     placeholders, as in `format \"{{}}\" x` or \
+                     `format \"{{.a}}\" r`"
+                ),
                 head_span,
             );
         }
         [_, extra, ..] => {
             return err(
-                "the template has one placeholder, so `format` takes one value \
-                 after it"
-                    .to_string(),
+                format!("the template takes one {what}, so `format` takes one value after it"),
                 extra.span,
             );
         }
     };
-    let (domain, opt) = match type_expr(ctx, value)? {
-        Ty::Value { domain, opt, .. } => (domain, opt),
-        other => {
+    let ty = type_expr(ctx, value)?;
+    // Each placeholder's value type, with where to point a complaint.
+    let holes: Vec<(Ty, String)> = if t.is_named() {
+        // Decision 2: the record may carry fields the template does not
+        // name, such as a whole row.
+        let Ty::Record(fields) = &ty else {
             return err(
                 format!(
-                    "`format` writes a single value, found {}",
-                    describe_ty(&other)
+                    "a template with named placeholders writes the fields of \
+                     a record, found {}",
+                    describe_ty(&ty)
                 ),
                 value.span,
             );
+        };
+        let mut holes = Vec::new();
+        for p in &t.holes {
+            let name = p.field.as_ref().expect("named");
+            let Some(field) = fields.get(name) else {
+                return err(
+                    format!("the record has no field `.{name}` for the template's `{{.{name}}}`"),
+                    value.span,
+                );
+            };
+            holes.push((field.clone(), format!("field `.{name}`")));
         }
+        holes
+    } else {
+        vec![(ty, "the value".to_string())]
     };
-    let kind = match &domain {
-        ColumnType::Int => Kind::Int,
-        ColumnType::Real => Kind::Real,
-        ColumnType::Bool => Kind::Bool,
-        ColumnType::Date => Kind::Date,
-        ColumnType::Instant => Kind::Instant,
-        ColumnType::Text => Kind::Text,
-        ColumnType::Enum { .. } => Kind::Enum,
-        ColumnType::Quantity(_) => {
+    let mut opt = Optionality::Total;
+    for ((ty, what), p) in holes.iter().zip(&t.holes) {
+        let domain = match ty {
+            Ty::Value { domain, opt: o, .. } => {
+                opt = opt.join(*o);
+                domain
+            }
+            other => {
+                return err(
+                    if p.field.is_some() {
+                        format!(
+                            "`format` writes a single value into each \
+                             placeholder, and {what} is {}",
+                            describe_ty(other)
+                        )
+                    } else {
+                        format!(
+                            "`format` writes a single value, found {}",
+                            describe_ty(other)
+                        )
+                    },
+                    value.span,
+                );
+            }
+        };
+        let Some(kind) = template_kind(domain) else {
             return err(
                 format!(
                     "`format` does not write a quantity ({}): divide it by a \
                      unit and put the unit in the template, as in \
                      `format \"{{}} km\" (d / si.km)`",
-                    domain_name(&domain)
+                    domain_name(domain)
                 ),
                 value.span,
             );
-        }
-    };
-    Spec::parse(t.spec.as_deref(), kind).map_err(|e| vec![TypeError::new(e, template.span)])?;
+        };
+        Spec::parse(p.spec.as_deref(), kind).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    }
     Ok(Ty::Value {
         domain: ColumnType::Text,
         opt,
@@ -2697,21 +2737,190 @@ fn parse_needs_bracket(span: Span) -> TypeError {
 /// that text `s` holds in template `t`, failed when `s` is outside the
 /// template's language.  The bracket is the result type and must carry its
 /// `!`; the input's `?` and `!` lift, so a `text?` gives a `T?!`.
+///
+/// `parse[.f: F!, ...] t s`, the record form (decisions 2 and 3): one field
+/// entry per named placeholder, in any order, and a record whose every
+/// field is `F!`.  It reads a total `text`.
 fn type_parse(
     ctx: &Context,
-    targs: &[mensura_syntax::TypeExpr],
+    targs: &[TypeArg],
     args: &[&Expr],
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
-    use mensura_syntax::TypeKind;
     use mensura_syntax::formatting::{Spec, Template};
     let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
-    let [target] = targs else {
+    let record = targs.iter().any(|a| a.field.is_some());
+    if record {
+        if let Some(plain) = targs.iter().find(|a| a.field.is_none()) {
+            return err(
+                "a `parse` bracket holds one result type or only field \
+                 entries, never both, as in `parse[int!]` or \
+                 `parse[.a: int!, .b: text!]`"
+                    .to_string(),
+                plain.span,
+            );
+        }
+        for (i, a) in targs.iter().enumerate() {
+            let f = a.field.as_ref().expect("a field entry");
+            if targs[..i]
+                .iter()
+                .any(|b| b.field.as_ref().is_some_and(|g| g.name == f.name))
+            {
+                return err(
+                    format!("the field `.{}` is listed twice in the bracket", f.name),
+                    a.span,
+                );
+            }
+        }
+    } else if targs.len() != 1 {
         return err(
             "`parse` takes one result type, as in `parse[int!] \"{}\" s`".to_string(),
             span,
         );
+    }
+    let mut domains = Vec::with_capacity(targs.len());
+    for a in targs {
+        domains.push(parse_domain(ctx, a)?);
+    }
+    let (template, text) = match args {
+        [template, text] => (template, text),
+        [] | [_] => {
+            return err(
+                "`parse[...]` needs a template and the text to read, as in \
+                 `parse[int!] \"{}\" s`"
+                    .to_string(),
+                span,
+            );
+        }
+        [_, _, extra, ..] => {
+            return err(
+                "`parse` reads one text after its template".to_string(),
+                extra.span,
+            );
+        }
     };
+    let ExprKind::Str(src) = &template.kind else {
+        return err(
+            "the template of `parse` is a string literal, so that it is \
+             checked with the program"
+                .to_string(),
+            template.span,
+        );
+    };
+    let t = Template::parse(src).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    let at_template = |e: String| vec![TypeError::new(e, template.span)];
+    if record != t.is_named() {
+        return err(
+            if record {
+                "the bracket lists fields, so the template names them, as in \
+                 `parse[.a: int!, .b: text!] \"{.a} {.b}\" s`"
+            } else {
+                "the template names its fields, so the bracket lists them, as \
+                 in `parse[.a: int!, .b: text!] \"{.a} {.b}\" s`"
+            }
+            .to_string(),
+            template.span,
+        );
+    }
+    // The domain of each placeholder, in template order.
+    let mut holes = Vec::with_capacity(t.holes.len());
+    if record {
+        for p in &t.holes {
+            let name = p.field.as_ref().expect("named");
+            let Some(i) = targs
+                .iter()
+                .position(|a| a.field.as_ref().is_some_and(|f| &f.name == name))
+            else {
+                return err(
+                    format!(
+                        "the template's field `.{name}` has no entry in the \
+                         bracket; add `.{name}: T!` with its type"
+                    ),
+                    template.span,
+                );
+            };
+            holes.push(&domains[i]);
+        }
+        if let Some(a) = targs.iter().find(|a| {
+            let f = a.field.as_ref().expect("a field entry");
+            !t.holes
+                .iter()
+                .any(|p| p.field.as_ref().is_some_and(|g| *g == f.name))
+        }) {
+            return err(
+                format!(
+                    "the bracket's field `.{}` is not in the template",
+                    a.field.as_ref().expect("a field entry").name
+                ),
+                a.span,
+            );
+        }
+    } else {
+        holes.push(&domains[0]);
+    }
+    for (i, (p, domain)) in t.holes.iter().zip(&holes).enumerate() {
+        let kind = template_kind(domain).expect("a named scalar type is no quantity");
+        let spec = Spec::parse(p.spec.as_deref(), kind).map_err(at_template)?;
+        t.check_parse(i, &spec, kind).map_err(at_template)?;
+    }
+    let opt = match type_expr(ctx, text)? {
+        Ty::Value {
+            domain: ColumnType::Text,
+            opt,
+            ..
+        } => opt,
+        other => {
+            return err(
+                format!("`parse` reads a `text`, found {}", describe_ty(&other)),
+                text.span,
+            );
+        }
+    };
+    if !record {
+        return Ok(Ty::Value {
+            domain: domains.pop().expect("one result type"),
+            opt: opt.join(Optionality::Failing),
+            facts: Facts::NONE,
+        });
+    }
+    // Decision 2: the markers sit on the fields, never on the record, so
+    // the input is total.  ADR 0057 leaves a `text?` input open.
+    if opt != Optionality::Total {
+        return err(
+            format!(
+                "the record form of `parse` reads a total `text`, and this \
+                 one is `text{}`; settle the text first (`s ?? \"\"`, \
+                 `s !! \"\"`), or read each value with `parse[T!] \"{{}}\"`, \
+                 which lifts the markers",
+                opt.suffix()
+            ),
+            text.span,
+        );
+    }
+    Ok(Ty::Record(
+        targs
+            .iter()
+            .zip(domains)
+            .map(|(a, domain)| {
+                (
+                    a.field.as_ref().expect("a field entry").name.clone(),
+                    Ty::Value {
+                        domain,
+                        opt: Optionality::Failing,
+                        facts: Facts::NONE,
+                    },
+                )
+            })
+            .collect(),
+    ))
+}
+
+/// The domain a `parse` bracket element names: a scalar type or an enum,
+/// with its `!` and no `?`.
+fn parse_domain(ctx: &Context, arg: &TypeArg) -> Result<ColumnType, Vec<TypeError>> {
+    use mensura_syntax::TypeKind;
+    let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
+    let target = &arg.ty;
     let TypeKind::Named(tname) = &target.kind else {
         return err(
             "`parse` does not read a quantity: read a `real` and multiply it \
@@ -2722,9 +2931,14 @@ fn type_parse(
     };
     if let Some(q) = target.optional {
         return err(
-            "the result type of `parse` takes no `?`: a missing text gives a \
-             missing value without it"
-                .to_string(),
+            if arg.field.is_some() {
+                "a field type of `parse` takes no `?`: the text holds the \
+                 field, or the field has failed"
+            } else {
+                "the result type of `parse` takes no `?`: a missing text gives \
+                 a missing value without it"
+            }
+            .to_string(),
             q,
         );
     }
@@ -2751,65 +2965,22 @@ fn type_parse(
     };
     if target.failing.is_none() {
         return err(
-            format!(
-                "`parse` fails on a text outside its template, so its result \
-                 type says so: write `parse[{}!]`",
-                tname.name
-            ),
+            match &arg.field {
+                Some(f) => format!(
+                    "`parse` fails on a text outside its template, so each \
+                     field's type says so: write `.{}: {}!`",
+                    f.name, tname.name
+                ),
+                None => format!(
+                    "`parse` fails on a text outside its template, so its \
+                     result type says so: write `parse[{}!]`",
+                    tname.name
+                ),
+            },
             target.span,
         );
     }
-    let (template, text) = match args {
-        [template, text] => (template, text),
-        [] | [_] => {
-            return err(
-                "`parse[...]` needs a template and the text to read, as in \
-                 `parse[int!] \"{}\" s`"
-                    .to_string(),
-                span,
-            );
-        }
-        [_, _, extra, ..] => {
-            return err(
-                "the template has one placeholder, so `parse` reads one text \
-                 after it"
-                    .to_string(),
-                extra.span,
-            );
-        }
-    };
-    let ExprKind::Str(src) = &template.kind else {
-        return err(
-            "the template of `parse` is a string literal, so that it is \
-             checked with the program"
-                .to_string(),
-            template.span,
-        );
-    };
-    let t = Template::parse(src).map_err(|e| vec![TypeError::new(e, template.span)])?;
-    let kind = template_kind(&domain).expect("a named scalar type is no quantity");
-    let spec =
-        Spec::parse(t.spec.as_deref(), kind).map_err(|e| vec![TypeError::new(e, template.span)])?;
-    t.check_parse(&spec, kind)
-        .map_err(|e| vec![TypeError::new(e, template.span)])?;
-    let opt = match type_expr(ctx, text)? {
-        Ty::Value {
-            domain: ColumnType::Text,
-            opt,
-            ..
-        } => opt,
-        other => {
-            return err(
-                format!("`parse` reads a `text`, found {}", describe_ty(&other)),
-                text.span,
-            );
-        }
-    };
-    Ok(Ty::Value {
-        domain,
-        opt: opt.join(Optionality::Failing),
-        facts: Facts::NONE,
-    })
+    Ok(domain)
 }
 
 /// The rounding modes of a `real` to `int` cast (ADR 0053, Decision 3), in
@@ -2828,17 +2999,30 @@ fn valid_int_modes() -> String {
 }
 
 /// A bracketed head applied to `args` (ADR 0053, Decision 7).  `cast` and
-/// `parse` (ADR 0057) accept brackets; any other head does not.
+/// `parse` (ADR 0057) accept brackets; any other head does not.  A field
+/// entry `.f: T` belongs to `parse` alone (ADR 0057 decision 3).
 fn apply_type_app(
     ctx: &Context,
     head: &Ident,
-    targs: &[mensura_syntax::TypeExpr],
+    targs: &[TypeArg],
     args: &[&Expr],
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
+    if head.name == "cast"
+        && let Some(entry) = targs.iter().find(|a| a.field.is_some())
+    {
+        return Err(vec![TypeError::new(
+            "a field entry such as `.a: int!` belongs in the bracket of the \
+             record form of `parse` only; `cast` takes a type and a mode",
+            entry.span,
+        )]);
+    }
     match head.name.as_str() {
         "cast" => match args {
-            [arg] => type_cast(ctx, targs, arg, span),
+            [arg] => {
+                let targs: Vec<_> = targs.iter().map(|a| a.ty.clone()).collect();
+                type_cast(ctx, &targs, arg, span)
+            }
             [] => Err(vec![TypeError::new(
                 "`cast[...]` needs the value to convert, as in `cast[real] x`",
                 span,
@@ -6090,6 +6274,16 @@ mod tests {
             ("format \"{:.1e}\" r.peak", (Text, "?")),
             ("format \"{}\" (cast[int!, exact] r.peak)", (Text, "?!")),
             ("format \"{} K\" (r.kelvin_reading / kelvin)", (Text, "")),
+            // The named form joins its fields' markers; fields the
+            // template does not name are not read.
+            ("format \"{.size} at {.temperature:.1f}\" r", (Text, "")),
+            ("format \"{.status}: {.note}\" r", (Text, "?")),
+            ("format \"{.at:%d/%m/%Y}\" r", (Text, "")),
+            ("format \"{.note}, {.peak:.1f}\" r", (Text, "?")),
+            (
+                "format \"{.b}/{.a}\" (parse[.a: int!, .b: int!] \"{.a} {.b}\" k.machine)",
+                (Text, "!"),
+            ),
         ] {
             assert_eq!(markers(&ctx, src), want, "{src}");
         }
@@ -6109,7 +6303,22 @@ mod tests {
             (&row, "format \"{}\" r.size r.size", "takes one value"),
             (&row, "format r.note r.size", "a string literal"),
             (&row, "format \"{} and {}\" r.size", "2 placeholders"),
-            (&row, "format \"{.size}\" r", "not yet supported"),
+            // The named form (decisions 1 and 2) writes a record's fields.
+            (&row, "format \"{.size}\" r.size", "the fields of a record"),
+            (&bag, "format \"{.size}\" b", "the fields of a record"),
+            (&row, "format \"{.nope}\" r", "no field `.nope`"),
+            (&row, "format \"{.size}\" r r", "takes one record"),
+            (&row, "format \"{.size}\"", "needs the record"),
+            (
+                &row,
+                "format \"{.kelvin_reading} K\" r",
+                "divide it by a unit",
+            ),
+            (&row, "format \"{.size:.2f}\" r", "`cast[real]`"),
+            (&row, "format \"{.size}{.temperature}\" r", "adjacent"),
+            (&row, "format \"{.note}{.size}\" r", "adjacent"),
+            (&row, "format \"{.size} {.size:+}\" r", "occurs twice"),
+            (&row, "format \"{} {.size}\" r", "mixes"),
             (&row, "format \"{:.2f}\" r.size", "`cast[real]`"),
             (&row, "format \"{:+}\" r.note", "takes no spec"),
             (&row, "format \"{:%Y-%m-%d %H:%M}\" r.started", "needs `%z`"),
@@ -6164,6 +6373,34 @@ mod tests {
     }
 
     #[test]
+    fn record_parse_is_a_record_of_failed_fields() {
+        // ADR 0057 decision 2: every field is `F!`, and the record itself
+        // carries no marker.  The entries may come in any order.
+        use ColumnType::{Date, Int, Real, Text};
+        let ctx = row_ctx();
+        let status = markers(&ctx, "r.status").0;
+        let p = "parse[.qty: int!, .price: real!, .on: date!, .s: Status!, .who: text!] \
+                 \"{.who}: {.price:.2f} x {.qty} on {.on:%d/%m/%Y} [{.s}]\" k.machine";
+        for (field, want) in [
+            ("qty", (Int, "!")),
+            ("price", (Real, "!")),
+            ("on", (Date, "!")),
+            ("s", (status, "!")),
+            ("who", (Text, "!")),
+        ] {
+            assert_eq!(markers(&ctx, &format!("({p}).{field}")), want, "{field}");
+        }
+        let Ok(Ty::Record(fields)) = ty_of(&ctx, p) else {
+            panic!("a record");
+        };
+        assert_eq!(fields.len(), 5);
+        assert_eq!(
+            ty_of(&ctx, "parse[.a: int!] \"<{.a}>\" k.machine"),
+            ty_of(&ctx, "k.machine |> parse[.a: int!] \"<{.a}>\"")
+        );
+    }
+
+    #[test]
     fn parse_rejects_what_its_bracket_or_template_does_not_fit() {
         let row = row_ctx();
         let bag = bag_ctx();
@@ -6204,6 +6441,104 @@ mod tests {
                 "which instant",
             ),
             (&bag, "parse[int!] \"{}\" b.note", "reads a `text`"),
+            // The record form (decisions 2 and 3).
+            (
+                &row,
+                "parse[.a: int!, int!] \"{.a}\" k.machine",
+                "never both",
+            ),
+            (
+                &row,
+                "parse[.a: int!, .a: real!] \"{.a}\" k.machine",
+                "listed twice",
+            ),
+            (
+                &row,
+                "parse[.a: int] \"{.a}\" k.machine",
+                "write `.a: int!`",
+            ),
+            (&row, "parse[.a: int?!] \"{.a}\" k.machine", "takes no `?`"),
+            (
+                &row,
+                "parse[.a: length[real]!] \"{.a}\" k.machine",
+                "multiply it",
+            ),
+            (
+                &row,
+                "parse[.a: Nope!] \"{.a}\" k.machine",
+                "`Nope` is none of them",
+            ),
+            (
+                &row,
+                "parse[.a: int!] \"{}\" k.machine",
+                "the bracket lists fields",
+            ),
+            (
+                &row,
+                "parse[int!] \"{.a}\" k.machine",
+                "the template names its fields",
+            ),
+            (
+                &row,
+                "parse[.a: int!] \"{.a} {.b}\" k.machine",
+                "`.b` has no entry",
+            ),
+            (
+                &row,
+                "parse[.a: int!, .b: int!] \"{.a}\" k.machine",
+                "`.b` is not in the template",
+            ),
+            (
+                &row,
+                "parse[.a: int!, .b: int!] \"{.a}{.b}\" k.machine",
+                "adjacent",
+            ),
+            (
+                &row,
+                "parse[.a: text!, .b: int!] \"{.a}{.b}\" k.machine",
+                "adjacent",
+            ),
+            (
+                &row,
+                "parse[.a: int!, .b: int!] \"{.a} {.a}\" k.machine",
+                "occurs twice",
+            ),
+            (
+                &row,
+                "parse[.a: real!, .b: int!] \"{.a}.{.b}\" k.machine",
+                "cannot read this template back",
+            ),
+            (
+                &row,
+                "parse[.a: int!, .b: int!] \"{.a} {.b}5\" k.machine",
+                "cannot read this template back",
+            ),
+            (
+                &row,
+                "parse[.a: instant!] \"at {.a:%H:%M%z}\" k.machine",
+                "which instant",
+            ),
+            (
+                &row,
+                "parse[.a: Status!] \"{.a:5}\" k.machine",
+                "takes no spec",
+            ),
+            (&row, "parse[.a: int!] \"{.a}\" r.size", "reads a `text`"),
+            (
+                &row,
+                "parse[.a: int!] \"{.a}\" r.note",
+                "reads a total `text`",
+            ),
+            (
+                &row,
+                "parse[.a: int!] \"{.a}\" (parse[text!] \"{}\" k.machine)",
+                "reads a total `text`",
+            ),
+            (
+                &row,
+                "cast[.a: real] r.size",
+                "the record form of `parse` only",
+            ),
         ] {
             let errs = ty_of(ctx, src).expect_err(src);
             assert!(

@@ -1,0 +1,16 @@
+// Rejected at resolve (typing): the bracket lists exactly the template's
+// fields, and here `.qty` has no entry (ADR 0057, decision 2).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { label: text }
+}
+
+view bad {
+  orders |> flat_map |k, r| (
+    .p = (parse[.price: real!] "{.qty} x {.price}" r.label).price !! 0.
+  )
+}
