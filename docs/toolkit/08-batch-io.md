@@ -55,6 +55,8 @@ A bindings file is TOML:
 delimiter = ","        # one ASCII character; the default
 missing   = [""]       # cell texts read as missing; the default
 trim      = true       # trim each cell; the default
+skip_lines = 0         # lines discarded before the table; the default
+has_header = true      # the table starts with its header; the default
 
 [[load]]
 store = "reading"
@@ -78,7 +80,12 @@ point  = "2026-03-01T00:00:00Z"
 - `missing` on a column replaces the file's spellings for that column.
 - `unit` is the unit a quantity's cells are written in.
 - `index = true` binds an `int` key field to the record's 1-based
-  position, the header not counted.  It takes no other option.
+  position, the header and skipped lines not counted.  It takes no
+  other option.
+- `position = n` binds a field to the `n`-th column, counted from 1,
+  for a header that cannot name it ("The header" below).
+- `skip_lines` and `has_header` say where the table starts in the file
+  and whether it has a header ("The header" below).
 - `[load.options]` overrides `[options]` for one entry.
 - Several entries may name one file; each projects its own columns, and
   headers bound by no entry are ignored.
@@ -133,14 +140,59 @@ or a day-first date, is declared `text` and read in a view:
 `.amount = parse[int!] "{:,}" r.amount`, discharging the failed value
 with `!!` or testing it with `is invalid`.
 
+### The header
+
+Decided in `docs/decisions/0070-loader-header-layout.md`.
+
+- `skip_lines = n` discards the first `n` lines before any CSV is
+  read.  A line ends as a record does, blank lines count, and the byte
+  order mark is removed first, so `n` is what an editor shows above the
+  table.  Discarded lines are never parsed.  A file with fewer lines is
+  an error.
+- After them the first record is the header.  With `has_header = false`
+  there is none, and every record is as wide as the first.
+- A header that is blank, or that appears more than once, names no
+  column.  It is ignored unless a field binds to it, through its own
+  name or a `header`, which is an error naming every column the header
+  heads.
+- Such a column is bound with `position`.  Under a header the column
+  at that position must carry the header the binding expects: its
+  `header`, or the field's name, with the quantity rules below.  Any
+  other header there is an error, since the columns may have moved.
+  `position` on a header that appears once, and is not blank, is an
+  error: it is bound by name.
+- Without a header every field of the entry has a `position` and no
+  `header`.  Only the cells' grammar checks such a column.
+- A `position` beyond the header, or beyond the first record of a
+  headerless file, is an error.
+- Line numbers in errors count from the top of the file, skipped lines
+  included.  A cell's column is named by its header when that header
+  names one column, and by its position otherwise.
+
+```toml
+[[load]]
+store = "reading"
+file  = "line_export.csv"
+
+[load.options]
+skip_lines = 3
+
+[load.columns]
+row     = { header = "", position = 1 }
+machine = "Machine"
+count   = { header = "Output", position = 3 }
+rate    = { header = "Output", position = 5 }
+```
+
 ## Reading a file
 
-- UTF-8, with a leading byte order mark ignored.  The first record is
-  the header; a repeated header name is an error.
+- UTF-8, with a leading byte order mark ignored.  After `skip_lines`
+  lines, the first record is the header, unless `has_header = false`.
 - Records end at `\r\n`, `\n`, or a lone `\r`.  A quoted field may hold
   the delimiter, a record end, and a doubled quote.  Empty lines are
   skipped.
-- Every record has as many fields as the header.
+- Every record has as many fields as the header, or as the first
+  record of a headerless file.
 - A cell, and a header, is trimmed at both ends of every character with
   the Unicode `White_Space` property, unless `trim = false`.
 - A cell whose text is one of its column's `missing` spellings is
