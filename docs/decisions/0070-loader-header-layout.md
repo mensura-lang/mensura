@@ -10,7 +10,7 @@ reader and the loader in `mensura-runtime` (`batch/file.rs`,
 loading.  No language surface, no change to ingestion, export, or
 `formal/`.
 
-Amended 2026-12-12 (PR #PRNUM): a blank header that appears once is
+Amended 2026-12-12 (PR #182): a blank header that appears once is
 bound by name, as any unique header is, instead of only by `position`.
 A binding by name survives the columns being reordered, where a
 `position` fails the expected-header check.  Decision 2 and the table
