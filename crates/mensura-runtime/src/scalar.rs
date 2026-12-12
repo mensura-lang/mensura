@@ -280,6 +280,7 @@ mod tests {
             ("{} USD", ColumnType::Real, "1.50 USD", Value::Real(1.5)),
             ("{:.2f}%", ColumnType::Real, "12.35%", Value::Real(12.35)),
             ("{:,}", ColumnType::Real, "1,234.5", Value::Real(1234.5)),
+            ("{:,}", ColumnType::Int, "5350380", Value::Int(5_350_380)),
             ("{}", ColumnType::Bool, "true", Value::Bool(true)),
             (
                 "{:%d/%m/%Y}",
@@ -331,7 +332,7 @@ mod tests {
             ("{}", ColumnType::Int, "9223372036854775808"),
             ("{} km", ColumnType::Int, "3 mi"),
             ("{:03}", ColumnType::Int, "0123"),
-            ("{:,}", ColumnType::Int, "5350380"),
+            ("{:,}", ColumnType::Int, "5,35,380"),
             ("{}", ColumnType::Real, "1,5"),
             ("{}", ColumnType::Real, "."),
             ("{}", ColumnType::Real, "1e400"),

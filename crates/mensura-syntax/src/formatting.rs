@@ -717,10 +717,19 @@ fn padded(s: &str, w: usize) -> Option<&str> {
     (s.len() - t.len() == w.saturating_sub(t.chars().count())).then_some(t)
 }
 
-/// Digits in comma groups of three: `0`, or a first group of one to three
-/// digits with no leading zero and then `,ddd` groups.  The digits, or
-/// `None` when `s` is not so grouped.
+/// The integer digits `{:,}` reads: digits with no comma at all, as `{}`
+/// spells them, or comma groups of three after a first group of one to
+/// three digits with no leading zero.  The digits, or `None` when `s` is
+/// neither.
 fn grouped(s: &str) -> Option<String> {
+    // Reading is lenient about whether a number is grouped, never about
+    // how: `1234` is read, `1,23` is not.
+    if !s.contains(',') {
+        let ok = !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && (s == "0" || !s.starts_with('0'));
+        return ok.then(|| s.to_string());
+    }
     let mut groups = s.split(',');
     let first = groups.next()?;
     let ok_first = (1..=3).contains(&first.len())
@@ -1075,8 +1084,17 @@ mod tests {
             (",", "-1,000", Some(-1000)),
             (",", "999", Some(999)),
             (",", "0", Some(0)),
-            (",", "1000", None),
+            // Ungrouped digits are read; commas must group by three.
+            (",", "1000", Some(1000)),
+            (",", "5350380", Some(5_350_380)),
+            (",", "-1234", Some(-1234)),
+            (",", "01234", None),
             (",", "1,00", None),
+            (",", "1,23", None),
+            (",", "12,3456", None),
+            (",", "1234,567", None),
+            (",", "1,,000", None),
+            (",", "1,000,", None),
             (",", "01,000", None),
             (",", "1,000.0", None),
             (",", "-0", None),
@@ -1120,8 +1138,12 @@ mod tests {
             (",", "-1,234.", Some(-1234.0)),
             (",", ".5", Some(0.5)),
             (",", "12", Some(12.0)),
-            (",", "1234.5", None),
+            (",", "1234.5", Some(1234.5)),
+            (",", "-12.5", Some(-12.5)),
+            (",", "12,3456.5", None),
+            (",", "1,23.5", None),
             (",", "1,234e5", None),
+            (",", "1234e5", None),
             (",", ",5", None),
         ] {
             assert_eq!(
