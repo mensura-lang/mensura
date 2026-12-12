@@ -2,7 +2,8 @@
 //
 // Every binding here is a *definition*, not a builtin: written in the
 // language from `fold` at rows of the closed combiner table (ADR 0031,
-// Decision 6), so it adds no primitive and no combiner, and anyone who asks
+// Decision 6), and the order statistics from `map_ranked` (ADR 0071), so it
+// adds no primitive and no combiner, and anyone who asks
 // what `var_samp` means can read it below.  Unlike `bag`, a binding is not
 // one fold: a statistic combines several, so the module stands apart from
 // `bag`, whose oracle pins one combiner per binding.
@@ -153,21 +154,25 @@ let kurt_samp {
 }
 
 // The order statistics.  The `k`-th smallest value (from 1) is the least
-// `v` with at least `k` values at or below it: a fold at `<<` whose mapper
-// counts with a fold at `+`, so ties need no rule and no order key is
-// claimed.  A value that does not qualify maps to the maximum, which always
-// does, so the minimum is never disturbed; for `k > n` that is the maximum
-// itself.  Counting per value makes these quadratic in the bag's size.
+// `v` with at least `k` values at or below it: a fold at `<<` over a
+// `map_ranked` whose mapper receives that count as `through`, so ties need
+// no rule and no order key is claimed.  A value that does not qualify maps
+// to the maximum, which always does, so the minimum is never disturbed; for
+// `k > n` that is the maximum itself.  One sort per order statistic, so
+// O(n log n) in the bag's size (ADR 0071).
 //
 // `median` is the mean of the two middle values (one, when `n` is odd):
 // the lower middle is the least `v` with `2 * count >= n`, the upper the
 // least with `2 * count > n`.
 let median {
-  let at_or_below = |v| |xs| fold `+` (|w| if w <= v then 1 else 0) xs;
   let n = |xs| fold `+` (|_| 1) xs;
   let top = |xs| fold `>>` (|w| w) xs;
-  let lower = |xs| fold `<<` (|v| if 2 * at_or_below v xs >= n xs then v else top xs) xs;
-  let upper = |xs| fold `<<` (|v| if 2 * at_or_below v xs > n xs then v else top xs) xs;
+  let lower = |xs| fold `<<` (|v| v)
+    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through >= n xs then v else top xs)
+                (|v| v) xs);
+  let upper = |xs| fold `<<` (|v| v)
+    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through > n xs then v else top xs)
+                (|v| v) xs);
   |xs| (lower xs + upper xs) / 2.0
 }
 
@@ -176,11 +181,39 @@ let median {
 // pandas' `quantile`: `x[j] + (h - j) (x[j + 1] - x[j])` with `j = floor h`.
 // A `p` below 0 gives the minimum and above 1 the maximum.
 let quantile {
-  let at_or_below = |v| |xs| fold `+` (|w| if w <= v then 1 else 0) xs;
   let top = |xs| fold `>>` (|w| w) xs;
-  let order = |k| |xs| fold `<<` (|v| if at_or_below v xs >= k then v else top xs) xs;
+  let order = |k| |xs| fold `<<` (|v| v)
+    (map_ranked (|_| 1) (|_| |through| |v| if through >= k then v else top xs)
+                (|v| v) xs);
   let h = |p| |xs| cast[real] (fold `+` (|_| 1) xs - 1) * p;
   let j = |p| |xs| cast[int, floor] (h p xs);
   |p| |xs| order (j p xs + 1) xs
        + (order (j p xs + 2) xs - order (j p xs + 1) xs) * (h p xs - cast[real] (j p xs))
+}
+
+// The `p`-quantile of counted observations: each row stands for `w r`
+// observations of `x r`, and the result is `quantile` of the bag in which
+// every row is repeated that many times, so at `w = |_| 1` the two agree.
+// Positions run over the observations, so `n` is the total weight, and a
+// row's observations hold the positions `below + 1` to `through`.  A row of
+// weight zero contributes nothing, and is excluded explicitly, since its
+// `through` equals its predecessor's.  A negative weight, or no
+// observations at all, is `invalid`.  Called as
+// `stats.quantile_w p (|r| r.x) (|r| r.count) b`.
+let quantile_w {
+  let total = |w| |rows| fold `+` w rows;
+  let low = |x| |rows| fold `<<` x rows;
+  let top = |x| |w| |rows| fold `>>` (|r| if w r > 0 then x r else low x rows) rows;
+  let order = |k| |x| |w| |rows| fold `<<` (|v| v)
+    (map_ranked w
+       (|_| |through| |r| if w r > 0 and through >= k then x r else top x w rows)
+       x rows);
+  let h = |p| |w| |rows| cast[real] (total w rows - 1) * p;
+  let j = |p| |w| |rows| cast[int, floor] (h p w rows);
+  |p| |x| |w| |rows|
+    if fold `and` (|r| w r >= 0) rows and total w rows > 0
+    then order (j p w rows + 1) x w rows
+         + (order (j p w rows + 2) x w rows - order (j p w rows + 1) x w rows)
+           * (h p w rows - cast[real] (j p w rows))
+    else invalid
 }

@@ -1,0 +1,19 @@
+import stats
+
+unit Sensor {
+  id: text
+}
+store readings {
+  unit { Sensor }
+  attr* {
+    temperature: real
+    repeats: int
+  }
+}
+view counted_profile {
+  readings
+  |> assume { complete }
+  |> map_bags |k, b| (
+       .median = stats.quantile_w 0.5 (|r| r.temperature) (|r| r.repeats) b !! missing,
+       .q3 = stats.quantile_w 0.75 (|r| r.temperature) (|r| r.repeats) b !! missing)
+}

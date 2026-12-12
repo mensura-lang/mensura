@@ -9,7 +9,7 @@ use crate::value::Value;
 
 use super::exact_sum::ExactSum;
 use super::scalar::{arithmetic, compare, eval_mapped, eval_scalar, mapper_elements};
-use super::{EvalError, RtVal, Scope, internal};
+use super::{EvalError, RtVal, Scope, internal, work};
 
 /// An expression lifted out of a mapper body by [`hoist_invariants`].
 pub(super) struct Lifted {
@@ -121,8 +121,8 @@ fn has_application(e: &Expr) -> bool {
     }
 }
 
-/// Whether any name in `names` occurs in `e`, binders included: an inner
-/// lambda that rebinds one counts as a mention, which only forgoes a lift.
+/// Whether any name in `names` occurs free in `e`.  An inner lambda that
+/// rebinds one shadows it in its body, so its own uses do not count.
 fn mentions_any(e: &Expr, names: &BTreeSet<String>) -> bool {
     match &e.kind {
         ExprKind::Name(n) => names.contains(n),
@@ -135,8 +135,19 @@ fn mentions_any(e: &Expr, names: &BTreeSet<String>) -> bool {
         ExprKind::If { cond, then, els } => {
             mentions_any(cond, names) || mentions_any(then, names) || mentions_any(els, names)
         }
+        // A binder that rebinds a name shadows it: inside, that name is the
+        // inner parameter, not the element.  So `(|_| 1)` in an invariant
+        // count does not tie it to a mapper's own `_` parameter.
         ExprKind::Lambda { params, body, .. } => {
-            params.iter().any(|p| names.contains(&p.name)) || mentions_any(body, names)
+            if params.iter().any(|p| names.contains(&p.name)) {
+                let mut inner = names.clone();
+                for p in params {
+                    inner.remove(&p.name);
+                }
+                mentions_any(body, &inner)
+            } else {
+                mentions_any(body, names)
+            }
         }
         ExprKind::Tuple(items) => items.iter().any(|i| mentions_any(i, names)),
         ExprKind::Record(fields) => fields.iter().any(|f| mentions_any(f.value(), names)),
@@ -382,17 +393,20 @@ fn arrangement(keys: &[Value], key: &Expr) -> Result<Vec<usize>, EvalError> {
     let descending = key_is_descending(key);
     let mut perm: Vec<usize> = (0..keys.len()).collect();
     let mut cmp_err = None;
-    perm.sort_by(|&i, &j| match compare(&keys[i], &keys[j]) {
-        Ok(ord) => {
-            if descending {
-                ord.reverse()
-            } else {
-                ord
+    perm.sort_by(|&i, &j| {
+        work::tick(1);
+        match compare(&keys[i], &keys[j]) {
+            Ok(ord) => {
+                if descending {
+                    ord.reverse()
+                } else {
+                    ord
+                }
             }
-        }
-        Err(e) => {
-            cmp_err.get_or_insert(e);
-            std::cmp::Ordering::Equal
+            Err(e) => {
+                cmp_err.get_or_insert(e);
+                std::cmp::Ordering::Equal
+            }
         }
     });
     match cmp_err {
@@ -475,6 +489,154 @@ pub(super) fn eval_fold_by(
     Ok(RtVal::V(acc))
 }
 
+/// `map_ranked` (ADR 0071): map each element `e` to `f below through e`,
+/// where `below` sums the weights of the elements whose key is strictly
+/// less than `e`'s and `through` those whose key is at most `e`'s.
+///
+/// One sort, then one walk over runs of equal keys: every peer of a run gets
+/// the same `below` (the weight before the run) and `through` (the weight to
+/// its end), so the sort's order among peers is unobservable and stability
+/// is not relied on (`Mensura.rankedList_arrange_eq`).  The results are
+/// written back at each element's input position, as a scan's are.  An
+/// `int` sum accumulates in 128 bits and a `real` one exactly, rounded at
+/// each run's boundaries (ADR 0060, ADR 0062), so both are functions of the
+/// multiset.  The mapper's element-invariant subexpressions are hoisted, as
+/// `map`'s are.
+pub(super) fn eval_map_ranked(
+    scope: &Scope,
+    weight: &Expr,
+    mapper: &Expr,
+    key: &Expr,
+    bag: &Expr,
+) -> Result<RtVal, EvalError> {
+    let elements = mapper_elements(scope, bag)?;
+    let weights = apply_row_fn(scope, weight, &elements, "a `map_ranked` weight")?;
+    let keys = apply_row_fn(scope, key, &elements, "a `map_ranked` order key")?;
+    let n = elements.len();
+    if weights.len() != n || keys.len() != n {
+        return internal("a `map_ranked`'s weight and key disagree on the row count");
+    }
+    let perm = arrangement(&keys, key)?;
+    // The runs of equal keys along the arrangement, as half-open ranges.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for i in 1..=n {
+        let ends = i == n || {
+            work::tick(1);
+            compare(&keys[perm[start]], &keys[perm[i]])?.is_ne()
+        };
+        if ends {
+            runs.push((start, i));
+            start = i;
+        }
+    }
+    let (below, through) = ranked_sums(&weights, &perm, &runs)?;
+    // The mapper: `|below| |through| |e| body`, curried.
+    let ExprKind::Lambda { params, body, .. } = &mapper.kind else {
+        return internal("a `map_ranked` mapper that is not a lambda");
+    };
+    let ([b_name], ExprKind::Lambda { params, body, .. }) = (&params[..], &body.kind) else {
+        return internal("a `map_ranked` mapper that does not take three arguments");
+    };
+    let ([t_name], ExprKind::Lambda { params, body, .. }) = (&params[..], &body.kind) else {
+        return internal("a `map_ranked` mapper that does not take three arguments");
+    };
+    let [e_name] = &params[..] else {
+        return internal("a `map_ranked` mapper that does not take three arguments");
+    };
+    let mut inner = scope.clone();
+    let mut hoisted = Vec::new();
+    let mut body = if n == 0 {
+        body.as_ref().clone()
+    } else {
+        let bound = BTreeSet::from([
+            b_name.name.clone(),
+            t_name.name.clone(),
+            e_name.name.clone(),
+        ]);
+        hoist_invariants(body, &bound, false, &mut hoisted)
+    };
+    for lifted in hoisted {
+        match eval_scalar(&inner, &lifted.expr) {
+            Ok(value) => {
+                inner.insert(lifted.name, value);
+            }
+            Err(_) if lifted.conditional => restore(&mut body, &lifted.name, &lifted.expr),
+            Err(e) => return Err(e),
+        }
+    }
+    work::tick(n as u64);
+    let mut out = vec![Value::Missing; n];
+    for (i, element) in elements.into_iter().enumerate() {
+        inner.insert(b_name.name.clone(), RtVal::V(below[i].clone()));
+        inner.insert(t_name.name.clone(), RtVal::V(through[i].clone()));
+        inner.insert(e_name.name.clone(), element);
+        out[i] = match eval_scalar(&inner, &body)? {
+            RtVal::V(v) => v,
+            _ => return internal("a `map_ranked` mapper that did not produce a value"),
+        };
+    }
+    Ok(RtVal::Bag(out))
+}
+
+/// Each element's `below` and `through`, by input position, from the weights
+/// summed run by run along the arrangement.
+fn ranked_sums(
+    weights: &[Value],
+    perm: &[usize],
+    runs: &[(usize, usize)],
+) -> Result<(Vec<Value>, Vec<Value>), EvalError> {
+    let n = weights.len();
+    let mut below = vec![Value::Missing; n];
+    let mut through = vec![Value::Missing; n];
+    let mut assign = |lo: usize, hi: usize, b: Value, t: Value| {
+        for &row in &perm[lo..hi] {
+            below[row] = b.clone();
+            through[row] = t.clone();
+        }
+    };
+    if weights.iter().all(|v| matches!(v, Value::Int(_))) {
+        let mut acc: i128 = 0;
+        for &(lo, hi) in runs {
+            let b = int_of(acc);
+            for &row in &perm[lo..hi] {
+                let Value::Int(x) = weights[row] else {
+                    unreachable!("checked above");
+                };
+                acc += i128::from(x);
+            }
+            assign(lo, hi, b, int_of(acc));
+        }
+    } else if weights.iter().all(|v| matches!(v, Value::Real(_))) {
+        let mut acc = ExactSum::new();
+        for &(lo, hi) in runs {
+            let b = real_of(&acc);
+            for &row in &perm[lo..hi] {
+                let Value::Real(x) = weights[row] else {
+                    unreachable!("checked above");
+                };
+                acc.add(x);
+            }
+            assign(lo, hi, b, real_of(&acc));
+        }
+    } else {
+        // An unrepresentable weight among numbers: `+` absorbs it, so every
+        // sum that includes it is unrepresentable (ADR 0060).
+        let Some(first) = weights.first() else {
+            return Ok((below, through));
+        };
+        let mut acc = identity_of("+", first).unwrap_or(Value::Int(0));
+        for &(lo, hi) in runs {
+            let b = acc.clone();
+            for &row in &perm[lo..hi] {
+                acc = combine("+", acc, weights[row].clone())?;
+            }
+            assign(lo, hi, b, acc.clone());
+        }
+    }
+    Ok((below, through))
+}
+
 /// Apply a one-parameter lambda to each row of a transposed fiber.
 fn apply_row_fn(
     scope: &Scope,
@@ -489,6 +651,7 @@ fn apply_row_fn(
         return internal(format!("{what} that does not take exactly one row"));
     };
     let mut out = Vec::with_capacity(elements.len());
+    work::tick(elements.len() as u64);
     // One copy of the scope, as in `eval_mapped`.
     let mut inner = scope.clone();
     for element in elements {

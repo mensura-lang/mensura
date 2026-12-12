@@ -1,0 +1,51 @@
+// Accepted: `map_ranked` (ADR 0071), `map` whose mapper also receives
+// where each element stands in an order: the weight strictly below its key
+// and the weight through it.  Readings with equal temperatures share both,
+// so the key needs no tie discharge: `temperature` is not unique, and no
+// `assume { arranged }` is claimed.  The mapper chooses what a tie means:
+// the lowest position (SQL's RANK), the midrank, a cumulative count.
+//
+// Over the fiber it is the window shape, one value per reading; over a
+// projection, folded, it is a reducer.  `stats.quantile_w` is the quantile
+// of counted observations, each reading standing for `repeats` of them.
+import stats
+
+unit Reading {
+  sensor: text
+  seq: int
+}
+
+store readings {
+  unit { Reading }
+  attr {
+    temperature: real
+    repeats: int
+  }
+}
+
+view places {
+  readings
+    |> demote seq
+    |> assume { complete }
+    |> map_bags |k, b| (
+      .hottest = map_ranked (|_| 1) (|below| |_| |_| below + 1)
+                            (|r| desc r.temperature) b,
+      .midrank = map_ranked (|_| 1)
+                            (|below| |through| |_| cast[real] (below + 1 + through) / 2.0)
+                            (|r| r.temperature) b,
+      .at_or_below = map_ranked (|r| r.repeats) (|_| |through| |_| through)
+                                (|r| r.temperature) b
+    )
+}
+
+view spread {
+  readings
+    |> demote seq
+    |> assume { complete }
+    |> map_bags |k, b| (
+      .second_coldest = fold `<<` (|v| v)
+        (map_ranked (|_| 1) (|_| |through| |v| if through >= 2 then v else 1000.0)
+                    (|v| v) b.temperature),
+      .upper = stats.quantile_w 0.75 (|r| r.temperature) (|r| r.repeats) b !! missing
+    )
+}

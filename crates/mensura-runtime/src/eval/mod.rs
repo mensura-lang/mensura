@@ -31,6 +31,7 @@ mod rows;
 mod scalar;
 mod split;
 mod windows;
+mod work;
 
 use bags::eval_map_bags;
 use dense::eval_dense;
@@ -2851,6 +2852,265 @@ mod tests {
         // Outside [0, 1] the ends are the answer, not an extrapolation.
         assert_close("stats.quantile 1.5 b.x", &[("a", 9.0), ("b", 5.0)]);
         assert_close("stats.quantile (0.0 - 0.5) b.x", &[("a", 2.0), ("b", 1.0)]);
+    }
+
+    /// The order statistics select the same values as the counting
+    /// definition they replaced, which passed over the bag once per value
+    /// (ADR 0071 decision 6), so the quantiles are bit-identical: the
+    /// interpolation around them did not change.
+    #[test]
+    fn stats_order_statistics_equal_the_counting_definition() {
+        let top = "fold `>>` (|w| w) b.x";
+        let count = |v: &str| format!("fold `+` (|w| if w <= {v} then 1 else 0) b.x");
+        let order = |k: &str| {
+            format!(
+                "fold `<<` (|v| if {} >= {k} then v else {top}) b.x",
+                count("v")
+            )
+        };
+        let n = "fold `+` (|_| 1) b.x";
+        for p in [
+            "0.0 - 0.5",
+            "0.0",
+            "0.1",
+            "0.25",
+            "0.5",
+            "0.9",
+            "1.0",
+            "1.5",
+        ] {
+            let h = format!("(cast[real] ({n} - 1) * ({p}))");
+            let j = format!("(cast[int, floor] {h})");
+            let counted = format!(
+                "{a} + ({b} - {a}) * ({h} - cast[real] {j})",
+                a = order(&format!("({j} + 1)")),
+                b = order(&format!("({j} + 2)")),
+            );
+            let ranked = statistic(&format!("stats.quantile ({p}) b.x"));
+            assert_eq!(statistic(&counted), ranked, "p = {p}");
+        }
+        let lower = format!(
+            "fold `<<` (|v| if 2 * {} >= {n} then v else {top}) b.x",
+            count("v")
+        );
+        let upper = format!(
+            "fold `<<` (|v| if 2 * {} > {n} then v else {top}) b.x",
+            count("v")
+        );
+        assert_eq!(
+            statistic(&format!("({lower} + {upper}) / 2.0")),
+            statistic("stats.median b.x")
+        );
+    }
+
+    /// Sensors with counted readings: each row stands for `repeats`
+    /// observations of its temperature.
+    const COUNTED: &str = r#"
+        import stats
+        unit Reading { sensor: text  seq: int }
+        registry readings {
+          unit { Reading }
+          attr { temperature: real  repeats: int  weight: real }
+        }
+    "#;
+
+    fn counted(rows: &[(&str, f64, i64)]) -> Vec<(&'static str, Vec<Row>)> {
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (s, t, n))| {
+                vec![
+                    Value::Text((*s).into()),
+                    Value::Int(i as i64),
+                    Value::Real(*t),
+                    Value::Int(*n),
+                    Value::Real(*n as f64),
+                ]
+            })
+            .collect();
+        vec![("readings", rows)]
+    }
+
+    /// `map_ranked` hands each row the weight strictly below its key and
+    /// the weight through it; peers share both, whatever their order, and
+    /// the result is written back at each row (ADR 0071 decisions 1 and 2).
+    #[test]
+    fn map_ranked_gives_peers_the_same_place() {
+        let rows = eval_over(
+            COUNTED,
+            "view ranked { readings |> demote seq |> assume { complete } \
+             |> map_bags |k, b| ( \
+                  .below = map_ranked (|_| 1) (|below| |_| |_| below) (|r| r.temperature) b, \
+                  .through = map_ranked (|_| 1) (|_| |through| |_| through) (|r| r.temperature) b, \
+                  .hottest = map_ranked (|_| 1) (|below| |_| |_| below + 1) \
+                                        (|r| desc r.temperature) b, \
+                  .counted = map_ranked (|r| r.repeats) (|_| |through| |_| through) \
+                                        (|r| r.temperature) b, \
+                  .t = map (|r| r.temperature) b) }",
+            &counted(&[
+                ("s", 21.5, 1),
+                ("s", 20.0, 2),
+                ("s", 21.5, 3),
+                ("s", 23.0, 1),
+                ("s", 21.5, 1),
+            ]),
+        );
+        // By name after the key: below, counted, hottest, t, through.
+        let mut seen: Vec<(f64, i64, i64, i64, i64)> = rows
+            .iter()
+            .map(|r| match &r[..] {
+                [
+                    _,
+                    Value::Int(below),
+                    Value::Int(counted),
+                    Value::Int(hottest),
+                    Value::Real(t),
+                    Value::Int(through),
+                ] => (*t, *below, *through, *hottest, *counted),
+                other => panic!("unexpected row {other:?}"),
+            })
+            .collect();
+        seen.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+        assert_eq!(
+            seen,
+            vec![
+                (20.0, 0, 1, 5, 2),
+                (21.5, 1, 4, 2, 7),
+                (21.5, 1, 4, 2, 7),
+                (21.5, 1, 4, 2, 7),
+                (23.0, 4, 5, 1, 8),
+            ]
+        );
+    }
+
+    /// A `real` weight sums exactly and rounds once per run (ADR 0062):
+    /// summing `1e16 + 1 + 1` left to right in `real` loses both ones,
+    /// while the exact sum is representable.
+    #[test]
+    fn map_ranked_sums_real_weights_exactly() {
+        let rows = eval_over(
+            COUNTED,
+            "view ranked { readings |> demote seq |> assume { complete } \
+             |> map_bags |k, b| (.top = fold `>>` (|v| v) (map_ranked (|r| r.weight) \
+                  (|_| |through| |_| through) (|r| r.temperature) b)) }",
+            &counted(&[("s", 1.0, 0), ("s", 2.0, 1), ("s", 3.0, 1)])
+                .into_iter()
+                .map(|(name, mut rows)| {
+                    rows[0][4] = Value::Real(1e16);
+                    (name, rows)
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(rows[0][1], Value::Real(1e16 + 2.0));
+    }
+
+    /// `stats.quantile_w` is `stats.quantile` of the bag with each row
+    /// repeated `repeats` times; at weight one it is `stats.quantile`.
+    /// Sensor `w` is weighted and `x` is its expansion; the zero-weight
+    /// reading of `w` (the coldest) never appears, even at the clamped ends.
+    #[test]
+    fn stats_quantile_w_is_the_quantile_of_the_expanded_bag() {
+        let data = counted(&[
+            ("w", 20.0, 2),
+            ("w", 18.0, 0),
+            ("w", 23.0, 3),
+            ("w", 19.0, 1),
+            ("w", 21.5, 2),
+            ("x", 20.0, 1),
+            ("x", 20.0, 1),
+            ("x", 23.0, 1),
+            ("x", 23.0, 1),
+            ("x", 23.0, 1),
+            ("x", 19.0, 1),
+            ("x", 21.5, 1),
+            ("x", 21.5, 1),
+        ]);
+        for p in [
+            "0.0 - 0.5",
+            "0.0",
+            "0.1",
+            "0.25",
+            "0.5",
+            "0.9",
+            "1.0",
+            "1.5",
+        ] {
+            let rows = eval_over(
+                COUNTED,
+                &format!(
+                    "view q {{ readings |> demote seq |> assume {{ complete }} \
+                     |> map_bags |k, b| ( \
+                          .counted = stats.quantile_w ({p}) (|r| r.temperature) \
+                                                     (|r| r.repeats) b !! missing, \
+                          .plain = stats.quantile ({p}) b.temperature) }}"
+                ),
+                &data,
+            );
+            let [w, x] = &rows[..] else {
+                panic!("two sensors: {rows:?}");
+            };
+            assert_eq!(w[1], x[1], "p = {p}");
+            assert_eq!(x[1], x[2], "p = {p}");
+        }
+    }
+
+    /// A negative weight, or no observations at all, is `invalid`.
+    #[test]
+    fn stats_quantile_w_without_observations_is_invalid() {
+        let rows = eval_over(
+            COUNTED,
+            "view q { readings |> demote seq |> assume { complete } \
+             |> map_bags |k, b| (.q = stats.quantile_w 0.5 (|r| r.temperature) \
+                                       (|r| r.repeats) b !! missing) }",
+            &counted(&[
+                ("negative", 1.0, -1),
+                ("negative", 2.0, 3),
+                ("none", 1.0, 0),
+                ("none", 2.0, 0),
+                ("some", 1.0, 0),
+                ("some", 2.0, 4),
+            ]),
+        );
+        let q: Vec<&Value> = rows.iter().map(|r| &r[1]).collect();
+        assert_eq!(q, vec![&Value::Missing, &Value::Missing, &Value::Real(2.0)]);
+    }
+
+    /// The cost of `stats.quantile` by size, not by wall time: lambda
+    /// applications plus key comparisons stay within `c n log2 n`, so
+    /// doubling the bag does not quadruple the work.  The counting
+    /// definition it replaced did a pass per value, about `5 n^2` here.
+    /// `stats.median` is measured with it.
+    #[test]
+    fn stats_quantile_costs_n_log_n() {
+        let work_at = |n: usize| -> u64 {
+            let rows = (0..n)
+                .map(|i| {
+                    vec![
+                        Value::Text("s".into()),
+                        Value::Int(i as i64),
+                        // Ties: about a third of the values repeat.
+                        Value::Real(((i * 7919) % (2 * n / 3 + 1)) as f64 / 10.0),
+                        Value::Int(1),
+                        Value::Real(1.0),
+                    ]
+                })
+                .collect();
+            work::take();
+            eval_over(
+                COUNTED,
+                "view q { readings |> demote seq |> assume { complete } \
+                 |> map_bags |k, b| (.q = stats.quantile 0.75 b.temperature, \
+                                     .m = stats.median b.temperature) }",
+                &[("readings", rows)],
+            );
+            work::take()
+        };
+        let (small, large) = (work_at(2000), work_at(4000));
+        // Five sorts (three order statistics and two middles), each about
+        // `n log2 n` comparisons, plus a few linear passes.
+        let bound = |n: usize| 12.0 * n as f64 * (n as f64).log2();
+        assert!((large as f64) < bound(4000), "{large} at 4000");
+        assert!(large < 3 * small, "{small} at 2000, {large} at 4000");
     }
 
     #[test]

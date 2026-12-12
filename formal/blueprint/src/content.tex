@@ -1359,6 +1359,108 @@ the same elements.
   it keeps it.
 \end{proof}
 
+\begin{definition}[The ranked map of a bag]
+  \label{def:rankedbag}\lean{Mensura.rankedBag}\leanok
+  \uses{def:table}
+  ADR 0071's \texttt{map\_ranked}: each element $e$ of a bag is mapped with
+  two weighted counts, \emph{below}, the total weight of the elements whose
+  key is strictly less than $e$'s, and \emph{through}, the total weight of
+  those whose key is at most $e$'s.  Defined on the bag itself, so it needs
+  no arrangement and breaks no tie: tied elements are peers that share their
+  counts, and determinism under ties is a definition, not a theorem.
+\end{definition}
+
+\begin{definition}[The ranked map as a fiber action]
+  \label{def:rankedfiber}\lean{Mensura.rankedFiber}\leanok
+  \uses{def:rankedbag, def:fibermap}
+  Rank each fiber and write one output row per input row; the key, the
+  weight, and the mapper may read the group key.
+\end{definition}
+
+\begin{theorem}[The ranked map is split-safe]
+  \label{thm:rankedfiber-splitsafe}\lean{Mensura.rankedFiber_splitSafe}\leanok
+  \uses{def:rankedfiber, thm:fibermap-splitsafe}
+  With no hypothesis on the key.  It is not a union homomorphism, since a
+  rank changes when rows join the fiber, but a split never tears the fiber
+  it ranks.
+\end{theorem}
+\begin{proof}\leanok
+  The empty bag maps to the empty bag; then the fiber-transform safety
+  lemma.
+\end{proof}
+
+\begin{theorem}[The ranked map preserves the rectangle]
+  \label{thm:rankedfiber-exhaustive}\lean{Mensura.rankedFiber_exhaustive}\leanok
+  \uses{def:rankedfiber, thm:fibermap-exhaustive}
+  One output row per input row, so no fiber loses its presence.
+\end{theorem}
+\begin{proof}\leanok
+  A map preserves the bag's cardinality.
+\end{proof}
+
+\begin{theorem}[The evaluator computes the ranked map]
+  \label{thm:ranked-evaluator}\lean{Mensura.rankedList_arrange_eq}\leanok
+  \uses{def:rankedbag, def:arranged}
+  Ranking the arrangement of a bag, with the counts read off the list,
+  gives the bag's ranked map.  Peers may sit in any order in the
+  arrangement, since the counts depend on the key alone.
+\end{theorem}
+\begin{proof}\leanok
+  The list form agrees with the bag form on the list's elements in any
+  order, and the arrangement holds exactly the bag's elements.
+\end{proof}
+
+\begin{theorem}[The counts are run-wise prefix sums]
+  \label{thm:ranked-runwise}\lean{Mensura.rankedList_eq_takeWhile}\leanok
+  \uses{def:rankedbag, def:arranged}
+  Over a list sorted by the key, \emph{below} sums the prefix before the
+  element's run of equal keys and \emph{through} the prefix through the end
+  of that run, which justifies one pass of prefix sums read at run
+  boundaries.
+\end{theorem}
+\begin{proof}\leanok
+  On a sorted list, filtering by a predicate closed downward in the key
+  takes a prefix, by induction on the list.
+\end{proof}
+
+\begin{theorem}[Without ties the counts are the scans]
+  \label{thm:ranked-scan-coherence}\lean{Mensura.rankedBag_eq_scan_of_injOn}\leanok
+  \uses{def:rankedbag, def:scanbag, def:arranged}
+  When the key is injective on the bag and the bag holds no row twice,
+  \emph{below} is the exclusive and \emph{through} the inclusive sum scan of
+  the weights along the arrangement.  Injectivity alone is not enough: two
+  copies of one row tie with each other, so they share their counts while
+  the scan separates them.
+\end{theorem}
+\begin{proof}\leanok
+  Without ties the arrangement is strictly sorted, so the elements at most
+  the $i$-th are the first $i + 1$ and those strictly below it the first
+  $i$; their weight sums are the scans' entries at $i$.
+\end{proof}
+
+\begin{theorem}[At unit weight the counts are counts]
+  \label{thm:ranked-count}\lean{Mensura.rankedBag_one_through}\leanok
+  \uses{def:rankedbag}
+  At weight one in the naturals, \emph{below} and \emph{through} are the
+  numbers of elements strictly below and at most the element's key, the
+  identity that makes the rewrite of the order statistics to the ranked map
+  value-preserving.
+\end{theorem}
+\begin{proof}\leanok
+  A sum of ones is a cardinality.
+\end{proof}
+
+\begin{theorem}[Through is below plus the peers]
+  \label{thm:ranked-peers}\lean{Mensura.rankedBelow_add_peers}\leanok
+  \uses{def:rankedbag}
+  The difference between the two counts is the weight of the element's
+  peers, the elements whose key equals its own.
+\end{theorem}
+\begin{proof}\leanok
+  The elements at most the key split into those strictly below it and
+  those equal to it.
+\end{proof}
+
 \begin{theorem}[Functional discharges tier 1, vacuously]
   \label{thm:keyinjon-of-functional}\lean{Mensura.keyInjOn_of_functional}\leanok
   \uses{thm:arrange-unique, def:functional}

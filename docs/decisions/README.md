@@ -82,3 +82,4 @@ both rows.
 | 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057 |
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted |
 | 0070 | Loader `skip_lines` and `has_header`; blank or repeated headers bound only by a checked `position` | Accepted; extends 0058 |
+| 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |

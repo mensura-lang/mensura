@@ -10,7 +10,7 @@ use crate::temporal;
 use crate::value::Value;
 
 use super::cast::{cast_spec, cast_value};
-use super::fold::{eval_fold, eval_fold_by, eval_scan, hoist_invariants, restore};
+use super::fold::{eval_fold, eval_fold_by, eval_map_ranked, eval_scan, hoist_invariants, restore};
 use super::{EvalError, RtVal, Scope, err, internal, unattributable};
 
 /// Evaluate a scalar expression to a single [`Value`].
@@ -182,6 +182,7 @@ pub(super) fn eval_mapped(
             Err(e) => return Err(e),
         }
     }
+    super::work::tick(elements.len() as u64);
     for element in elements {
         inner.insert(param.name.clone(), element);
         match eval_scalar(&inner, &body)? {
@@ -350,6 +351,12 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
                 return internal("`fold_by` expects a combiner, a mapper, a key, and a bag");
             };
             return eval_fold_by(scope, combiner, mapper, key, bag);
+        }
+        "map_ranked" => {
+            let [weight, mapper, key, bag] = args else {
+                return internal("`map_ranked` expects a weight, a mapper, a key, and a bag");
+            };
+            return eval_map_ranked(scope, weight, mapper, key, bag);
         }
         "map" => {
             let [mapper, bag] = args else {
