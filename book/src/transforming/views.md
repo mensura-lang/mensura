@@ -172,7 +172,9 @@ claimed is an error, not a guess.  The second claim is the completeness rule
 from above wearing a different hat: a rank is a running count, so it is a
 scan that contains its reduction, and a rank over a bag whose wholeness
 nobody vouched for is a rank among the rows that happened to arrive.  Both
-assumptions are visible, which is the point.
+assumptions are visible, which is the point.  A rank that gives equal
+temperatures the same place needs no claim at all: see
+[Places in an order](#places-in-an-order-map_ranked).
 
 **`previous` is optional and the others are not.**  Nobody wrote a rule for
 that.  `series.lag` is an *exclusive* scan: each row sees the fold of the rows
@@ -231,6 +233,42 @@ value function, or filter the rows first.  A bag is never empty, so the
 result always has a value; after `dense`
 ([Finality and the grid](../windows/finality.md)), a filled row has none,
 and the column is optional.
+
+## Places in an order: `map_ranked`
+
+A rank, the readings at or below a temperature, a median: each needs to
+know where an element stands among the others, and equal values are
+common.  `map_ranked` gives each element of a bag its place.  Its mapper
+receives two numbers before the element: `below`, how many elements have a
+smaller key, and `through`, how many have a key no larger, the element and
+its equals included.
+
+```mensura
+{{#include ../examples/map-ranked.mensura}}
+```
+
+**Ties need no claim.**  Readings with equal temperatures get the same
+`below` and the same `through`, so the result does not depend on how the
+equals happen to be stored, and the compiler asks for no
+`assume { arranged }`.  Three readings of `21.5` above one of `20.0` all
+get `below = 1` and `through = 4`, and they cover places 2 to 4.  The
+mapper says what a tie means: `below + 1` is the first place they cover,
+as SQL's `RANK` reports, `through` the last, and the average of the two
+the midrank.
+
+**The first function is a weight.**  With `(|_| 1)` the two numbers count
+elements.  With a column, they add it up instead: when a row stands for
+`repeats` observations, `.observed` is the number of observations at or
+below each temperature.  The weight is a number, possibly with a unit, it
+must be present, and a sum of `real` weights is exact, like every sum.
+
+Over the bag of rows the result has one value per row, like a `scan`.
+Over a column, such as `b.temperature`, it is a bag of values that a
+`fold` can reduce: this is how `stats.median` and `stats.quantile` find
+the middle values ([Descriptive statistics](statistics.md)).  The key
+follows a scan's rules, `desc` included, and like every reduction the
+places need a whole bag, so completeness is required.  The bag is sorted
+once, so a place costs no more than sorting.
 
 ## Coarsening a composite key
 

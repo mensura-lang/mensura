@@ -532,4 +532,226 @@ theorem foldByFiber_exhaustive {N : Type _} [LinearOrder ω]
   obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp (foldByList_isSome op hne)
   simp [foldByFiber, ha]
 
+/-! ## Ranks that need no tie-free key (ADR 0071)
+
+`map_ranked` maps each row with two weighted cumulative counts: `below`, the
+weight of the rows whose key is strictly less than its own, and `through`, the
+weight of the rows whose key is at most its own.  Both are defined on the bag,
+so **no injectivity hypothesis enters the definition or its safety**: tied rows
+are peers that share their counts, and determinism under ties is a definition,
+not a theorem.  The arrangement appears only to justify the evaluator's
+run-wise algorithm (`rankedList_arrange_eq`, `rankedList_eq_takeWhile`) and to
+relate the counts to `scan` when the key has no ties
+(`rankedBag_eq_scan_of_injOn`). -/
+
+section Ranked
+
+variable {W β : Type _} [AddCommMonoid W]
+
+/-- The ranked map of a bag: each element `e` is mapped by `f below through e`,
+where `below` sums `w` over the elements whose key is strictly less than `e`'s,
+and `through` over those whose key is at most `e`'s.  Defined on the
+`Multiset` directly, so it needs no arrangement and breaks no tie. -/
+def rankedBag [LinearOrder ω] (w : α → W) (f : W → W → α → β) (key : α → ω)
+    (m : Multiset α) : Multiset β :=
+  m.map fun e =>
+    f ((m.filter (key · < key e)).map w).sum
+      ((m.filter (key · ≤ key e)).map w).sum e
+
+/-- The fiber action of `map_ranked`: rank the fiber by the key and write one
+output row per input row.  The key, the weight, and the mapper may read the
+group key. -/
+def rankedFiber [LinearOrder ω] (key : K → Row H σ → ω) (w : K → Row H σ → W)
+    (f : K → W → W → Row H σ → Row H σ) (k : K) (m : Multiset (Row H σ)) :
+    Multiset (Row H σ) :=
+  rankedBag (w k) (f k) (key k) m
+
+/-- The ranked map never fabricates a row for an absent key. -/
+theorem rankedFiber_strict [LinearOrder ω] (key : K → Row H σ → ω)
+    (w : K → Row H σ → W) (f : K → W → W → Row H σ → Row H σ) :
+    Strict (rankedFiber key w f) := by
+  intro k
+  simp [rankedFiber, rankedBag]
+
+/-- **The ranked map is split-safe**, with no hypothesis on the key: it is a
+strict `fiberMap`, and a split never tears the fiber it ranks.  It is not a
+union homomorphism, since a rank changes when rows join the fiber. -/
+theorem rankedFiber_splitSafe [LinearOrder ω] (key : K → Row H σ → ω)
+    (w : K → Row H σ → W) (f : K → W → W → Row H σ → Row H σ) :
+    SplitSafe (fiberMap (rankedFiber key w f)) :=
+  fiberMap_splitSafe (rankedFiber_strict key w f)
+
+/-- The ranked map preserves the rectangle: it writes one output row per input
+row, so a present fiber stays present. -/
+theorem rankedFiber_exhaustive {N : Type _} [LinearOrder ω]
+    (key : K × N → Row H σ → ω) (w : K × N → Row H σ → W)
+    (f : K × N → W → W → Row H σ → Row H σ)
+    {T : Table (K × N) H σ} (hT : Exhaustive T) :
+    Exhaustive (fiberMap (rankedFiber key w f) T) :=
+  fiberMap_exhaustive (rankedFiber_strict key w f)
+    (fun _ _ hm => by simpa [rankedFiber, rankedBag] using hm) hT
+
+/-- The ranked map of a list, with the counts read off the list itself.  Over
+an arrangement this is what the evaluator computes. -/
+def rankedList [LinearOrder ω] (w : α → W) (f : W → W → α → β) (key : α → ω)
+    (l : List α) : List β :=
+  l.map fun e =>
+    f ((l.filter (key · < key e)).map w).sum
+      ((l.filter (key · ≤ key e)).map w).sum e
+
+/-- The list form agrees with the bag form on the list's own elements, in any
+order. -/
+theorem rankedList_coe [LinearOrder ω] (w : α → W) (f : W → W → α → β)
+    (key : α → ω) (l : List α) :
+    (rankedList w f key l : Multiset β) = rankedBag w f key (l : Multiset α) := by
+  simp [rankedList, rankedBag, Multiset.filter_coe]
+
+/-- **The evaluator computes `rankedBag`**: ranking any arrangement of the bag
+gives the bag's ranked map.  Peers may sit in any order in the arrangement,
+because `f`'s counts depend on `key e` only. -/
+theorem rankedList_eq_of_isArrangement [LinearOrder ω] (w : α → W)
+    (f : W → W → α → β) (key : α → ω) {m : Multiset α} {l : List α}
+    (h : IsArrangement key m l) :
+    (rankedList w f key l : Multiset β) = rankedBag w f key m := by
+  rw [rankedList_coe, h.1]
+
+/-- The canonical arrangement's case of `rankedList_eq_of_isArrangement`. -/
+theorem rankedList_arrange_eq [LinearOrder ω] (w : α → W) (f : W → W → α → β)
+    (key : α → ω) (m : Multiset α) :
+    (rankedList w f key (arrange key m) : Multiset β) = rankedBag w f key m :=
+  rankedList_eq_of_isArrangement w f key (arrange_spec key m)
+
+/-- Over a list sorted by the key, filtering by a predicate closed downward in
+the key takes a prefix. -/
+theorem filter_eq_takeWhile_of_pairwise [LinearOrder ω] (key : α → ω)
+    {l : List α} (hl : l.Pairwise (key ⁻¹'o (· ≤ ·))) (p : α → Bool)
+    (hp : ∀ a b, key a ≤ key b → p b → p a) : l.filter p = l.takeWhile p := by
+  induction l with
+  | nil => rfl
+  | cons a t ih =>
+    rw [List.pairwise_cons] at hl
+    by_cases ha : p a
+    · simp [ha, ih hl.2]
+    · have ht : t.filter p = [] :=
+        List.filter_eq_nil_iff.mpr fun b hb hpb => ha (hp a b (hl.1 b hb) hpb)
+      simp [ha, ht]
+
+/-- **The run-wise algorithm.**  Over a list sorted by the key, `below` sums
+the prefix before `e`'s run of equal keys and `through` the prefix through the
+end of that run, so one pass of prefix sums, read at run boundaries, computes
+both counts.  With `rankedList_arrange_eq`, this is the statement the evaluator
+encodes. -/
+theorem rankedList_eq_takeWhile [LinearOrder ω] (w : α → W)
+    (f : W → W → α → β) (key : α → ω) {l : List α}
+    (hl : l.Pairwise (key ⁻¹'o (· ≤ ·))) :
+    rankedList w f key l =
+      l.map fun e =>
+        f ((l.takeWhile (key · < key e)).map w).sum
+          ((l.takeWhile (key · ≤ key e)).map w).sum e := by
+  unfold rankedList
+  refine List.map_congr_left fun e _ => ?_
+  rw [filter_eq_takeWhile_of_pairwise key hl _
+      (fun a b hab hb => by simp only [decide_eq_true_eq] at hb ⊢; exact lt_of_le_of_lt hab hb),
+    filter_eq_takeWhile_of_pairwise key hl _
+      (fun a b hab hb => by simp only [decide_eq_true_eq] at hb ⊢; exact le_trans hab hb)]
+
+/-- Over a list strictly sorted by the key, the elements at most the `i`-th
+are the first `i + 1`, and those strictly below it the first `i`. -/
+theorem filter_key_eq_take_of_pairwise_lt [LinearOrder ω] (key : α → ω)
+    {l : List α} (hl : l.Pairwise (key ⁻¹'o (· < ·))) (i : ℕ)
+    (hi : i < l.length) :
+    l.filter (key · ≤ key l[i]) = l.take (i + 1) ∧
+      l.filter (key · < key l[i]) = l.take i := by
+  induction l generalizing i with
+  | nil => simp at hi
+  | cons a t ih =>
+    rw [List.pairwise_cons] at hl
+    have hlt : ∀ b ∈ t, key a < key b := hl.1
+    cases i with
+    | zero =>
+      have h1 : t.filter (key · ≤ key a) = [] :=
+        List.filter_eq_nil_iff.mpr fun b hb h => by
+          simp only [decide_eq_true_eq] at h
+          exact absurd h (not_le.mpr (hlt b hb))
+      have h2 : t.filter (key · < key a) = [] :=
+        List.filter_eq_nil_iff.mpr fun b hb h => by
+          simp only [decide_eq_true_eq] at h
+          exact absurd h (not_lt.mpr (hlt b hb).le)
+      simp [h1, h2]
+    | succ j =>
+      have hj : j < t.length := by simpa using hi
+      obtain ⟨h1, h2⟩ := ih hl.2 j hj
+      have hat : key a < key t[j] := hlt _ (List.getElem_mem hj)
+      simp [h1, h2, hat, hat.le]
+
+/-- Over a list strictly sorted by the key, position `i` of the ranked list
+maps the `i`-th element with the exclusive and inclusive sum scans of the
+weights at `i`. -/
+theorem rankedList_getElem_of_pairwise_lt [LinearOrder ω] (w : α → W)
+    (f : W → W → α → β) (key : α → ω) {l : List α}
+    (hl : l.Pairwise (key ⁻¹'o (· < ·))) (i : ℕ) (hi : i < l.length) :
+    (rankedList w f key l)[i]'(by simpa [rankedList] using hi) =
+      f ((prescanBag (· + ·) 0 (l.map w))[i]'(by simpa using hi))
+        ((scanBag (· + ·) 0 (l.map w))[i]'(by simpa using hi)) l[i] := by
+  obtain ⟨h1, h2⟩ := filter_key_eq_take_of_pairwise_lt key hl i hi
+  simp only [rankedList, List.getElem_map, h1, h2, prescanBag, scanBag,
+    List.getElem_dropLast, List.getElem_tail, List.getElem_scanl, ← List.map_take,
+    List.sum_eq_foldl]
+
+/-- **Coherence with `scan`**: when no two rows of the bag tie on the key,
+`below` is the exclusive and `through` the inclusive sum scan of the weights
+along the arrangement.  At weight `1` that makes `through` the row's position.
+
+The hypothesis is injectivity on the members *and* no duplicate rows: a bag
+may hold one row twice, and those two copies tie with each other, so they
+share their counts while the scan separates them.  Without ties of either kind
+the arrangement is strictly sorted, and the counts are prefix sums. -/
+theorem rankedBag_eq_scan_of_injOn [LinearOrder ω] (w : α → W)
+    (f : W → W → α → β) (key : α → ω) {m : Multiset α}
+    (hinj : Set.InjOn key {a | a ∈ m}) (hnd : m.Nodup) :
+    rankedBag w f key m =
+      (((arrange key m).zip ((prescanBag (· + ·) 0 ((arrange key m).map w)).zip
+        (scanBag (· + ·) 0 ((arrange key m).map w)))).map
+          fun p => f p.2.1 p.2.2 p.1 : List β) := by
+  rw [← rankedList_arrange_eq]
+  congr 1
+  have hkey : ((arrange key m).map key).Nodup := by
+    have := Multiset.Nodup.map_on (fun x hx y hy hxy => hinj hx hy hxy) hnd
+    rwa [← arrange_coe key m, Multiset.map_coe, Multiset.coe_nodup] at this
+  have hl : (arrange key m).Pairwise (key ⁻¹'o (· < ·)) :=
+    ((arrange_spec key m).2.and (List.pairwise_map.mp hkey)).imp
+      fun h => lt_of_le_of_ne h.1 h.2
+  refine List.ext_getElem (by simp [rankedList]) fun i h₁ h₂ => ?_
+  have hi : i < (arrange key m).length := by simpa [rankedList] using h₁
+  rw [rankedList_getElem_of_pairwise_lt w f key hl i hi]
+  simp
+
+/-- **The count**: at unit weight in `ℕ`, `below` and `through` are the
+numbers of rows strictly below and at most the row's key. -/
+theorem rankedBag_one_through [LinearOrder ω] (f : ℕ → ℕ → α → β)
+    (key : α → ω) (m : Multiset α) :
+    rankedBag (fun _ => (1 : ℕ)) f key m =
+      m.map fun e =>
+        f (m.filter (key · < key e)).card (m.filter (key · ≤ key e)).card e := by
+  simp [rankedBag]
+
+/-- `through` is `below` plus the weight of `e`'s peers, the rows whose key
+equals its own. -/
+theorem rankedBelow_add_peers [LinearOrder ω] (w : α → W) (key : α → ω)
+    (m : Multiset α) (e : α) :
+    ((m.filter (key · < key e)).map w).sum +
+        ((m.filter (key · = key e)).map w).sum =
+      ((m.filter (key · ≤ key e)).map w).sum := by
+  rw [← Multiset.sum_add, ← Multiset.map_add]
+  congr 2
+  conv_rhs => rw [← Multiset.filter_add_not (key · < key e) (m.filter (key · ≤ key e))]
+  rw [Multiset.filter_filter, Multiset.filter_filter]
+  congr 1
+  · exact Multiset.filter_congr fun x _ => ⟨fun h => ⟨h, h.le⟩, And.left⟩
+  · refine Multiset.filter_congr fun x _ => ?_
+    simp only [not_lt]
+    exact ⟨fun h => ⟨h.ge, h.le⟩, fun h => le_antisymm h.2 h.1⟩
+
+end Ranked
+
 end Mensura

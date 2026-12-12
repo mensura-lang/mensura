@@ -490,7 +490,8 @@ bridges either gap:
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`).  The descriptive statistics
   (`stats.mean`, `stats.var_samp`, `stats.median`, `stats.corr`, and
-  the rest) are definitions over `fold` in the bundled `stats` module
+  the rest) are definitions over `fold`, and the order statistics over
+  `map_ranked`, in the bundled `stats` module
   (`09-typing-reference.md` section 5.4).  Each returns a single value.
   A literal is a single value.
 

@@ -2,14 +2,15 @@
 
 ## Status
 
-Proposed.  Adds one primitive, `map_ranked`, a sibling of `map` whose
-mapper also receives where its element stands in an order: the total
-weight strictly below the element's key and the total weight up to and
-including it.  Rewrites `stats.median` and `stats.quantile` with it, at
-the same values and in O(n log n), and adds `stats.quantile_w`, the
-quantile of counted observations.  Builds on
-`0031-fold-and-scan-primitives.md` (decisions 1 to 3 and 7: the fiber, `map`, `scan`'s order key and
-`desc`), `0029-fold-and-scan.md` (Decision 11, the tie tiers),
+Accepted and implemented.  Adds one primitive, `map_ranked`, a sibling
+of `map` whose mapper also receives where its element stands in an
+order: the total weight strictly below the element's key and the total
+weight up to and including it.  Rewrites `stats.median` and
+`stats.quantile` with it, at the same values and in O(n log n), and adds
+`stats.quantile_w`, the quantile of counted observations.  Builds on
+`0031-fold-and-scan-primitives.md` (decisions 1 to 3 and 7: the fiber,
+`map`, `scan`'s order key and `desc`), `0029-fold-and-scan.md`
+(Decision 11, the tie tiers),
 `0023-completeness-consumed-by-the-reducer.md`,
 `0030-const-functions.md`,
 `0037-streaming-windows-and-closedness.md` (decision 5, the demand
@@ -18,12 +19,23 @@ axis), `0039-missing-aware-expressions.md` (Decision 3),
 `0069-ordered-fold-and-unicode-join.md`.  Motivated by issue #179.
 
 No grammar change.  `fold`, `scan`, `prescan`, `fold_by`, and the
-`series` module are unchanged.  Would touch `expr_check` (a
+`series` module are unchanged.  Touches `expr_check` (a
 `Builtin::MapRanked` beside `Map`), the resolver's ambient builtins,
 `eval/fold.rs` (beside `eval_scan`, with the mapper hoisting of
 `hoist_invariants`), `crates/mensura-types/stdlib/stats.mensura` and its
-oracle, `06-expressions.md`, `09-typing-reference.md` section 5.4, the
-book's reference and statistics pages, and `formal/Mensura/Arranged.lean`.
+oracle, `06-expressions.md`, `09-typing-reference.md` section 5.4,
+`12-modules-and-imports.md`, the book's views, statistics, and syntax
+reference pages, and `formal/Mensura/Arranged.lean`.
+
+Two amendments from the implementation.  Decision 7's item 4 needs a
+second hypothesis: a bag may hold the same row twice, and two copies of
+one row are peers with an injective key, so the coherence with `scan`
+holds for an injective key over a bag with no repeated element
+(`m.Nodup`).  And invariant hoisting (decision 5) now treats a nested
+lambda's parameter as shadowing, not mentioning, an outer one: the
+`(|_| 1)` inside an invariant count no longer ties it to a mapper's own
+`_` parameter, which had kept `stats.quantile`'s bounds inside the
+per-element loop.
 
 ## Context
 
@@ -331,7 +343,8 @@ the formal form of decision 2.  To land with the implementation, in
    accumulation of decision 5 computes `rankedBag` (`rankedList_arrange_eq`),
    the statement the evaluator encodes.  The sort's peers are
    interchangeable because `f`'s arguments depend on `key e` only.
-4. **Coherence with `scan`**: under `KeyInjOn`, `through` at each row is
+4. **Coherence with `scan`**: under an injective key over a bag with no
+   repeated element (`m.Nodup`; see Status), `through` at each row is
    the inclusive `scanBag (· + ·) 0` of the weights at that row's
    position in the arrangement, and `below` the exclusive
    `prescanBag` (`rankedBag_eq_scan_of_injOn`), so at weight 1 `through`

@@ -424,6 +424,7 @@ mod tests {
             ("kurt_samp", 0),
             ("median", 0),
             ("quantile", 1),
+            ("quantile_w", 3),
         ]
     }
 

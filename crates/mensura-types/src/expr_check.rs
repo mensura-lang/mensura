@@ -251,6 +251,12 @@ pub enum Builtin {
     /// function of two arguments, besides a backticked table operator.
     /// Proved in `formal/Mensura/Arranged.lean` (`foldByFiber`).
     FoldBy,
+    /// `map_ranked : (element -> W) -> (W -> W -> element -> value) ->
+    /// (element -> key) -> bag -> bag` (ADR 0071): `map` whose mapper also
+    /// receives the total weight strictly below the element's key and the
+    /// total through it.  Peers get equal arguments, so the key needs no tie
+    /// discharge.  Proved in `formal/Mensura/Arranged.lean` (`rankedBag`).
+    MapRanked,
     /// `map : (element -> value) -> bag -> bag` (ADR 0031, Decision 3): the
     /// projection functor, the explicit form of `b.x`.  Order-free, so it is
     /// not derivable from `fold` or `scan`.
@@ -300,11 +306,12 @@ struct Signature {
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 27] = [
+    pub const ALL: [Builtin; 28] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
         Builtin::FoldBy,
+        Builtin::MapRanked,
         Builtin::Map,
         Builtin::Try,
         Builtin::Abs,
@@ -411,6 +418,7 @@ impl Builtin {
             Builtin::Scan => "scan",
             Builtin::Prescan => "prescan",
             Builtin::FoldBy => "fold_by",
+            Builtin::MapRanked => "map_ranked",
             Builtin::Map => "map",
             Builtin::Try => "try",
             Builtin::Abs => "__abs",
@@ -445,6 +453,8 @@ impl Builtin {
             // combiner, mapper, key, rows.  The bag stays last so a scan pipes
             // (ADR 0018) and so the derived bindings are partial applications.
             Builtin::Scan | Builtin::Prescan | Builtin::FoldBy => 4,
+            // weight, mapper, key, bag: `fold_by`'s positions (ADR 0071).
+            Builtin::MapRanked => 4,
             // mapper, bag
             Builtin::Map => 2,
             Builtin::Try | Builtin::Abs | Builtin::Sqrt | Builtin::Exp | Builtin::Ln => 1,
@@ -468,7 +478,10 @@ impl Builtin {
 
     /// Whether this primitive orders its bag, hence takes a key.
     pub fn is_ordered(self) -> bool {
-        matches!(self, Builtin::Scan | Builtin::Prescan | Builtin::FoldBy)
+        matches!(
+            self,
+            Builtin::Scan | Builtin::Prescan | Builtin::FoldBy | Builtin::MapRanked
+        )
     }
 
     /// The primitive a name denotes, if any.  The set is closed, so this is
@@ -1777,6 +1790,21 @@ fn saturated_builtin(
             };
             type_fold_by(ctx, combiner, mapper, key, bag, head_span)
         }
+        Builtin::MapRanked => {
+            let [
+                BuiltinArg::Ty(weight),
+                BuiltinArg::Ty(mapper),
+                BuiltinArg::Ty(key),
+                BuiltinArg::Ty(bag),
+            ] = applied
+            else {
+                return Err(vec![TypeError::new(
+                    "`map_ranked` expects a weight, a mapper, an order key, and a bag",
+                    head_span,
+                )]);
+            };
+            type_map_ranked(ctx, weight, mapper, key, bag, head_span)
+        }
         Builtin::Map => {
             let [BuiltinArg::Ty(mapper), BuiltinArg::Ty(bag)] = applied else {
                 return Err(vec![TypeError::new(
@@ -2497,6 +2525,140 @@ fn type_fold_by(
     require_orderable_key(&key_ty, what, span)?;
     require_tie_free_key(ctx, key, what, span)?;
     Ok(total(domain))
+}
+
+/// `map_ranked : (element -> W) -> (W -> W -> element -> value) ->
+/// (element -> key) -> bag -> bag` (ADR 0071).  Each element `e` maps to
+/// `f below through e`: the summed weight of the elements whose key is
+/// strictly less than `e`'s, and of those whose key is at most `e`'s.
+///
+/// The result is a function of the multiset whatever the arrangement
+/// (`Mensura.rankedBag` is defined on it directly), so the key obeys the
+/// scans' domain rules but carries **no tie demand**.  Every output
+/// quantifies over the whole bag, so completeness is demanded at every
+/// weight (ADR 0037 decision 5's axis).  The weight is summed with `+`, so it
+/// lands in a numeric domain, total and valid, as a fold's values do.
+fn type_map_ranked(
+    ctx: &Context,
+    weight: &Ty,
+    mapper: &Ty,
+    key: &Ty,
+    bag: &Ty,
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    let what = "`map_ranked`";
+    let element = element_of(bag, what, span)?;
+    let weighed = apply_mapper(
+        ctx,
+        weight,
+        element.clone(),
+        &format!("{what}'s weight"),
+        span,
+    )?;
+    let w = accumulator_domain(&weighed, &format!("{what}'s weight"), span)?;
+    let plus = combiner_row(BinOp::Add).expect("`+` is in the table");
+    require_combiner_domain(plus, &w, span)?;
+    // A sum of non-negative weights is non-negative, and the sum through an
+    // element includes its own weight, so positive weights give a positive
+    // `through` (ADR 0056 decision 7).
+    let wf = facts_of(&weighed);
+    let below = with_facts(
+        total(w.clone()),
+        Facts {
+            nonneg: wf.nonneg,
+            ..Facts::NONE
+        },
+    );
+    let through = with_facts(
+        total(w),
+        Facts {
+            nonneg: wf.nonneg,
+            nonzero: wf.nonneg && wf.nonzero,
+            one: false,
+        },
+    );
+    let result = apply_ranked_mapper(ctx, mapper, [below, through, element.clone()], span)?;
+    let key_ty = apply_mapper(ctx, key, element, &format!("{what}'s order key"), span)?;
+    require_orderable_key(&key_ty, what, span)?;
+    require_whole_fiber(ctx, what, span)?;
+    match result {
+        Ty::Value { domain, opt, .. } => Ok(Ty::Bag { domain, opt }),
+        other => Err(vec![TypeError::new(
+            format!(
+                "{what}'s mapper must produce a value, found {}",
+                describe_ty(&other)
+            ),
+            span,
+        )]),
+    }
+}
+
+/// Apply `map_ranked`'s mapper to its three arguments, one at a time: it is
+/// curried, `|below| |through| |e| ...`, as `fold_by`'s combiner is.
+fn apply_ranked_mapper(
+    ctx: &Context,
+    mapper: &Ty,
+    args: [Ty; 3],
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    let what = "`map_ranked`'s mapper";
+    let mut f = mapper.clone();
+    for (i, arg) in args.into_iter().enumerate() {
+        f = match &f {
+            Ty::Fn(c) if c.params.len() == 1 => apply_mapper(ctx, &f, arg, what, span)?,
+            Ty::Fn(_) => {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} takes the weight below, the weight through, \
+                         and the element, one at a time: write \
+                         `|below| |through| |e| ...`; `|below, through, e| ...` \
+                         takes one tuple"
+                    ),
+                    span,
+                )]);
+            }
+            other if i == 0 => {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} must be a function of three arguments, \
+                         `|below| |through| |e| ...`, found {}",
+                        describe_ty(other)
+                    ),
+                    span,
+                )]);
+            }
+            other => {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} takes three arguments, `|below| |through| |e| \
+                         ...`, but this one returns {} after {i}",
+                        describe_ty(other)
+                    ),
+                    span,
+                )]);
+            }
+        };
+    }
+    Ok(f)
+}
+
+/// `map_ranked`'s completeness demand: unlike a scan's, it does not depend
+/// on a combiner row, since every output counts the whole bag (ADR 0071
+/// decision 4).  Discharged as a reducer's is.
+fn require_whole_fiber(ctx: &Context, what: &str, span: Span) -> Result<(), Vec<TypeError>> {
+    match &ctx.fiber_facts {
+        Some(facts) if !facts.complete => Err(vec![TypeError::new(
+            format!(
+                "{what} weighs each element against the whole bag, so it \
+                 needs completeness over the current key like any reducer; \
+                 establish it with `assume {{ complete }}` first, after any \
+                 `demote` (the fact does not survive a key coarsening)"
+            ),
+            span,
+        )]),
+        // No fiber in scope, so no bag to be partial, as for the scans.
+        _ => Ok(()),
+    }
 }
 
 /// A function combiner's obligation (ADR 0069 decision 2): two curried

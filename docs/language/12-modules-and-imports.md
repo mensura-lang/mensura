@@ -142,7 +142,10 @@ The descriptive statistics live in the bundled `stats` module.  They are
 definitions over `fold` like `bag`'s, but each combines several folds
 rather than being one, which is why they are a module of their own:
 `bag`'s members are each one row of the combiner table, and its oracle
-test pins that.  `stats` adds no primitive and no combiner.  The module
+test pins that.  The order statistics (`median`, `quantile`, and
+`quantile_w`, the quantile of counted observations) fold over
+`map_ranked`, so they sort once rather than compare every pair.  `stats`
+adds no primitive and no combiner.  The module
 source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
 its members and their conventions; `09-typing-reference.md` section 5.4
 gives the typing rules every member inherits.
