@@ -13,13 +13,18 @@ and `0035-completeness-cleared-by-demote.md` (the coarsest
 `0050-partitions-and-required-flow.md`, and
 `0066-aligned-lookup-key-records.md`.  The reach and partition rules
 of decision 5 are to be proved in `formal/` before they are
-implemented.  The implementation will touch
-`crates/mensura-types/src/pipe_check/keys.rs` (`demote`, `pivot`),
-`pipe_check/join.rs` (the arity rule), `crates/mensura-runtime`
-(storage, evaluation, CSV export), `07-pipelines.md`,
-`09-typing-reference.md` sections 6.3, 6.4, and 6.6,
-`docs/toolkit/00-storage-backend.md`, `docs/toolkit/08-batch-io.md`,
-and the book.  The grammar is unchanged.
+implemented.  Gives a unit with no fields, which the grammar and the
+resolver already admit, a meaning (decision 9).  The implementation
+will touch `crates/mensura-types/src/pipe_check/keys.rs` (`demote`,
+`pivot`), `pipe_check/join.rs` (the arity rule), the resolver in
+`crates/mensura-types` (stores and registries of a unit with no
+fields, and the references decision 9 defers), `crates/mensura-runtime`
+(storage, the ingestion decoder and appends, evaluation, CSV load and
+export), `crates/mensura-serve` (`append` into a single-row store),
+`01-units.md`, `07-pipelines.md`, `09-typing-reference.md` sections
+6.3, 6.4, and 6.6, `docs/toolkit/00-storage-backend.md`,
+`docs/toolkit/05-ingestion.md`, `docs/toolkit/08-batch-io.md`, and the
+book.  The grammar is unchanged.
 
 ## Context
 
@@ -68,6 +73,26 @@ fiber.  `formal/` uses this table already:
 `formal/Mensura/Leak.lean`'s `meanRef` is a table keyed by `Unit`, and
 `joinMean`, the global-mean leak, is a lookup into it.
 
+The same table can be declared, and today that is a gap.  The grammar
+admits a unit with no fields (`unit_decl` takes `{ field }`), and the
+resolver accepts a store of it:
+
+```mensura
+unit Fleet {}
+store settings {
+  unit { Fleet }
+  attr { max_temperature: real }
+}
+```
+
+Nothing says what such a store holds.  The batch loader refuses a CSV
+file of two rows for it (`settings` holds one row per key), but the
+SQLite backend adds a primary key only when the key is not empty
+(`create_table_sql` in `crates/mensura-runtime/src/sqlite.rs`), so the
+table has none, and `mensura ingest` appends any number of rows: two
+batches of two rows each leave four.  A store that refers to it through
+`domain` fails to create, with an empty `FOREIGN KEY ()` clause.
+
 ## Decision
 
 ### 1.  A table may have an empty key
@@ -80,10 +105,9 @@ one value, so it has one fiber:
 - a keyless `bag` holds every row in that one fiber, as a `demote` of
   every key column leaves it before a reducer.
 
-A keyless table arises only as a derived table, in a view.  Stores and
-registries stay keyed: their key is their unit's identity.  A declared
-single-row store is a separate question (see "Alternatives considered"
-and "Open questions").
+A keyless table arises in two ways, which share this one model: derived,
+in a view (decisions 2 and 3), and declared, as a store or registry of
+a unit with no fields (decision 9).
 
 Nothing else about a table changes.  `k` in a lambda over a keyless
 table binds a record with no fields; a predicate or a key record that
@@ -191,7 +215,10 @@ give at the empty key, and names what must be proved.
   flows into it: fitted on `train`, looked up from `train` and `test`.
 - **A partition or split over a keyless table** has a predicate that
   reads the key, and the empty key has one value, so the predicate is
-  constant and the whole table lies in one part.
+  constant and the whole table lies in one part.  This holds for a
+  partition whose source is a single-row store (decision 9) as for a
+  keyless view: it is admitted, and every row lies in the first part
+  whose predicate holds.
 - **A keyless view can be placed in a part** when its source is confined
   to it.  A statistic of `by_id.train` keeps `train`'s confinement and
   support through the `demote` and the reducer (ADR 0050 decision 4:
@@ -242,7 +269,7 @@ implemented, next to `formal/Mensura/ReachFields.lean`:
 
 The leak itself needs no new theorem: `joinMean_not_splitInvariant` in
 `formal/Mensura/Leak.lean` is the keyless lookup.  Its `meanRef` always
-has one row, where decision 6 gives none on an empty input; the
+has one row, where decision 7 gives none on an empty input; the
 obligations are stated over `demote` and `map_bags`, which have the
 language's semantics.
 
@@ -279,16 +306,81 @@ table finds nothing (decision 4).
 ### 8.  Storage and output
 
 - **SQLite.**  A table without a primary key does not enforce at most
-  one row, so a keyless `singletons` table carries one hidden column as
-  its primary key, constrained to a single value (for example
-  `INTEGER PRIMARY KEY CHECK (x = 1)`).  Its name is not a Mensura
-  identifier, so it cannot collide with a value column; the exact
-  spelling is the implementation's.  The column is never read into a
-  table, shown, or exported.  A keyless `bag` is stored as any bag is
-  (`docs/toolkit/00-storage-backend.md`), with no key index, since there
-  are no key columns to cover.
+  one row, so a keyless `singletons` table, a view's or a store's,
+  carries one hidden column as its primary key, constrained to a single
+  value (for example `INTEGER PRIMARY KEY CHECK (x = 1)`).  Its name is
+  not a Mensura identifier, so it cannot collide with a value column;
+  the exact spelling is the implementation's.  The column is never read
+  into a table, shown, or exported.  A keyless `bag` is stored as any
+  bag is (`docs/toolkit/00-storage-backend.md`), with no key index,
+  since there are no key columns to cover.
 - **CSV.**  A keyless table is written with its value columns only: one
-  row or none for a `singletons` table.
+  row or none for a `singletons` table.  A single-row store is loaded
+  from a file of its value columns, and a second row is a repeated key
+  (`0064-repeated-keys-rejected-at-load.md`), which the batch loader
+  already refuses.
+
+### 9.  A unit with no fields declares the empty key
+
+A unit with no fields is the declared counterpart of the derived
+keyless view, on the one model of decision 1.  A unit is an identity
+criterion (`0001-unit-as-identity-discipline.md`); one with no fields
+tells no two things apart, so it identifies exactly one, and its key
+is the empty key.
+
+```mensura
+unit Fleet {}
+store settings {
+  unit { Fleet }
+  attr { max_temperature: real }
+}
+```
+
+- **A `singletons` store or registry** of it (the default, all `attr`)
+  holds **at most one row**: configuration, constants, a fleet-wide
+  threshold.
+- **A `bag` store or registry** of it (`attr*`,
+  `0022-observations-as-bags-declared-store-cardinality.md`) follows the
+  ordinary rules: any number of rows, all in the one fiber.  A `bag`
+  store is not complete, so a reducer over it needs
+  `assume { complete }`; an `attr*` registry is complete by mechanism
+  at its declared key (`0035-completeness-cleared-by-demote.md`
+  decision 4), here the empty key, so a reducer over the whole registry
+  needs none.
+
+Everything decisions 4 to 8 say of a keyless table holds of these
+stores.  In particular a lookup into one takes no key function:
+
+```mensura
+readings |> lookup_total settings
+         |> flat_map |_, r| (.over = r.temperature > r.max_temperature)
+```
+
+**The writes enforce the bound.**  Today's behaviour, described in the
+Context, is the gap this decision closes.  The hidden one-value key
+column of decision 8 applies to a `singletons` store of a unit with no
+fields, so the schema enforces at most one row, and every write path
+applies the rule a keyed `singletons` store follows: `mensura ingest`
+and the service's `append` treat a row equal to the stored one as a
+no-op and reject a batch that holds a different one, as they do at a
+repeated key today, and a batch of two different rows is rejected
+whole.  The batch loader already refuses a second row; the
+implementation covers `ingest` and `serve`, which today append.
+
+**References to a unit with no fields are not yet supported.**  Its
+key has no fields, so a unit-reference field of that type flattens to
+no columns.  That reads as "the one fleet", which carries no
+information, and the `domain` entry for it would be a foreign key over
+no columns, which the backend renders as invalid SQL today.  Until the
+open question below is settled, the resolver rejects, with a "not yet
+supported" diagnostic:
+
+- an attribute whose type is a unit with no fields;
+- a key field of a compound unit whose type is a unit with no fields
+  (`unit Slot { fleet: Fleet  n: int }`);
+- a `domain` entry naming such a field.
+
+A store or registry *of* the unit, and lookups into it, are supported.
 
 ## Consequences
 
@@ -306,6 +398,14 @@ table finds nothing (decision 4).
 - Decisions 2 to 4 are useful only together: without decision 4 a
   keyless statistic cannot be applied to rows, and without decision 3 a
   set of answers cannot be written out in one table.
+- A constant or a configuration value is a single-row store, read by
+  every row with a lookup that names no key.  A program that today keeps
+  more than one row in a store of a unit with no fields gets a write
+  error once the bound is enforced; there are no users, so there is no
+  compatibility mode.
+- A program that refers to a unit with no fields from another unit or
+  store is rejected until the reference is designed; today it fails at
+  store creation instead.
 
 ## Alternatives considered
 
@@ -317,12 +417,11 @@ table finds nothing (decision 4).
 2. **A separate operator, such as `attach t`.**  New vocabulary for what
    is a lookup with zero key fields, with its own rules to keep in step
    with the lookup's.  The language prefers few general primitives.
-3. **A declared single-row store**, for example a unit with no fields
-   (`unit Fleet {}`) and a store of it, for configuration and constants.
-   Deferred: no use has asked for it, a unit is an identity criterion
-   (ADR 0001) and one with no fields identifies one thing, which needs
-   its own discussion of ingestion and registries.  Nothing here rules
-   it out.
+3. **Keyless tables in views only**, with stores and registries kept
+   keyed and a unit with no fields rejected.  It leaves configuration
+   and constants to a keyed store with a dummy key, which every lookup
+   must then name, and splits one model in two: the derived table would
+   be keyless and the declared one could not be.
 4. **Aggregate by a constant key** (a `flat_map` that adds a constant
    column, then `promote` it), the workaround available today.  It puts
    a meaningless column in the output and in every lookup key, and the
@@ -337,10 +436,14 @@ table finds nothing (decision 4).
   column listed, which is verbose and drifts when the key changes: a key
   that gains a field turns a whole-table aggregate into a grouped one
   silently.  A form such as `demote *` may be worth adding later.
-- **A unit with no fields today.**  The grammar admits `unit Fleet {}`
-  (`unit_decl` takes `{ field }`), the resolver accepts a store of it,
-  and the backend creates that store's table with no primary key, so
-  the store's `singletons` bound is not enforced.  Whether such a unit
-  is rejected, or becomes the declared single-row store of alternative
-  3 with decision 8's storage, is for that discussion; until then it is
-  a gap, not a feature.
+- **References to a unit with no fields.**  Decision 9 rejects them for
+  now.  Admitting them needs answers to three questions.  Is a field of
+  that type, which flattens to no columns, worth having at all?  Does
+  its `domain` entry mean that the referenced store holds its row
+  whenever a referring row exists, and how is that enforced without a
+  column to put a foreign key on?  And does a compound key with such a
+  component differ from the same key without it, which it equals
+  column for column?
+- **A `dense` population or a `window` grid over the empty key.**
+  Neither is touched here; whether `dense` over a single-row population
+  means anything is left until a use asks.
