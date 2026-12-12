@@ -83,3 +83,4 @@ both rows.
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
+| 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Proposed |
