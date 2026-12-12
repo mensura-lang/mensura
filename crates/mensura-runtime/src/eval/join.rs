@@ -110,8 +110,9 @@ pub(super) fn eval_join(
         return Err(EvalError {
             message: format!(
                 "`lookup_total` found no row of `{right_name}` at ({}){others}; \
-                 every row must find one: use `lookup` to keep unmatched rows \
-                 with the looked-up columns missing",
+                 check which rows `{right_name}` is computed from and how the \
+                 key is built; only if these rows are meant to find nothing, \
+                 use `lookup` and handle the missing columns",
                 key.join(", ")
             ),
             drops_output: true,

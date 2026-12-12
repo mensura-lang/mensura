@@ -149,8 +149,9 @@ it when the program runs.  With the rows of the first example,
 ```console
 $ mensura run fleet.mensura --data .
 error: view `located_total`: dropped every output: `lookup_total` found no
-row of `sites` at (code = s9); every row must find one: use `lookup` to keep
-unmatched rows with the looked-up columns missing
+row of `sites` at (code = s9); check which rows `sites` is computed from and
+how the key is built; only if these rows are meant to find nothing, use
+`lookup` and handle the missing columns
 1 error; no output was written
 ```
 
