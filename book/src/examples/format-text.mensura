@@ -6,7 +6,7 @@ unit Trip {
 store trips {
   unit { Trip }
   attr {
-    fare: real
+    price: real
     tip: real?
     seats: int
     day: date
@@ -18,7 +18,7 @@ view receipts {
   trips
   |> flat_map |_, r| (
        // Two decimals, rounded: 12.345 is "12.35 USD".
-       .fare = format "{:.2f} USD" r.fare,
+       .price = format "{:.2f} USD" r.price,
        // A missing tip gives a missing text, so `??` supplies one.
        .tip = format "{:+}" r.tip ?? "no tip",
        // Seat 7 is "#007".

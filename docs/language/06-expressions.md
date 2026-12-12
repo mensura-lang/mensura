@@ -359,13 +359,13 @@ Three things are never a cast:
 - **Dimensions.**  A quantity is made with `x * si.km` and read as a
   number with `d / si.km` (`11-physical-units.md`).
 - **Text.**  Converting to or from `text` is the job of `format` and
-  `parse` (ADR 0057).  `format` is implemented with one anonymous
-  placeholder (below); `parse` is not yet, and the name is unknown.
+  `parse` (ADR 0057), both implemented with one anonymous placeholder
+  (below).
 - **`bool` to `int`.**  Counting true values is `bag.count_true` and
   `bag.count_if`.
 
-Only `cast` takes bracketed arguments; any other head is applied by
-juxtaposition.  The former `to_real` is retired: `cast[real]` replaces
+Only `cast` and `parse` take bracketed arguments; any other head is
+applied by juxtaposition.  The former `to_real` is retired: `cast[real]` replaces
 it, and the old spelling is rejected with a hint naming the new one.
 
 ### Text from values: `format` (ADR 0057)
@@ -375,16 +375,37 @@ checked with the program.  `format` is ambient, like `cast`, and cannot
 be redeclared.  Implemented so far is the anonymous form: the template
 holds exactly one placeholder, `{}` or `{:spec}`, and `{{` and `}}` are
 literal braces.  `{}` writes the canonical text of decision 4 of the
-ADR, the scalar grammar's.  The specs are `{:+}` and `{:N}` on `int`
-and `real`, `{:0N}` on `int`, `{:.Nf}` and `{:.Ne}` on `real`, and a
-pattern of `%` directives on `date` and `instant`, an `instant` pattern
-needing `%z`; `text`, enums, and `bool` take none.  A spec that does not
-fit the value's type is a type error, and so is a quantity: divide by a
-unit and write the unit in the template (`format "{} km" (d / si.km)`).
+ADR, the scalar grammar's.  The specs are `{:+}`, `{:N}`, and `{:,}`
+(comma groups of three, ADR 0068) on `int` and `real`, `{:0N}` on
+`int`, `{:.Nf}` and `{:.Ne}` on `real`, and a pattern of `%`
+directives on `date` and `instant`, an `instant` pattern needing `%z`;
+`text`, enums, and `bool` take none.  A spec that does not fit the
+value's type is a type error, and so is a quantity: divide by a unit
+and write the unit in the template (`format "{} km" (d / si.km)`).
 `.Nf` and `.Ne` round the binary value correctly, ties to even.  The
 result is `text`, carrying the value's `?` and `!`: `format` itself
 never fails.  No result depends on a locale, and every result is NFC.
-The named form, `parse`, and a const `format` are not yet implemented.
+The named form and a const `format` are not yet implemented.
+
+### Values from text: `parse` (ADR 0057, ADR 0068)
+
+`parse[T!] t s` reads the text `s` in the template `t` as a value of
+type `T`: `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.
+The bracket is the result type and carries its `!`; a `?` in it is an
+error.  The template is the same string literal `format` takes, with
+one placeholder, and each spec reads exactly the texts `format` writes
+with it, widened only where the type's own grammar is (`1.50` and `.5`
+under `{}` for a `real`).  A text outside the template's language is
+the failed value, never an evaluation error and never a missing value;
+a `text?` gives a `T?!`, missing exactly when the input is.  A `text`
+or enum placeholder takes the text up to the literal after it; any
+other takes the longest prefix in its language, without backtracking.
+So `parse` rejects a template whose literal after the placeholder could
+continue the value (`"{}5"`, or `"{}."` for a `real`, which reads
+`5.`), and an `instant` pattern without a year, month, day, hour, and
+`%M`; absent seconds and milliseconds read as zero.  `parse` cannot be
+redeclared, is not evaluated in a const expression, and has no named
+form yet.
 
 ## Cardinality and missing values
 

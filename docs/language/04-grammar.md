@@ -83,12 +83,21 @@ version is recorded in `docs/toolkit/05-ingestion.md`, whose decoder holds
 ingested strings to the same rule.
 
 A **number literal** follows the scalar grammar of
-`docs/decisions/0057-format-and-parse.md`, without a sign:
-`(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.  A fraction or an exponent
-makes it a `real` (`1.5`, `1e5`, `1.5e-3`); otherwise it is an `int`.  A
-leading zero (`007`) and a value too large for its type are lexical errors.
-`-3` is negation applied to `3`.  A dot or an `e` not followed by digits is
-not part of the number, so `r.x` and `1.id` keep their dot.
+`docs/decisions/0057-format-and-parse.md`, as
+`docs/decisions/0068-dot-edge-reals-and-scalar-parse.md` extends it,
+without a sign.  With `I = 0|[1-9][0-9]*` and `E = [eE][+-]?[0-9]+`, it
+is `I E?`, `I.[0-9]* E?`, or `.[0-9]+ E?`.  A dot or an exponent makes
+it a `real` (`1.5`, `.5`, `5.`, `1e5`, `1.5e-3`); otherwise it is an
+`int`.  A leading zero (`007`) and a value too large for its type are
+lexical errors.  `-3` is negation applied to `3`.  An `e` not followed
+by digits is not part of the number (`1em`).  Two rules keep the dot of
+member access and the spread:
+
+- a trailing dot followed by a name or another dot is not the number's,
+  so `5.id` is member access on `5` and `5...r` a spread;
+- a number with a leading dot must not touch a name, a number, a
+  closing bracket, or a string before it: `r.5` is a lexical error,
+  where `r .5` applies `r` to `0.5`.
 
 `ident` below is a lexer `Ident` token (UAX#31 identifier); `string` is a
 string literal and `template` a backtick template token.  Punctuation tokens
@@ -538,7 +547,10 @@ expression it covers is written in parentheses, `try (a * b)`.
 `format` (`docs/decisions/0057-format-and-parse.md`) adds none: it is an
 ambient builtin applied by juxtaposition, `format "{:.2f}" x`.  Its
 template is an ordinary string literal; the placeholders and specs inside
-it are read by the checker, never by the lexer or the parser.
+it are read by the checker, never by the lexer or the parser.  `parse`
+adds none either: `parse[int!] "{}" s` is the type application above,
+whose bracket holds the result type, applied to the template and the
+text by juxtaposition.
 
 Punctuation (`== != < <= > >= + - * / ^ . | ( ) { } [ ] : ; ,`) the lexer
 already emits, so the records, blocks, and ascriptions here need no new

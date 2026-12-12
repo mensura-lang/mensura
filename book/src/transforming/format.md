@@ -45,11 +45,14 @@ instant is written.  Text, enums, and `bool` take none.
 | `{:0N}` | `int` | zeros after the sign up to `N` digits | `{:03}` of `-7` is `-007` |
 | `{:.Nf}` | `real` | exactly `N` decimals | `{:.2f}` of `1.23456` is `1.23` |
 | `{:.Ne}` | `real` | scientific, `N` decimals, a signed exponent | `{:.2e}` of `12345.678` is `1.23e+4` |
+| `{:,}` | `int`, `real` | the whole digits in comma groups of three | `{:,}` of `5350380` is `5,350,380` |
 | a pattern | `date`, `instant` | the directives below | `{:%d/%m/%Y}` |
 
 A width or a zero padding never cuts a value short: `{:02}` of `12345` is
 `12345`.  `N` has at most three digits.  An `int` takes no decimals; write
-`format "{:.2f}" (cast[real] n)`.
+`format "{:.2f}" (cast[real] n)`.  `{:,}` writes a `real` with all its
+digits and no exponent: `{:,}` of `1234.5` is `1,234.5`.  Specs do not
+combine, so there is no grouped `{:.2f}`.
 
 **Rounding.**  `{:.Nf}` and `{:.Ne}` round the number exactly as it is
 stored, which is in binary, to the nearest text with `N` decimals; a value
@@ -85,3 +88,6 @@ Unicode form that all text in Mensura has.
 A physical quantity is not formatted directly, since the number depends on
 the unit.  Divide by the unit you want and write the unit in the template,
 as `format "{:.1f} km" (r.distance / si.km)` does above.
+
+To read a value back out of a text, use [`parse`](parse.md), which takes
+the same templates.
