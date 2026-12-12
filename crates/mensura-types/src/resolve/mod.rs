@@ -602,6 +602,7 @@ pub(crate) fn type_name(ty: &ColumnType) -> String {
         ColumnType::Bool => "bool".into(),
         ColumnType::Date => "date".into(),
         ColumnType::Instant => "instant".into(),
+        ColumnType::DateTime => "datetime".into(),
         ColumnType::Enum { name, .. } => name.clone(),
     }
 }

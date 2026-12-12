@@ -1,0 +1,39 @@
+// `datetime` is a civil wall-clock reading with no zone (ADR 0073): it is
+// equatable, orderable, and key-eligible, and has no arithmetic.  Its parts
+// are calendar functions, and it crosses to an `instant` only through a
+// zone.  A zone written as a string literal is checked when the program is,
+// so the conversion's only failure left is a reading the clock skips or
+// shows twice, and with a fixed offset such as `"UTC"` not even that.
+import calendar
+
+unit Shift {
+  line: text
+  starts: datetime
+}
+
+store shifts {
+  unit { Shift }
+  attr {
+    ends: datetime
+    logged: instant
+    zone: text
+    note: text
+  }
+}
+
+view shift_hours {
+  shifts
+    |> flat_map |k, r| if k.starts < r.ends then (
+         .hour = calendar.hour k.starts,
+         .minute = calendar.minute k.starts,
+         .day = calendar.date_of k.starts,
+         .span = calendar.days_between (calendar.date_of k.starts)
+           (calendar.date_of r.ends),
+         .at = calendar.instant_in "Europe/Berlin" k.starts !! missing,
+         .at_utc = calendar.instant_in "UTC" k.starts,
+         .local = calendar.datetime_in "Europe/Berlin" r.logged,
+         .theirs = calendar.datetime_in r.zone r.logged !! missing,
+         .read = parse[datetime!] "{:%d/%m/%y %H:%M}" r.note !! missing,
+         .shown = format "{:%Y-%m}" (calendar.date_of r.ends)
+       ) else ()
+}

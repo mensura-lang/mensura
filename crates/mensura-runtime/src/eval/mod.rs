@@ -308,9 +308,11 @@ fn key_of(v: &Value) -> Result<KeyVal, EvalError> {
     match v {
         Value::Int(i) => Ok(KeyVal::Int(*i)),
         Value::Bool(b) => Ok(KeyVal::Bool(*b)),
-        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
-            Ok(KeyVal::Text(s.clone()))
-        }
+        Value::Text(s)
+        | Value::Date(s)
+        | Value::Instant(s)
+        | Value::DateTime(s)
+        | Value::Enum(s) => Ok(KeyVal::Text(s.clone())),
         // A key is identified by equality, which is the text.
         Value::OrderedEnum(e) => Ok(KeyVal::Text(e.text().to_string())),
         Value::Real(_) => internal("a `real` value as a key"),
@@ -3370,6 +3372,70 @@ mod tests {
         // is unrepresentable.
         assert_eq!(out[1][4], d("9999-12-31"));
         assert!(unrepresentable(&out[1][5]).contains("`calendar.add_days`"));
+    }
+
+    #[test]
+    fn wall_clocks_cross_to_moments_only_where_the_clock_reads_once() {
+        // ADR 0073.  Berlin's clock skips 02:00-03:00 on 2026-03-29 and
+        // shows 02:00-03:00 twice on 2026-10-25: both readings are invalid,
+        // as is a zone the database lacks.  The days between two dates
+        // count across a leap day.
+        let src = r#"
+            import calendar
+            unit Shift { id: int }
+            registry shifts { unit { Shift } attr { start: datetime  on: date  zone: text } }
+        "#;
+        let row = |id: i64, start: &str, on: &str, zone: &str| {
+            vec![
+                Value::Int(id),
+                Value::DateTime(start.into()),
+                Value::Date(on.into()),
+                Value::Text(zone.into()),
+            ]
+        };
+        let rows = vec![(
+            "shifts",
+            vec![
+                row(1, "2024-03-01T10:07:31.250", "2024-02-28", "Europe/Berlin"),
+                row(2, "2026-03-29T02:30:00.000", "2026-03-29", "Europe/Berlin"),
+                row(3, "2026-10-25T02:30:00.000", "2026-10-25", "Europe/Berlin"),
+                row(4, "2026-10-25T03:30:00.000", "2026-10-25", "Mars/Olympus"),
+            ],
+        )];
+        let out = eval_over(
+            src,
+            r#"view v {
+                 shifts |> flat_map |_, r| (
+                   .h = calendar.hour r.start,
+                   .s = calendar.second r.start,
+                   .gap = calendar.days_between r.on (calendar.date_of r.start),
+                   .at = calendar.instant_in r.zone r.start !! missing,
+                   .back = calendar.datetime_in r.zone
+                     (calendar.instant_in r.zone r.start !! missing) !! missing
+                 )
+               }"#,
+            &rows,
+        );
+        let (dt, i, at) = (
+            |s: &str| Value::DateTime(s.into()),
+            Value::Int,
+            |s: &str| Value::Instant(s.into()),
+        );
+        // Columns: id, at, back, gap, h, s.
+        assert_eq!(
+            out[0][1..],
+            [
+                at("2024-03-01T09:07:31.250Z"),
+                dt("2024-03-01T10:07:31.250"),
+                i(2),
+                i(10),
+                i(31)
+            ]
+        );
+        // A skipped hour, a repeated hour, an unknown zone: no moment.
+        for row in &out[1..] {
+            assert_eq!(row[1..3], [Value::Missing, Value::Missing], "{row:?}");
+        }
     }
 
     #[test]

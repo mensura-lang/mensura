@@ -934,7 +934,11 @@ fn render_point(ty: &ColumnType, point: i64) -> String {
 /// A grain value as a diagnostic shows it.
 fn describe_value(v: &Value) -> String {
     match v {
-        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+        Value::Text(s)
+        | Value::Date(s)
+        | Value::Instant(s)
+        | Value::DateTime(s)
+        | Value::Enum(s) => s.clone(),
         Value::OrderedEnum(e) => e.text().to_string(),
         Value::Int(n) => n.to_string(),
         Value::Real(x) => x.to_string(),
@@ -1003,6 +1007,7 @@ fn decode(
         ColumnType::Text => cell.as_str().map(|s| Value::Text(s.to_string())),
         ColumnType::Date => cell.as_str().map(|s| Value::Date(s.to_string())),
         ColumnType::Instant => cell.as_str().map(|s| Value::Instant(s.to_string())),
+        ColumnType::DateTime => cell.as_str().map(|s| Value::DateTime(s.to_string())),
         ColumnType::Enum { .. } => cell.as_str().map(|s| Value::Enum(s.to_string())),
         ColumnType::Int => cell.as_i64().map(Value::Int),
         // A dimensioned column persists its base-unit magnitude as a plain
@@ -1018,9 +1023,11 @@ fn decode(
 fn encode(value: &Value) -> rusqlite::types::Value {
     use rusqlite::types::Value as Sql;
     match value {
-        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
-            Sql::Text(s.clone())
-        }
+        Value::Text(s)
+        | Value::Date(s)
+        | Value::Instant(s)
+        | Value::DateTime(s)
+        | Value::Enum(s) => Sql::Text(s.clone()),
         // Stored as its text: the order is the type's, not the storage's
         // (ADR 0055 decision 4).
         Value::OrderedEnum(e) => Sql::Text(e.text().to_string()),
@@ -1141,6 +1148,8 @@ fn column_type_sql(ty: &ColumnType, col: &str) -> String {
         // The normalized fixed-width UTC form (ADR 0036 decision 7): plain
         // `TEXT`, ordered chronologically by the string comparison above.
         ColumnType::Instant => "TEXT".to_string(),
+        // The fixed-width wall-clock form (ADR 0073): the same ordering.
+        ColumnType::DateTime => "TEXT".to_string(),
         ColumnType::Enum { variants, .. } => {
             let list = variants
                 .iter()

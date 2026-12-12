@@ -503,6 +503,54 @@ file = "depts.csv"
     }
 
     #[test]
+    fn a_wall_clock_keys_a_store_in_clock_order() {
+        // ADR 0073: a `datetime` cell reads with `T` or a space, is stored
+        // canonical, orders by its text, and refuses an offset.
+        let src = "import calendar
+            unit Shift { line: text  starts: datetime }
+            store shifts { unit { Shift } attr { ends: datetime } }
+            view late { shifts |> flat_map |k, r| (.h = calendar.hour k.starts) }";
+        let program = resolve(src);
+        let bindings = Bindings::default_for(&program);
+        let files = |shifts: &str| -> BTreeMap<String, Vec<u8>> {
+            BTreeMap::from([("shifts.csv".to_string(), shifts.as_bytes().to_vec())])
+        };
+        let out = batch(
+            &program,
+            &bindings,
+            &files(
+                "line,starts,ends\n\
+                 a,2026-07-31 22:00:00,2026-08-01T06:00:00\n\
+                 a,2026-07-31T06:00:00.5,2026-07-31 14:00:00\n",
+            ),
+            OnDrop::Stop,
+        )
+        .expect("runs");
+        assert_eq!(
+            text(&out.stores["shifts"]),
+            "line,starts,ends\n\
+             a,2026-07-31T06:00:00.500,2026-07-31T14:00:00.000\n\
+             a,2026-07-31T22:00:00.000,2026-08-01T06:00:00.000\n"
+        );
+        assert_eq!(
+            text(&out.views["late"]),
+            "line,starts,h\n\
+             a,2026-07-31T06:00:00.500,6\n\
+             a,2026-07-31T22:00:00.000,22\n"
+        );
+        assert_rejected(
+            "an offset",
+            batch(
+                &program,
+                &bindings,
+                &files("line,starts,ends\na,2026-07-31T06:00:00Z,2026-07-31T14:00:00\n"),
+                OnDrop::Stop,
+            ),
+            &["record 1", "read it as an `instant`"],
+        );
+    }
+
+    #[test]
     fn a_cell_is_read_as_the_file_is_written() {
         let plain = run(None, &[]).expect("should run");
         // A byte order mark, `\r\n` records, padded cells and headers.

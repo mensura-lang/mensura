@@ -22,6 +22,10 @@ pub enum Value {
     /// `YYYY-MM-DDTHH:MM:SS.sssZ` (ADR 0036 decision 7): one zone and one
     /// width, so lexicographic order is chronological order.
     Instant(String),
+    /// A civil wall-clock reading in the fixed-width form
+    /// `YYYY-MM-DDTHH:MM:SS.sss`, no zone (ADR 0073), so lexicographic
+    /// order is the clock's order.
+    DateTime(String),
     /// The variant literal of a named enum.
     Enum(String),
     /// A variant of an `ordered` enum inside the evaluator, carrying its
@@ -92,7 +96,11 @@ impl Value {
     /// on what names a grain.
     pub fn grain_key(&self) -> String {
         match self {
-            Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+            Value::Text(s)
+            | Value::Date(s)
+            | Value::Instant(s)
+            | Value::DateTime(s)
+            | Value::Enum(s) => s.clone(),
             Value::OrderedEnum(e) => e.text().to_string(),
             Value::Int(n) => n.to_string(),
             Value::Real(x) => x.to_string(),

@@ -12,7 +12,7 @@
 //! A program writes the sign as negation, so only the whole-text readers
 //! accept a leading `-`.
 
-pub use crate::temporal::{normalize_instant, validate_date};
+pub use crate::temporal::{normalize_datetime, normalize_instant, validate_date};
 
 /// What a number's spelling says it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

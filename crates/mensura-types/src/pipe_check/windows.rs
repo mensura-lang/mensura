@@ -255,7 +255,7 @@ pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeT
             format!(
                 "`last` orders by `{p}`, which must land in an orderable \
                  domain (`int`, `real`, a dimensioned real, `date`, \
-                 `instant`, or an ordered enum), found `{}`",
+                 `datetime`, `instant`, or an ordered enum), found `{}`",
                 crate::resolve::type_name(&point.domain)
             ),
             p_arg.span,
@@ -529,6 +529,16 @@ fn const_extent(
                 // ADR 0036 decision 4.
                 "a window over `{}` is not yet supported: `diff(date)` is \
                  deferred",
+                point.name
+            ),
+            arg.span,
+        )),
+        (ColumnType::DateTime, _) => Err(error(
+            format!(
+                // ADR 0073: a wall clock has no difference type.
+                "a window over `{}` needs a moment: a `datetime` is a wall-clock \
+                 reading with no difference type; convert it with \
+                 `calendar.instant_in` and a zone, and window the `instant`",
                 point.name
             ),
             arg.span,

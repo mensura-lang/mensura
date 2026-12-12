@@ -10,7 +10,9 @@
 //!
 //! Nothing here reads a locale.  Month names are English and fixed.
 
-use crate::scalar::{format_real, normalize_instant, parse_int, parse_real, validate_date};
+use crate::scalar::{
+    format_real, normalize_datetime, normalize_instant, parse_int, parse_real, validate_date,
+};
 
 /// A template: its placeholders and the literal text around them, one
 /// more piece of literal text than placeholders.  `literals[i]` comes
@@ -240,7 +242,7 @@ impl Template {
                 digit(next) || next == Some('.') || (next == Some(',') && digit_second)
             }
             (Kind::Real, _) => digit(next),
-            (Kind::Date | Kind::Instant, Spec::Pattern(pattern)) => {
+            (Kind::Date | Kind::DateTime | Kind::Instant, Spec::Pattern(pattern)) => {
                 if let Some(d) = pattern.windows(2).find_map(|w| {
                     let starts_digit = match &w[1] {
                         Directive::Literal(s) => digit(s.chars().next()),
@@ -267,19 +269,33 @@ impl Template {
                 after.chars().take(2).collect::<String>()
             ));
         }
-        if let (Kind::Instant, Spec::Pattern(pattern)) = (kind, spec) {
+        // A pattern for `parse` names the whole value; one for `format` may
+        // write part of it (ADR 0073).
+        if let Spec::Pattern(pattern) = spec {
             let has = |p: fn(&Directive) -> bool| pattern.iter().any(p);
-            if !(has(|d| *d == Directive::Year)
+            let date = has(Directive::is_year)
                 && has(Directive::is_month)
-                && has(|d| matches!(d, Directive::Day { .. }))
-                && has(|d| matches!(d, Directive::Hour { .. }))
-                && has(|d| *d == Directive::Minute))
-            {
-                return Err("an `instant` pattern for `parse` needs `%Y`, a month, \
-                            a day, an hour, and `%M`, so that it says which \
-                            instant it is; seconds and milliseconds read as zero \
-                            when absent"
-                    .into());
+                && has(|d| matches!(d, Directive::Day { .. }));
+            let clock =
+                has(|d| matches!(d, Directive::Hour { .. })) && has(|d| *d == Directive::Minute);
+            let whole = match kind {
+                Kind::Date => date,
+                _ => date && clock,
+            };
+            if !whole {
+                return Err(match kind {
+                    Kind::Date => "a `date` pattern for `parse` needs a year (`%Y` or \
+                                   `%y`), a month, and a day, so that it says which \
+                                   date it is"
+                        .into(),
+                    _ => format!(
+                        "{} pattern for `parse` needs a year (`%Y` or `%y`), a \
+                         month, a day, an hour, and `%M`, so that it says which \
+                         one it is; seconds and milliseconds read as zero when \
+                         absent",
+                        kind.article()
+                    ),
+                });
             }
         }
         Ok(())
@@ -333,6 +349,7 @@ pub enum Kind {
     Real,
     Bool,
     Date,
+    DateTime,
     Instant,
     Text,
     Enum,
@@ -345,6 +362,7 @@ impl Kind {
             Kind::Real => "a `real`",
             Kind::Bool => "a `bool`",
             Kind::Date => "a `date`",
+            Kind::DateTime => "a `datetime`",
             Kind::Instant => "an `instant`",
             Kind::Text => "a `text`",
             Kind::Enum => "an enum",
@@ -369,16 +387,19 @@ pub enum Spec {
     Sci(usize),
     /// `{:,}`: the integer digits in comma groups of three (ADR 0068).
     Group,
-    /// A `date` or `instant` pattern.
+    /// A `date`, `datetime`, or `instant` pattern.
     Pattern(Vec<Directive>),
 }
 
-/// One piece of a `date` or `instant` pattern.
+/// One piece of a `date`, `datetime`, or `instant` pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
     Literal(String),
     /// `%Y`
     Year,
+    /// `%y`: two digits, `00`-`68` read as 2000-2068 and `69`-`99` as
+    /// 1969-1999, the POSIX pivot (ADR 0073).
+    ShortYear,
     /// `%m`, or `%-m` unpadded.
     Month {
         padded: bool,
@@ -406,6 +427,10 @@ pub enum Directive {
 }
 
 impl Directive {
+    fn is_year(&self) -> bool {
+        matches!(self, Directive::Year | Directive::ShortYear)
+    }
+
     fn is_month(&self) -> bool {
         matches!(
             self,
@@ -482,19 +507,23 @@ impl Spec {
             Kind::Date => {
                 let pattern = pattern(raw)?;
                 if let Some(d) = pattern.iter().find(|d| d.is_time()) {
+                    // ADR 0073: dropping the time is written, not implied.
                     return Err(format!(
                         "a `date` has no time of day or offset, so `{}` does not \
-                         fit its pattern",
+                         fit its pattern; to read a date and time, read a \
+                         `datetime` and take its day with `calendar.date_of`",
                         spelling(d)
                     ));
                 }
-                let has = |p: fn(&Directive) -> bool| pattern.iter().any(p);
-                if !(has(|d| *d == Directive::Year)
-                    && has(Directive::is_month)
-                    && has(|d| matches!(d, Directive::Day { .. })))
-                {
-                    return Err("a `date` pattern needs a year `%Y`, a month, and \
-                                a day, so that it says which date it is"
+                Ok(Spec::Pattern(pattern))
+            }
+            Kind::DateTime => {
+                let pattern = pattern(raw)?;
+                if pattern.contains(&Directive::Offset) {
+                    // ADR 0073.
+                    return Err("a `datetime` has no offset, so `%z` does not fit \
+                                its pattern: a time with an offset names a moment, \
+                                so read an `instant`"
                         .into());
                 }
                 Ok(Spec::Pattern(pattern))
@@ -503,7 +532,9 @@ impl Spec {
                 let pattern = pattern(raw)?;
                 if !pattern.contains(&Directive::Offset) {
                     return Err("an `instant` pattern needs `%z`: a time without \
-                                an offset does not say which moment it is"
+                                an offset does not say which moment it is; read \
+                                a wall-clock text as a `datetime` and give its \
+                                zone with `calendar.instant_in`"
                         .into());
                 }
                 Ok(Spec::Pattern(pattern))
@@ -571,6 +602,12 @@ impl Spec {
         self.write_temporal(instant)
     }
 
+    /// The text of a canonical `datetime` (`YYYY-MM-DDTHH:MM:SS.sss`)
+    /// under a pattern.
+    pub fn write_datetime(&self, datetime: &str) -> String {
+        self.write_temporal(datetime)
+    }
+
     fn write_temporal(&self, canonical: &str) -> String {
         let Spec::Pattern(pattern) = self else {
             return canonical.to_string();
@@ -588,6 +625,7 @@ impl Spec {
             match d {
                 Directive::Literal(s) => out.push_str(s),
                 Directive::Year => out.push_str(field(0, 4)),
+                Directive::ShortYear => out.push_str(field(2, 4)),
                 Directive::Month { padded: true } => out.push_str(field(5, 7)),
                 Directive::Month { padded: false } => out.push_str(&unpadded(field(5, 7))),
                 Directive::Day { padded: true } => out.push_str(field(8, 10)),
@@ -697,8 +735,31 @@ impl Spec {
             Spec::Canonical => validate_date(s).ok().map(|()| s.to_string()),
             Spec::Pattern(p) => {
                 let f = read_fields(p, s)?;
-                let date = format!("{:04}-{:02}-{:02}", f.year?, f.month?, f.day?);
+                let date = format!("{:04}-{:02}-{:02}", f.year()?, f.month?, f.day?);
                 validate_date(&date).ok().map(|()| date)
+            }
+            _ => None,
+        }
+    }
+
+    /// The canonical `datetime` a whole text is under this spec.  Absent
+    /// seconds and milliseconds read as zero.
+    pub fn read_datetime(&self, s: &str) -> Option<String> {
+        match self {
+            Spec::Canonical => normalize_datetime(s).ok(),
+            Spec::Pattern(p) => {
+                let f = read_fields(p, s)?;
+                let text = format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
+                    f.year()?,
+                    f.month?,
+                    f.day?,
+                    f.hour?,
+                    f.minute?,
+                    f.second.unwrap_or(0),
+                    f.millis.unwrap_or(0),
+                );
+                normalize_datetime(&text).ok()
             }
             _ => None,
         }
@@ -713,7 +774,7 @@ impl Spec {
                 let f = read_fields(p, s)?;
                 let text = format!(
                     "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}",
-                    f.year?,
+                    f.year()?,
                     f.month?,
                     f.day?,
                     f.hour?,
@@ -733,6 +794,8 @@ impl Spec {
 #[derive(Default)]
 struct Fields {
     year: Option<u32>,
+    /// The two digits of `%y`.
+    short_year: Option<u32>,
     month: Option<u32>,
     day: Option<u32>,
     hour: Option<u32>,
@@ -740,6 +803,20 @@ struct Fields {
     second: Option<u32>,
     millis: Option<u32>,
     offset: Option<String>,
+}
+
+impl Fields {
+    /// The year: `%Y`'s, which `%y` must agree with in its last two digits,
+    /// or `%y`'s by the POSIX pivot (ADR 0073), `00`-`68` in 2000-2068 and
+    /// `69`-`99` in 1969-1999.
+    fn year(&self) -> Option<u32> {
+        match (self.year, self.short_year) {
+            (Some(y), Some(yy)) => (y % 100 == yy).then_some(y),
+            (Some(y), None) => Some(y),
+            (None, Some(yy)) => Some(if yy <= 68 { 2000 + yy } else { 1900 + yy }),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Set a field, or check it agrees with what an earlier directive read.
@@ -782,6 +859,7 @@ fn read_fields(pattern: &[Directive], s: &str) -> Option<Fields> {
         match d {
             Directive::Literal(lit) => rest = rest.strip_prefix(lit.as_str())?,
             Directive::Year => set(&mut f.year, fixed(&mut rest, 4)?)?,
+            Directive::ShortYear => set(&mut f.short_year, fixed(&mut rest, 2)?)?,
             Directive::Month { padded: true } => set(&mut f.month, fixed(&mut rest, 2)?)?,
             Directive::Month { padded: false } => set(&mut f.month, unpadded(&mut rest)?)?,
             Directive::Day { padded: true } => set(&mut f.day, fixed(&mut rest, 2)?)?,
@@ -959,6 +1037,7 @@ fn pattern(raw: &str) -> Result<Vec<Directive>, String> {
         }
         let d = match (chars.next(), chars.clone().next()) {
             (Some('Y'), _) => Directive::Year,
+            (Some('y'), _) => Directive::ShortYear,
             (Some('m'), _) => Directive::Month { padded: true },
             (Some('d'), _) => Directive::Day { padded: true },
             (Some('H'), _) => Directive::Hour { padded: true },
@@ -979,7 +1058,7 @@ fn pattern(raw: &str) -> Result<Vec<Directive>, String> {
             (Some(other), _) => {
                 return Err(format!(
                     "`%{other}` is not a pattern directive; the directives are \
-                     `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%-m`, `%-d`, `%-H`, \
+                     `%Y`, `%y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%-m`, `%-d`, `%-H`, \
                      `%L`, `%z`, `%b`, and `%B`"
                 ));
             }
@@ -1089,8 +1168,8 @@ mod tests {
             ("+", Kind::Text, "takes no spec"),
             ("5", Kind::Enum, "takes no spec"),
             ("+", Kind::Bool, "takes no spec"),
-            ("%Y-%m", Kind::Date, "a day"),
-            ("%Y-%m-%d %H", Kind::Date, "no time of day"),
+            ("%Y-%m-%d %H", Kind::Date, "calendar.date_of"),
+            ("%Y-%m-%d %H:%M%z", Kind::DateTime, "read an `instant`"),
             ("%Y-%m-%d %z", Kind::Date, "no time of day"),
             ("%Y-%m-%dT%H:%M", Kind::Instant, "needs `%z`"),
             ("%Y-%q", Kind::Date, "not a pattern directive"),
@@ -1167,8 +1246,25 @@ mod tests {
             ("%b %-d, %Y", "2026-09-04", "Sep 4, 2026"),
             ("%-d %B %Y", "2026-01-31", "31 January 2026"),
             ("%B %d %Y", "2026-05-01", "May 01 2026"),
+            // Part of a date, and the last two digits of any year.
+            ("%Y-%m", "2026-03-07", "2026-03"),
+            ("%b %Y", "2026-03-07", "Mar 2026"),
+            ("%d/%m/%y", "1905-03-07", "07/03/05"),
+            ("%d/%m/%y", "2005-03-07", "07/03/05"),
         ] {
             assert_eq!(spec(raw, Kind::Date).write_date(date), expected, "{raw}");
+        }
+        let dt = "2026-03-14T09:06:53.021";
+        for (raw, expected) in [
+            ("%H:%M", "09:06"),
+            ("%-H:%M:%S.%L", "9:06:53.021"),
+            ("%d.%m.%y %H:%M", "14.03.26 09:06"),
+        ] {
+            assert_eq!(
+                spec(raw, Kind::DateTime).write_datetime(dt),
+                expected,
+                "{raw}"
+            );
         }
         let t = "2026-07-31T08:07:31.221Z";
         for (raw, expected) in [
@@ -1319,6 +1415,20 @@ mod tests {
             ("%d/%m/%Y", "30/02/2026", None),
             ("%b %d %Y", "sep 04 2026", None),
             ("%Y-%m-%d", "2026-03-07 ", None),
+            // `%y`: the POSIX pivot, 00-68 in the 2000s and 69-99 in the
+            // 1900s.
+            ("%d-%b-%y", "14-Mar-26", Some("2026-03-14")),
+            ("%d-%b-%y", "14-Mar-68", Some("2068-03-14")),
+            ("%d-%b-%y", "14-Mar-69", Some("1969-03-14")),
+            ("%d-%b-%y", "14-Mar-00", Some("2000-03-14")),
+            ("%d-%b-%y", "14-Mar-99", Some("1999-03-14")),
+            ("%m/%d/%y", "02/29/00", Some("2000-02-29")),
+            ("%m/%d/%y", "02/29/01", None),
+            ("%d-%b-%y", "14-Mar-2026", None),
+            ("%d-%b-%y", "14-Mar-6", None),
+            // With `%Y` beside it, the two must agree.
+            ("%Y (%y) %m %d", "1905 (05) 03 14", Some("1905-03-14")),
+            ("%Y (%y) %m %d", "1905 (06) 03 14", None),
         ] {
             assert_eq!(
                 spec(raw, Kind::Date).read_date(text).as_deref(),
@@ -1326,6 +1436,33 @@ mod tests {
                 "{raw} {text:?}"
             );
         }
+        for (raw, text, expected) in [
+            (
+                "%Y-%m-%d %H:%M:%S",
+                "2026-03-14 09:26:53",
+                Some("2026-03-14T09:26:53.000"),
+            ),
+            (
+                "%d/%m/%y %-H:%M",
+                "14/03/26 9:26",
+                Some("2026-03-14T09:26:00.000"),
+            ),
+            ("%Y-%m-%d %H:%M", "2026-03-14 24:00", None),
+            ("%Y-%m-%d %H:%M", "2026-03-14 09:26Z", None),
+        ] {
+            assert_eq!(
+                spec(raw, Kind::DateTime).read_datetime(text).as_deref(),
+                expected,
+                "{raw} {text:?}"
+            );
+        }
+        assert_eq!(
+            Spec::Canonical
+                .read_datetime("2026-03-14 09:26:53")
+                .as_deref(),
+            Some("2026-03-14T09:26:53.000")
+        );
+        assert_eq!(Spec::Canonical.read_datetime("2026-03-14T09:26:53Z"), None);
         for (raw, text, expected) in [
             (
                 "%Y-%m-%d %H:%M:%S%z",
@@ -1466,15 +1603,22 @@ mod tests {
             ("{:%Y-%m-%-d}1", Kind::Date, "starts with `1`"),
             ("{:%-d%m%Y}", Kind::Date, "where `%-d` ends"),
             ("{:%-d1%m%Y}", Kind::Date, "where `%-d` ends"),
-            ("{:%H:%M%z}", Kind::Instant, "which instant"),
-            ("{:%Y-%m-%d %H%z}", Kind::Instant, "which instant"),
+            ("{:%H:%M%z}", Kind::Instant, "which one it is"),
+            ("{:%Y-%m-%d %H%z}", Kind::Instant, "which one it is"),
+            // A pattern for `parse` names the whole value; `format` may
+            // write part of it.
+            ("{:%Y-%m}", Kind::Date, "which date it is"),
+            ("{:%b %y}", Kind::Date, "which date it is"),
+            ("{:%Y-%m-%d %H}", Kind::DateTime, "which one it is"),
+            ("{:%H:%M}", Kind::DateTime, "which one it is"),
+            ("{:%m%-d%y}", Kind::Date, "where `%-d` ends"),
             // Each named placeholder is checked against the literal after it.
             ("{.a}5 and {.b}", Kind::Int, "starts with `5 `"),
             ("{.a} and {.b}.", Kind::Real, "starts with `.`"),
             ("{.a}.{.b}", Kind::Real, "starts with `.`"),
             ("{.a}e{.b}", Kind::Real, "starts with `e`"),
             ("{.a:,},{.b}", Kind::Int, "starts with `,`"),
-            ("{.a} - {.b:%H:%M%z}", Kind::Instant, "which instant"),
+            ("{.a} - {.b:%H:%M%z}", Kind::Instant, "which one it is"),
         ] {
             let e = check_all(template, kind).expect_err(template);
             assert!(e.contains(needle), "{template}: {e}");

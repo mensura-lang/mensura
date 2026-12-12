@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use mensura_syntax::formatting::{Kind, Spec, Template};
 use mensura_syntax::scalar::{
-    NumberError, format_real, normalize_instant, parse_bool, parse_int, parse_real, validate_date,
+    NumberError, format_real, normalize_datetime, normalize_instant, parse_bool, parse_int,
+    parse_real, validate_date,
 };
 use mensura_syntax::unicode;
 use mensura_types::ColumnType;
@@ -43,6 +44,9 @@ pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
         // UTC, so equality and lexicographic order downstream are sound
         // (ADR 0036 decisions 6 and 7).
         ColumnType::Instant => normalize_instant(text).map(Value::Instant),
+        // A wall clock, normalized to fixed width; an offset is rejected
+        // (ADR 0073).
+        ColumnType::DateTime => normalize_datetime(text).map(Value::DateTime),
         // The declared variants are NFC (the lexer normalizes literals), so
         // the text is normalized before it is matched against them.
         ColumnType::Enum { variants, .. } => {
@@ -61,7 +65,11 @@ pub fn parse_scalar(ty: &ColumnType, text: &str) -> Result<Value, String> {
 /// or a failed value: neither has a text in any language.
 pub fn format_scalar(value: &Value) -> Option<String> {
     Some(match value {
-        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => s.clone(),
+        Value::Text(s)
+        | Value::Date(s)
+        | Value::Instant(s)
+        | Value::DateTime(s)
+        | Value::Enum(s) => s.clone(),
         Value::OrderedEnum(e) => e.text().to_string(),
         Value::Int(n) => n.to_string(),
         Value::Real(x) => format_real(*x),
@@ -127,6 +135,7 @@ fn write_holes(t: &Template, values: &[Value]) -> Result<Value, String> {
             (spec, Value::Real(x)) => spec.write_real(*x),
             (spec, Value::Date(d)) => spec.write_date(d),
             (spec, Value::Instant(i)) => spec.write_instant(i),
+            (spec, Value::DateTime(dt)) => spec.write_datetime(dt),
             _ => return Err("`format` with a spec its value's type takes none of".into()),
         };
         texts.push(text);
@@ -143,6 +152,7 @@ fn value_kind(value: &Value) -> Option<Kind> {
         Value::Bool(_) => Kind::Bool,
         Value::Date(_) => Kind::Date,
         Value::Instant(_) => Kind::Instant,
+        Value::DateTime(_) => Kind::DateTime,
         Value::Text(_) => Kind::Text,
         Value::Enum(_) | Value::OrderedEnum(_) => Kind::Enum,
     })
@@ -232,6 +242,7 @@ fn read_one(spec: &Spec, ty: &ColumnType, x: &str) -> Option<Value> {
         ColumnType::Bool => parse_bool(x).map(Value::Bool),
         ColumnType::Date => spec.read_date(x).map(Value::Date),
         ColumnType::Instant => spec.read_instant(x).map(Value::Instant),
+        ColumnType::DateTime => spec.read_datetime(x).map(Value::DateTime),
         ColumnType::Text => Some(Value::Text(unicode::to_nfc(x))),
         ColumnType::Enum {
             variants, ordered, ..
@@ -257,6 +268,7 @@ fn column_kind(ty: &ColumnType) -> Option<Kind> {
         ColumnType::Bool => Kind::Bool,
         ColumnType::Date => Kind::Date,
         ColumnType::Instant => Kind::Instant,
+        ColumnType::DateTime => Kind::DateTime,
         ColumnType::Text => Kind::Text,
         ColumnType::Enum { .. } => Kind::Enum,
         ColumnType::Quantity(_) => return None,
@@ -306,6 +318,17 @@ mod tests {
                 "2026-07-31T10:07:31.221+02:00",
                 Value::Instant("2026-07-31T08:07:31.221Z".into()),
             ),
+            // A wall clock, with `T` or a space, stored canonical.
+            (
+                ColumnType::DateTime,
+                "2026-07-31 10:07:00",
+                Value::DateTime("2026-07-31T10:07:00.000".into()),
+            ),
+            (
+                ColumnType::DateTime,
+                "2026-07-31T10:07:31.2",
+                Value::DateTime("2026-07-31T10:07:31.200".into()),
+            ),
             // A decomposed spelling reads as the composed variant.
             (status(), "cafe\u{301}", Value::Enum("caf\u{e9}".into())),
             (ColumnType::Text, " kept ", Value::Text(" kept ".into())),
@@ -348,6 +371,23 @@ mod tests {
                 "{:%d/%m/%Y %H:%M:%S.%L%z}",
                 Value::Instant("2026-07-31T08:07:31.221Z".into()),
                 t("31/07/2026 08:07:31.221Z"),
+            ),
+            // A wall clock, a partial date, and a two-digit year.
+            (
+                "{}",
+                Value::DateTime("2026-07-31T10:07:00.000".into()),
+                t("2026-07-31T10:07:00.000"),
+            ),
+            (
+                "{:%H:%M}",
+                Value::DateTime("2026-07-31T10:07:00.000".into()),
+                t("10:07"),
+            ),
+            ("{:%Y-%m}", Value::Date("2026-07-31".into()), t("2026-07")),
+            (
+                "{:%d/%m/%y}",
+                Value::Date("1969-07-20".into()),
+                t("20/07/69"),
             ),
             // Braces, and a joint renormalized to NFC.
             ("{{{}}}", Value::Int(1), t("{1}")),
@@ -402,6 +442,36 @@ mod tests {
                 "2026-07-31 10:07+02:00",
                 Value::Instant("2026-07-31T08:07:00.000Z".into()),
             ),
+            (
+                "{}",
+                ColumnType::Instant,
+                "2026-07-31 10:07:31+02:00",
+                Value::Instant("2026-07-31T08:07:31.000Z".into()),
+            ),
+            (
+                "{:%d/%m/%y %H:%M}",
+                ColumnType::DateTime,
+                "31/07/26 10:07",
+                Value::DateTime("2026-07-31T10:07:00.000".into()),
+            ),
+            (
+                "{}",
+                ColumnType::DateTime,
+                "2026-07-31 10:07:31",
+                Value::DateTime("2026-07-31T10:07:31.000".into()),
+            ),
+            (
+                "{:%m/%d/%y}",
+                ColumnType::Date,
+                "07/20/69",
+                date("1969-07-20"),
+            ),
+            (
+                "{:%m/%d/%y}",
+                ColumnType::Date,
+                "07/20/68",
+                date("2068-07-20"),
+            ),
             ("id-{}", ColumnType::Text, "id-a7", t("a7")),
             (
                 "[{}]",
@@ -443,6 +513,8 @@ mod tests {
             ("{}", ColumnType::Bool, "True"),
             ("{:%d/%m/%Y}", ColumnType::Date, "30/02/2026"),
             ("{}", ColumnType::Instant, "2026-07-31T10:07:31"),
+            ("{}", ColumnType::DateTime, "2026-07-31T10:07:31Z"),
+            ("{:%d/%m/%y %H:%M}", ColumnType::DateTime, "29/02/01 10:07"),
             ("[{}]", status(), "[sideways]"),
             ("{} km", ColumnType::Text, "3 km km"),
         ] {
@@ -683,6 +755,13 @@ mod tests {
             (ColumnType::Bool, "True", "neither `true` nor `false`"),
             (ColumnType::Date, "2026-02-30", "day out of range"),
             (ColumnType::Instant, "2026-07-31T10:07:31", "UTC offset"),
+            (
+                ColumnType::DateTime,
+                "2026-07-31T10:07:31Z",
+                "read it as an `instant`",
+            ),
+            (ColumnType::DateTime, "2026-07-31 24:00:00", "out of range"),
+            (ColumnType::DateTime, "2026-07-31", "not a date and time"),
             (status(), "sideways", "declared variants"),
             (ColumnType::Text, "a\u{378}b", "U+0378"),
         ] {

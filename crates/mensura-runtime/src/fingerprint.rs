@@ -77,6 +77,7 @@ fn render_type(ty: &ColumnType) -> String {
         ColumnType::Bool => "bool".to_string(),
         ColumnType::Date => "date".to_string(),
         ColumnType::Instant => "instant".to_string(),
+        ColumnType::DateTime => "datetime".to_string(),
         ColumnType::Enum {
             name,
             variants,

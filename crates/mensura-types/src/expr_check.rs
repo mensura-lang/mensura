@@ -281,6 +281,15 @@ pub enum Builtin {
     AddDays,
     AddMonths,
     DateIn,
+    /// The wall clock's parts and day, the day count, and the two zone
+    /// crossings of ADR 0073.
+    Hour,
+    Minute,
+    Second,
+    DateOf,
+    DaysBetween,
+    DateTimeIn,
+    InstantIn,
     /// The `unicode` module's primitives (ADR 0061 decision 9).
     Lower,
     Upper,
@@ -306,7 +315,7 @@ struct Signature {
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 28] = [
+    pub const ALL: [Builtin; 35] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
@@ -326,6 +335,13 @@ impl Builtin {
         Builtin::AddDays,
         Builtin::AddMonths,
         Builtin::DateIn,
+        Builtin::Hour,
+        Builtin::Minute,
+        Builtin::Second,
+        Builtin::DateOf,
+        Builtin::DaysBetween,
+        Builtin::DateTimeIn,
+        Builtin::InstantIn,
         Builtin::Lower,
         Builtin::Upper,
         Builtin::Trim,
@@ -340,7 +356,7 @@ impl Builtin {
     /// The signature of a primitive whose arguments and result have fixed
     /// domains, which is every `calendar` and `unicode` primitive.
     fn signature(self) -> Option<Signature> {
-        use ColumnType::{Bool, Date, Instant, Int, Text};
+        use ColumnType::{Bool, Date, DateTime, Instant, Int, Text};
         const NONNEG: Facts = Facts {
             nonzero: false,
             nonneg: true,
@@ -363,6 +379,17 @@ impl Builtin {
             Builtin::AddDays | Builtin::AddMonths => sig(&[Int, Date], Date, false, Facts::NONE),
             // An unknown zone is undefined.
             Builtin::DateIn => sig(&[Text, Instant], Date, true, Facts::NONE),
+            // The clock's parts lie in 0 to 59 (ADR 0073).
+            Builtin::Hour | Builtin::Minute | Builtin::Second => {
+                sig(&[DateTime], Int, false, NONNEG)
+            }
+            Builtin::DateOf => sig(&[DateTime], Date, false, Facts::NONE),
+            Builtin::DaysBetween => sig(&[Date, Date], Int, false, Facts::NONE),
+            // An unknown zone is undefined, and for `instant_in` a reading
+            // the clock skips or repeats; a const zone settles the first,
+            // and a fixed-offset one the second (`zone_settles`).
+            Builtin::DateTimeIn => sig(&[Text, Instant], DateTime, true, Facts::NONE),
+            Builtin::InstantIn => sig(&[Text, DateTime], Instant, true, Facts::NONE),
             Builtin::Lower | Builtin::Upper | Builtin::Trim => {
                 sig(&[Text], Text, false, Facts::NONE)
             }
@@ -398,6 +425,13 @@ impl Builtin {
             Builtin::AddDays => "calendar.add_days",
             Builtin::AddMonths => "calendar.add_months",
             Builtin::DateIn => "calendar.date_in",
+            Builtin::Hour => "calendar.hour",
+            Builtin::Minute => "calendar.minute",
+            Builtin::Second => "calendar.second",
+            Builtin::DateOf => "calendar.date_of",
+            Builtin::DaysBetween => "calendar.days_between",
+            Builtin::DateTimeIn => "calendar.datetime_in",
+            Builtin::InstantIn => "calendar.instant_in",
             Builtin::Lower => "unicode.lower",
             Builtin::Upper => "unicode.upper",
             Builtin::Trim => "unicode.trim",
@@ -433,6 +467,13 @@ impl Builtin {
             Builtin::AddDays => "__add_days",
             Builtin::AddMonths => "__add_months",
             Builtin::DateIn => "__date_in",
+            Builtin::Hour => "__hour",
+            Builtin::Minute => "__minute",
+            Builtin::Second => "__second",
+            Builtin::DateOf => "__date_of",
+            Builtin::DaysBetween => "__days_between",
+            Builtin::DateTimeIn => "__datetime_in",
+            Builtin::InstantIn => "__instant_in",
             Builtin::Lower => "__lower",
             Builtin::Upper => "__upper",
             Builtin::Trim => "__trim",
@@ -501,6 +542,9 @@ pub struct PartialBuiltin {
     /// the operator it quoted rather than a type, since a combiner is not a
     /// value.
     pub applied: Vec<BuiltinArg>,
+    /// A zone argument written as a string literal, checked against the
+    /// bundled database when applied: its canonical name (ADR 0073).
+    pub zone: Option<&'static str>,
 }
 
 /// One argument already applied to a builtin.
@@ -548,6 +592,16 @@ impl Ty {
     /// reason; this is the same policy for the ones raised at a call.
     pub fn from_module(self) -> Ty {
         match self {
+            // A member that is a zone-taking primitive, eta-expanded, is the
+            // primitive itself, so that its call site's zone argument is
+            // seen as written and a literal zone is checked (ADR 0073).
+            Ty::Fn(c) if eta_primitive(&c).is_some_and(Builtin::takes_zone) => {
+                Ty::Builtin(Arc::new(PartialBuiltin {
+                    which: eta_primitive(&c).expect("just matched"),
+                    applied: Vec::new(),
+                    zone: None,
+                }))
+            }
             Ty::Fn(c) => Ty::Fn(Arc::new(TyClosure {
                 foreign: true,
                 ..(*c).clone()
@@ -882,6 +936,7 @@ pub fn intrinsics() -> Ambient {
             Ty::Builtin(Arc::new(PartialBuiltin {
                 which,
                 applied: Vec::new(),
+                zone: None,
             })),
         );
     }
@@ -1714,7 +1769,30 @@ fn apply_builtin(
 ) -> Result<Ty, Vec<TypeError>> {
     let which = partial.which;
     let mut applied = partial.applied.clone();
+    let mut zone = partial.zone;
     for arg in args {
+        // A zone written as a literal is looked up now, in the database
+        // the evaluator reads (ADR 0073): unknown is a diagnostic, and a
+        // known one settles the zone's share of the failure.
+        if which.takes_zone()
+            && applied.is_empty()
+            && let ExprKind::Str(name) = &arg.kind
+        {
+            match crate::zones::lookup(name) {
+                Some((canonical, _)) => zone = Some(canonical),
+                None => {
+                    return Err(vec![TypeError::new(
+                        format!(
+                            "`{name}` is not a time zone the bundled database \
+                             knows; zones are IANA names such as \
+                             `\"Europe/Berlin\"` or `\"UTC\"`{}",
+                            crate::suggest::suffix(name, crate::zones::names().map(str::to_string))
+                        ),
+                        arg.span,
+                    )]);
+                }
+            }
+        }
         if applied.len() >= which.arity() {
             return Err(vec![TypeError::new(
                 format!(
@@ -1773,9 +1851,13 @@ fn apply_builtin(
     }
     if applied.len() < which.arity() {
         // Still partial: an ordinary value (ADR 0030's currying).
-        return Ok(Ty::Builtin(Arc::new(PartialBuiltin { which, applied })));
+        return Ok(Ty::Builtin(Arc::new(PartialBuiltin {
+            which,
+            applied,
+            zone,
+        })));
     }
-    saturated_builtin(ctx, which, &applied, head_span)
+    saturated_builtin(ctx, which, &applied, zone, head_span)
 }
 
 /// Type a saturated builtin application.
@@ -1783,6 +1865,7 @@ fn saturated_builtin(
     ctx: &Context,
     which: Builtin,
     applied: &[BuiltinArg],
+    zone: Option<&'static str>,
     head_span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
     match which {
@@ -1886,8 +1969,98 @@ fn saturated_builtin(
             let Some(sig) = which.signature() else {
                 unreachable!("every other primitive has a fixed signature");
             };
-            type_fixed(which, &sig, applied, head_span)
+            type_fixed(which, &sig, applied, zone, head_span)
         }
+    }
+}
+
+/// The primitive a closure merely eta-expands, `|a| |b| p a b` with no
+/// captures, as a bundled module's `let f { p }` evaluates.
+fn eta_primitive(c: &TyClosure) -> Option<Builtin> {
+    if !c.names.is_empty() || c.params.len() != 1 {
+        return None;
+    }
+    let mut params = vec![c.params[0].name.as_str()];
+    let mut body = &c.body;
+    while let ExprKind::Lambda {
+        params: inner,
+        body: next,
+        ..
+    } = &body.kind
+    {
+        let [p] = inner.as_slice() else {
+            return None;
+        };
+        params.push(p.name.as_str());
+        body = next;
+    }
+    let (head, args) = flatten_app(body);
+    let ExprKind::Name(name) = &head.kind else {
+        return None;
+    };
+    let which = Builtin::from_name(name)?;
+    let forwards = args.len() == params.len()
+        && args
+            .iter()
+            .zip(&params)
+            .all(|(a, p)| matches!(&a.kind, ExprKind::Name(n) if n == p));
+    (forwards && which.arity() == params.len()).then_some(which)
+}
+
+impl Builtin {
+    /// Whether the first argument is an IANA zone name.
+    fn takes_zone(self) -> bool {
+        matches!(
+            self,
+            Builtin::DateIn | Builtin::DateTimeIn | Builtin::InstantIn
+        )
+    }
+}
+
+/// Whether a literal zone (its canonical name) rules out every case that
+/// makes `which` undefined (ADR 0073): an unknown zone for each crossing,
+/// and for `instant_in` also a skipped or repeated reading, which only a
+/// zone fixed by definition rules out.
+fn zone_settles(which: Builtin, zone: Option<&str>) -> bool {
+    match (which, zone) {
+        (Builtin::DateIn | Builtin::DateTimeIn, Some(_)) => true,
+        (Builtin::InstantIn, Some(z)) => crate::zones::is_fixed_offset(z),
+        _ => false,
+    }
+}
+
+/// What to write instead, when a `calendar` function gets a temporal
+/// domain it does not take (ADR 0073).
+fn calendar_hint(which: Builtin, found: &ColumnType) -> String {
+    use ColumnType::{Date, DateTime, Instant};
+    let name = which.surface();
+    match (which, found) {
+        (Builtin::Hour | Builtin::Minute | Builtin::Second, Instant) => format!(
+            "; an instant has no clock reading until a zone is given: \
+             `{name} (calendar.datetime_in \"UTC\" t)`"
+        ),
+        (Builtin::Hour | Builtin::Minute | Builtin::Second, Date) => {
+            "; a `date` has no time of day, a `datetime` does".into()
+        }
+        (
+            Builtin::Year
+            | Builtin::Month
+            | Builtin::Day
+            | Builtin::AddDays
+            | Builtin::AddMonths
+            | Builtin::DaysBetween,
+            DateTime,
+        ) => "; take the day of a `datetime` with `calendar.date_of`".into(),
+        (
+            Builtin::Year
+            | Builtin::Month
+            | Builtin::Day
+            | Builtin::AddDays
+            | Builtin::AddMonths
+            | Builtin::DaysBetween,
+            Instant,
+        ) => "; the date of an instant needs a zone: `calendar.date_in`".into(),
+        _ => String::new(),
     }
 }
 
@@ -1898,9 +2071,10 @@ fn type_fixed(
     which: Builtin,
     sig: &Signature,
     applied: &[BuiltinArg],
+    zone: Option<&str>,
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
-    let mut opt = Optionality::new(false, sig.undefined);
+    let mut opt = Optionality::new(false, sig.undefined && !zone_settles(which, zone));
     for (want, arg) in sig.args.iter().zip(applied) {
         let BuiltinArg::Ty(ty) = arg else {
             unreachable!("no combiner slot");
@@ -1914,10 +2088,11 @@ fn type_fixed(
                 .collect();
             return Err(vec![TypeError::new(
                 format!(
-                    "`{}` takes {}, found `{}`",
+                    "`{}` takes {}, found `{}`{}",
                     which.surface(),
                     wanted.join(" and "),
-                    domain_name(&domain)
+                    domain_name(&domain),
+                    calendar_hint(which, &domain)
                 ),
                 span,
             )]);
@@ -2444,8 +2619,8 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
                 return Err(vec![TypeError::new(
                     format!(
                         "{what}'s order key must land in an orderable domain \
-                         (`int`, `real`, a dimensioned real, `date`, `instant`, \
-                         or an ordered enum), found {}{}",
+                         (`int`, `real`, a dimensioned real, `date`, `datetime`, \
+                         `instant`, or an ordered enum), found {}{}",
                         domain_name(domain),
                         ordered_enum_hint(domain)
                     ),
@@ -2935,8 +3110,8 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
         Ty::Value { domain, .. } => Err(vec![TypeError::new(
             format!(
                 "`desc` orders an orderable domain (`int`, `real`, a \
-                 dimensioned real, `date`, `instant`, or an ordered enum), \
-                 found {}{}",
+                 dimensioned real, `date`, `datetime`, `instant`, or an \
+                 ordered enum), found {}{}",
                 domain_name(&domain),
                 ordered_enum_hint(&domain)
             ),
@@ -3095,6 +3270,7 @@ fn template_kind(domain: &ColumnType) -> Option<mensura_syntax::formatting::Kind
         ColumnType::Bool => Kind::Bool,
         ColumnType::Date => Kind::Date,
         ColumnType::Instant => Kind::Instant,
+        ColumnType::DateTime => Kind::DateTime,
         ColumnType::Text => Kind::Text,
         ColumnType::Enum { .. } => Kind::Enum,
         ColumnType::Quantity(_) => return None,
@@ -3326,6 +3502,7 @@ fn parse_domain(ctx: &Context, arg: &TypeArg) -> Result<ColumnType, Vec<TypeErro
         "bool" => ColumnType::Bool,
         "date" => ColumnType::Date,
         "instant" => ColumnType::Instant,
+        "datetime" => ColumnType::DateTime,
         "text" => ColumnType::Text,
         "string" => return err(crate::model::RETIRED_STRING.to_string(), tname.span),
         other => match ctx.ambient.get(&enum_entry(other)) {
@@ -3333,8 +3510,8 @@ fn parse_domain(ctx: &Context, arg: &TypeArg) -> Result<ColumnType, Vec<TypeErro
             _ => {
                 return err(
                     format!(
-                        "`parse` reads `int`, `real`, `bool`, `date`, `instant`, \
-                         `text`, or an enum, and `{other}` is none of them"
+                        "`parse` reads `int`, `real`, `bool`, `date`, `datetime`, \
+                         `instant`, `text`, or an enum, and `{other}` is none of them"
                     ),
                     tname.span,
                 );
@@ -3918,10 +4095,40 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
                     .into(),
             )
         }
-        // `diff(date)` is deferred (ADR 0036 decision 4).
+        // A wall clock is not a moment (ADR 0073).
+        (_, ColumnType::Instant, ColumnType::DateTime)
+        | (_, ColumnType::DateTime, ColumnType::Instant) => reject(
+            "`instant` and `datetime` are different temporal families: a \
+             `datetime` is a wall-clock reading with no zone; convert it with \
+             `calendar.instant_in` and a zone, or the instant with \
+             `calendar.datetime_in`"
+                .into(),
+        ),
+        // `diff(date)` is deferred (ADR 0036 decision 4); the day count is
+        // a function (ADR 0073).
+        (BinOp::Sub, ColumnType::Date, ColumnType::Date) => reject(
+            "dates do not subtract; `calendar.days_between a b` counts the \
+             days from `a` to `b`"
+                .into(),
+        ),
+        // ADR 0073: no `diff(datetime)`; the program names the clock.
+        (BinOp::Sub, ColumnType::DateTime, ColumnType::DateTime) => reject(
+            "date-times do not subtract: a wall clock is not uniform across a \
+             clock change; convert each with `calendar.instant_in` and a zone \
+             (`\"UTC\"` for a clock that never changes), then subtract the \
+             instants"
+                .into(),
+        ),
         (_, ColumnType::Date, _) | (_, _, ColumnType::Date) => reject(
-            "`date` supports no arithmetic: its difference type is deferred \
-             until a consumer settles it"
+            "`date` supports no arithmetic: move a date with \
+             `calendar.add_days` or `calendar.add_months`, and count the days \
+             between two with `calendar.days_between`"
+                .into(),
+        ),
+        (_, ColumnType::DateTime, _) | (_, _, ColumnType::DateTime) => reject(
+            "`datetime` supports no arithmetic: convert it with \
+             `calendar.instant_in` and a zone, move the `instant`, and read \
+             it back with `calendar.datetime_in`"
                 .into(),
         ),
         // Any other instant pairing: name what the domain does support.
@@ -4178,14 +4385,37 @@ fn matching_operands(
             _ => (domain_name(&ld), domain_name(&rd)),
         };
         Err(vec![TypeError::new(
-            format!("{label} expects operands of the same type, found {ln} and {rn}"),
+            format!(
+                "{label} expects operands of the same type, found {ln} and {rn}{}",
+                temporal_hint(&ld, &rd)
+            ),
             lhs.span,
         )])
     }
 }
 
+/// How to bring two different temporal domains to one (ADR 0073), for a
+/// mismatch diagnostic; empty for any other pair.
+fn temporal_hint(a: &ColumnType, b: &ColumnType) -> &'static str {
+    use ColumnType::{Date, DateTime, Instant};
+    match (a, b) {
+        (DateTime, Date) | (Date, DateTime) => {
+            "; take the day of a `datetime` with `calendar.date_of`"
+        }
+        (DateTime, Instant) | (Instant, DateTime) => {
+            "; a `datetime` names a moment only with a zone: convert it with \
+             `calendar.instant_in`, or the instant with `calendar.datetime_in`"
+        }
+        (Date, Instant) | (Instant, Date) => {
+            "; the date of an instant needs a zone: `calendar.date_in`"
+        }
+        _ => "",
+    }
+}
+
 /// The `expected` text of the ordering operators' operand rule.
-const ORDERABLE_VALUE: &str = "an orderable value (int, real, date, or an ordered enum)";
+const ORDERABLE_VALUE: &str =
+    "an orderable value (int, real, date, datetime, instant, or an ordered enum)";
 
 fn operand_domain(
     ctx: &Context,
@@ -4541,9 +4771,10 @@ fn type_equality(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
     } else {
         Err(vec![TypeError::new(
             format!(
-                "`==`/`!=` expects matching types, found a {} and a {}",
+                "`==`/`!=` expects matching types, found a {} and a {}{}",
                 domain_name(&ld),
-                domain_name(&rd)
+                domain_name(&rd),
+                temporal_hint(&ld, &rd)
             ),
             lhs.span,
         )])
@@ -4881,6 +5112,7 @@ pub(crate) fn domain_name(domain: &ColumnType) -> String {
         ColumnType::Bool => "bool".into(),
         ColumnType::Date => "date".into(),
         ColumnType::Instant => "instant".into(),
+        ColumnType::DateTime => "datetime".into(),
         ColumnType::Enum { .. } => "enum".into(),
     }
 }
@@ -4953,6 +5185,8 @@ mod tests {
                 scol("started", ColumnType::Instant, ColumnRole::Attr, false),
                 scol("ended", ColumnType::Instant, ColumnRole::Attr, false),
                 scol("confirmed", ColumnType::Instant, ColumnRole::Attr, true),
+                scol("logged", ColumnType::DateTime, ColumnRole::Attr, false),
+                scol("cleared", ColumnType::DateTime, ColumnRole::Attr, true),
             ],
             cardinality: crate::table::Cardinality::Singletons,
             foreign_keys: Vec::new(),
@@ -5152,8 +5386,17 @@ mod tests {
         assert!(msg("r.started + r.ended").contains("points are not quantities"));
         // The families never mix (decision 1); `r.at` is a `date`.
         assert!(msg("r.started - r.at").contains("different temporal families"));
-        // `diff(date)` is deferred (decision 4).
-        assert!(msg("r.at - r.at").contains("deferred"));
+        // `diff(date)` is deferred (decision 4); the day count is a
+        // function (ADR 0073), and a wall clock has no difference.
+        for (src, needle) in [
+            ("r.at - r.at", "calendar.days_between"),
+            ("r.at + 1", "calendar.add_days"),
+            ("r.logged - r.logged", "calendar.instant_in"),
+            ("r.logged + 60.0 * second", "calendar.datetime_in"),
+            ("r.logged - r.started", "calendar.instant_in"),
+        ] {
+            assert!(msg(src).contains(needle), "{src}: {}", msg(src));
+        }
         // Translation is by a `time[real]` only, and writes the point first.
         assert!(msg("r.started + r.kelvin_reading").contains("time[real]"));
         assert!(msg("r.started + 1.0").contains("time[real]"));
@@ -6452,9 +6695,41 @@ mod tests {
 
     #[test]
     fn calendar_and_unicode_functions_type_by_their_signatures() {
-        use ColumnType::{Bool, Date, Int, Real, Text};
+        use ColumnType::{Bool, Date, DateTime, Instant, Int, Real, Text};
         let row = row_ctx();
         for (src, want) in [
+            // ADR 0073: the clock's parts, its day, the day count, and the
+            // zone crossings.  A literal zone settles the zone's failure,
+            // and a fixed offset also a skipped or repeated reading.
+            ("calendar.hour r.logged", (Int, "")),
+            // Non-negative, so its root is plain.
+            (
+                "math.sqrt (cast[real] (calendar.minute r.logged))",
+                (Real, ""),
+            ),
+            ("calendar.second r.cleared", (Int, "?")),
+            ("calendar.date_of r.logged", (Date, "")),
+            (
+                "calendar.days_between r.at (calendar.date_of r.logged)",
+                (Int, ""),
+            ),
+            ("calendar.date_in \"UTC\" r.started", (Date, "")),
+            ("calendar.date_in r.note r.started", (Date, "?!")),
+            (
+                "calendar.datetime_in \"europe/berlin\" r.started",
+                (DateTime, ""),
+            ),
+            (
+                "calendar.datetime_in (unicode.trim \"UTC\") r.started",
+                (DateTime, "!"),
+            ),
+            ("calendar.instant_in \"UTC\" r.logged", (Instant, "")),
+            ("calendar.instant_in \"Etc/GMT+3\" r.logged", (Instant, "")),
+            (
+                "calendar.instant_in \"Europe/Berlin\" r.logged",
+                (Instant, "!"),
+            ),
+            ("calendar.instant_in \"UTC\" r.cleared", (Instant, "?")),
             ("calendar.year r.at", (Int, "")),
             ("calendar.weekday r.at", (Int, "")),
             ("calendar.day_of_year r.at", (Int, "")),
@@ -6480,6 +6755,33 @@ mod tests {
                 "takes `text` and `instant`",
             ),
             ("unicode.lower r.size", "`unicode.lower` takes `text`"),
+            // ADR 0073: each wrong temporal domain names the conversion.
+            ("calendar.hour r.started", "calendar.datetime_in \"UTC\""),
+            ("calendar.hour r.at", "a `datetime` does"),
+            ("calendar.year r.logged", "calendar.date_of"),
+            ("calendar.month r.started", "calendar.date_in"),
+            ("calendar.days_between r.at r.logged", "calendar.date_of"),
+            (
+                "calendar.instant_in \"UTC\" r.started",
+                "takes `text` and `datetime`",
+            ),
+            (
+                "calendar.datetime_in \"UTC\" r.logged",
+                "takes `text` and `instant`",
+            ),
+            // A literal zone is checked against the bundled database.
+            (
+                "calendar.date_in \"Europe/Berln\" r.started",
+                "Europe/Berlin",
+            ),
+            (
+                "calendar.instant_in \"Mars/Olympus\" r.logged",
+                "not a time zone",
+            ),
+            // Comparing across temporal domains names the conversion.
+            ("r.logged < r.started", "calendar.instant_in"),
+            ("r.logged == r.at", "calendar.date_of"),
+            ("r.at == r.started", "calendar.date_in"),
         ] {
             let errs = ty_of(&row, src).expect_err(src);
             assert!(
@@ -6840,7 +7142,24 @@ mod tests {
             (
                 &row,
                 "parse[instant!] \"{:%H:%M%z}\" k.machine",
-                "which instant",
+                "which one it is",
+            ),
+            // ADR 0073: a wall clock reads with no offset, and its pattern
+            // says which reading it is.
+            (
+                &row,
+                "parse[datetime!] \"{:%Y-%m-%d %H:%M%z}\" k.machine",
+                "read an `instant`",
+            ),
+            (
+                &row,
+                "parse[datetime!] \"{:%H:%M}\" k.machine",
+                "which one it is",
+            ),
+            (
+                &row,
+                "parse[date!] \"{:%Y-%m}\" k.machine",
+                "which date it is",
             ),
             (&bag, "parse[int!] \"{}\" b.note", "reads a `text`"),
             // The record form (decisions 2 and 3).
@@ -6918,7 +7237,7 @@ mod tests {
             (
                 &row,
                 "parse[.a: instant!] \"at {.a:%H:%M%z}\" k.machine",
-                "which instant",
+                "which one it is",
             ),
             (
                 &row,
