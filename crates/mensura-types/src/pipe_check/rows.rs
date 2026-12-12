@@ -285,13 +285,13 @@ fn single_row_schema(
                     ));
                     continue;
                 }
-                let (ty, value_span) = match field {
+                let (ty, value_span, value) = match field {
                     Elaborated::Field(f) => match type_expr(ctx, &f.value) {
                         Err(e) => {
                             errs.extend(e);
                             continue;
                         }
-                        Ok(ty) => (ty, f.value.span),
+                        Ok(ty) => (ty, f.value.span, Some(&f.value)),
                     },
                     // A unit-reference group forwards whole and re-flattens
                     // to its dotted columns, as a bare `r` does.
@@ -304,11 +304,11 @@ fn single_row_schema(
                     }
                     Elaborated::Spread {
                         value: (ty, span), ..
-                    } => (ty, span),
+                    } => (ty, span, None),
                 };
                 match column_of(&ty) {
                     Some((domain, opt)) => {
-                        errs.extend(super::failing_column(&name, opt, value_span));
+                        errs.extend(super::failing_column(ctx, &name, opt, value_span, value));
                         schema.push(RowColumn { name, domain, opt })
                     }
                     None => errs.push(te(

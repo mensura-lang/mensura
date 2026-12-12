@@ -399,6 +399,19 @@ enum BatchFiles {
     Load(PathBuf),
 }
 
+/// The hint after a data file that cannot be read.  Under `--data` each
+/// store reads `<store>.csv`, so a file named otherwise needs a bindings
+/// file (`docs/toolkit/08-batch-io.md`).
+fn unreadable_file_hint(source: &BatchFiles) -> &'static str {
+    match source {
+        BatchFiles::Data(_) => {
+            "; `--data` reads each store from `<store>.csv`, and to read a file \
+             with another name, bind it to the store in a bindings file \
+             (`[[load]]` with `store` and `file`) and run with `--load <bindings.toml>`"
+        }
+        BatchFiles::Load(_) => "",
+    }
+}
 /// Run a program as a function of CSV files (`docs/toolkit/08-batch-io.md`,
 /// ADR 0058): the shell around `mensura_runtime::batch`, which reads the
 /// files it names and writes what it returns.
@@ -452,7 +465,11 @@ fn cmd_batch(
                 files.insert(name.to_string(), bytes);
             }
             Err(e) => {
-                eprintln!("error: cannot read {}: {e}", file.display());
+                eprintln!(
+                    "error: cannot read {}: {e}{}",
+                    file.display(),
+                    unreadable_file_hint(source)
+                );
                 return ExitCode::FAILURE;
             }
         }
@@ -829,4 +846,21 @@ fn line_col(src: &str, offset: usize) -> (usize, usize) {
         }
     }
     (line, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_data_file_points_at_the_bindings_file() {
+        for (source, needle) in [
+            (BatchFiles::Data(PathBuf::from("data")), "`--load"),
+            (BatchFiles::Data(PathBuf::from("data")), "`<store>.csv`"),
+        ] {
+            assert!(unreadable_file_hint(&source).contains(needle), "{needle}");
+        }
+        // A bindings file named the file itself: there is nothing to add.
+        assert!(unreadable_file_hint(&BatchFiles::Load(PathBuf::from("load.toml"))).is_empty());
+    }
 }

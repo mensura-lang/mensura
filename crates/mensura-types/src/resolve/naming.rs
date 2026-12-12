@@ -66,8 +66,40 @@ pub(super) fn check_case(
         ),
         Case::Snake => ("snake_case", "use lowercase words separated by `_`"),
     };
+    // A field is what a file's header feeds, and a header is often not
+    // snake_case: the field keeps a snake_case name and the bindings file
+    // names its header (`docs/toolkit/08-batch-io.md`).
+    let header = match (case, what) {
+        (Case::Snake, "attribute") => format!(
+            "; if `{name}` is a header in a data file, name the field `{snake}` \
+             and bind it to that header in a bindings file, with \
+             `{{ header = \"{name}\" }}` on the field under `[load.columns]`, \
+             and run with `--load`",
+            snake = to_snake_case(name),
+        ),
+        _ => String::new(),
+    };
     errors.push(ResolveError::new(
-        format!("{what} `{name}` must be {style}: {hint}"),
+        format!("{what} `{name}` must be {style}: {hint}{header}"),
         span,
     ));
+}
+
+/// A snake_case spelling of `name` for a suggestion: an uppercase letter
+/// starts a new word unless it follows another uppercase letter or a `_`.
+fn to_snake_case(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    for c in name.chars() {
+        if c.is_uppercase() {
+            if prev.is_some_and(|p| p != '_' && !p.is_uppercase()) {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+        prev = Some(c);
+    }
+    out
 }

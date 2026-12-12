@@ -940,6 +940,38 @@ mod tests {
         );
     }
 
+    // A store that is declared but failed to resolve is not an unknown
+    // source: its own error is the one to fix, and its readers add none.
+    #[test]
+    fn a_reader_of_a_failed_store_adds_no_diagnostic() {
+        let src = "unit Machine { id: text }
+            store readings { unit { Machine } attr { tempC: real } }
+            store sites { unit { Machine } attr { name: text } }
+            view direct { readings |> flat_map |_, r| r }
+            view looked { sites |> lookup readings |k, _| (.machine = k.machine) }
+            view later { direct |> flat_map |_, r| r }
+            partition halves {
+              source { readings }
+              parts { a { |k| k.machine == \"m1\" } b { otherwise } }
+              flow { a -> b }
+            }
+            view part { halves.a }";
+        let errs = errors(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("must be snake_case")),
+            "the root error is kept: {errs:?}"
+        );
+        let first_view = src.find("view direct").unwrap();
+        assert!(
+            errs.iter().all(|e| e.span.start < first_view),
+            "nothing reported against the readers: {errs:?}"
+        );
+        // A name declared nowhere is still an unknown source.
+        let ms = messages("view v { nowhere |> flat_map |_, r| r }");
+        assert!(ms.iter().any(|m| m.contains("unknown source `nowhere`")));
+    }
+
     #[test]
     fn only_table_positions_are_view_references() {
         // `status` is a column selector in `by_status` and a `let` in
@@ -1117,14 +1149,25 @@ mod tests {
             // Whether a row exists is cardinality, not missingness (ADR 0010).
             (
                 "unit Machine { id: text? } store readings { unit { Machine } }",
-                &["key field cannot be optional"],
+                &["a key field cannot be optional"],
             ),
             // A dimensioned real is a measurement, not an identity.
             (
                 "unit Probe { depth: length[real] }
                  store probes { unit { Probe } attr { note: text } }",
-                &["`length[real]` cannot be a key"],
+                &["a key field must be", "`length[real]` cannot be a key"],
             ),
+            // A bundled module is in scope only after its `import`.
+            (
+                "unit Machine { id: text }
+                 store readings { unit { Machine } attr* { level: real } }
+                 view v {
+                   readings |> assume { complete } |> map_bags |_, b| (.m = stats.mean b.level)
+                 }",
+                &["unknown name `stats`", "add `import stats`"],
+            ),
+            ("let x { math.sqrt 2.0 }", &["unknown module `math`", "add `import math`"]),
+            ("let x { 2.0 * unicode }", &["unknown name `unicode`", "add `import unicode`"]),
             // An `attr` column in a `bag` store is deferred (ADR 0022).
             (
                 "unit Machine { id: text }
@@ -1720,6 +1763,15 @@ mod tests {
                 "unit Person { id: text } store s { unit { Person } attr { birthDate: date } }",
                 &["attribute `birthDate` must be snake_case"],
             ),
+            // A header-like field name is bound to its header instead.
+            (
+                "unit Person { id: text } store s { unit { Person } attr { birthDate: date } }",
+                &["`birth_date`", "header = \"birthDate\"", "`--load`"],
+            ),
+            (
+                "unit Person { personId: text } store s { unit { Person } }",
+                &["`person_id`", "header = \"personId\""],
+            ),
             (
                 "unit Person { id: text }
                  shape Ageable[dateField: text] { attr { `{dateField}`: date } }",
@@ -1730,7 +1782,7 @@ mod tests {
 
     #[test]
     fn non_snake_index_attribute_is_rejected() {
-        // An key field is checked once, at the unit, and only once even when
+        // A key field is checked once, at the unit, and only once even when
         // several stores tabulate that unit.
         let src = r#"
             unit Person { personId: text }

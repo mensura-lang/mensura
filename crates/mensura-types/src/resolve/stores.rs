@@ -708,7 +708,7 @@ pub(super) fn add_column(
         if let Some(span) = field.ty.optional {
             if is_key {
                 errors.push(ResolveError::new(
-                    format!("an key field cannot be optional: drop the `?` on `{name}`"),
+                    format!("a key field cannot be optional: drop the `?` on `{name}`"),
                     span,
                 ));
             } else {
@@ -749,7 +749,7 @@ pub(super) fn add_column(
             if !ct.is_key_eligible() {
                 errors.push(ResolveError::new(
                     format!(
-                        "an key field must be a key-eligible type: `{}` cannot \
+                        "a key field must be a key-eligible type: `{}` cannot \
                          be a key (`{full}` flattens from unit `{}`)",
                         type_name(&ct),
                         id.name
@@ -774,12 +774,12 @@ pub(super) fn add_column(
         return;
     }
 
-    // An key field is always known: whether the row exists at all is
+    // A key field is always known: whether the row exists at all is
     // cardinality, a separate axis from value missingness (ADR 0010).  `?` on
-    // an key field is rejected; an attribute may be optional.
+    // a key field is rejected; an attribute may be optional.
     if is_key && let Some(span) = field.ty.optional {
         errors.push(ResolveError::new(
-            format!("an key field cannot be optional: drop the `?` on `{name}`"),
+            format!("a key field cannot be optional: drop the `?` on `{name}`"),
             span,
         ));
     }
@@ -790,12 +790,12 @@ pub(super) fn add_column(
             return;
         }
     };
-    // A key is identified by equality, so an key field must be key-eligible
+    // A key is identified by equality, so a key field must be key-eligible
     // (ADR 0014); `real` is a continuous measurement, not an identity.
     if is_key && !ct.is_key_eligible() {
         errors.push(ResolveError::new(
             format!(
-                "an key field must be a key-eligible type: `{}` cannot be a key",
+                "a key field must be a key-eligible type: `{}` cannot be a key",
                 type_name(&ct)
             ),
             field.ty.span(),
