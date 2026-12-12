@@ -283,11 +283,22 @@ fn reduce(e: &mut Expr, s: &Subst, env: &mut Vec<Binding>, depth: u32, fresh: &m
         }
         ExprKind::Block(block) => {
             let base = env.len();
-            for stmt in &mut block.stmts {
+            let mut aliases = Vec::new();
+            for (i, stmt) in block.stmts.iter_mut().enumerate() {
                 match stmt {
                     Stmt::Let { name, value, .. } => {
                         reduce(value, s, env, depth, fresh);
-                        env.push(Binding::Shadow(name.name.clone()));
+                        if crate::record::spread_path(value).is_some() {
+                            // A binding that names a path is the path
+                            // (ADR 0072): substituting it costs nothing, and
+                            // leaves the evaluator only real paths to spread.
+                            env.push(Binding::Subst(name.name.clone(), value.clone()));
+                            aliases.push(i);
+                        } else {
+                            // Renamed if it would capture a free name of a
+                            // pending substitution, as a parameter is.
+                            shadow_params(std::slice::from_mut(name), env, fresh);
+                        }
                     }
                     Stmt::LetPair {
                         left, right, value, ..
@@ -298,6 +309,9 @@ fn reduce(e: &mut Expr, s: &Subst, env: &mut Vec<Binding>, depth: u32, fresh: &m
                     }
                     Stmt::Assert(inner) | Stmt::Expr(inner) => reduce(inner, s, env, depth, fresh),
                 }
+            }
+            for i in aliases.into_iter().rev() {
+                block.stmts.remove(i);
             }
             env.truncate(base);
         }

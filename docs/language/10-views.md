@@ -57,6 +57,8 @@ view feature_window : Tabular[Machine] {
   result.  Forking a pipeline is binding a table with `let` and using it twice;
   joining several tables is tupling them for a `union`.  No pipeline-specific
   grammar is introduced: a view body is exactly a block (`04-grammar.md`).
+  As in every block, each `let` must be read, and a side of a split that
+  is not needed is discarded with `_` (`docs/decisions/0072-value-blocks.md`).
 - **`let (a, b)` names the sides of a split.**  A `split` yields a pair, and
   destructuring binds each side to a name
   (`docs/decisions/0047-destructuring-a-split-pair.md`): `let (train, test)

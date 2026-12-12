@@ -2,7 +2,7 @@
 
 use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
 
-use crate::expr_check::{Context, Ty, TypeError, field_reduction, type_expr};
+use crate::expr_check::{Context, Ty, TypeError, field_reduction, peel_block, type_expr};
 use crate::record::Elaborated;
 use crate::table::{
     Arranged, Cardinality, Column, Completeness, Content, Functional, Qualifiers, Rectangles,
@@ -38,6 +38,9 @@ pub(super) fn op_map_bags(
     let table = expect_table(input, span)?;
     let (params, body) = lambda_params(args, "map_bags", 2, span)?;
     let ctx = Context::bag(&sources.ambient, params[0], params[1], &table);
+    // A block body is read through to its result (ADR 0072).
+    let (inner, body) = peel_block(&ctx, body)?;
+    let ctx = inner.unwrap_or(ctx);
     let (columns, totality, cardinality, reductions) =
         bag_record_content(&ctx, body, &table.content.key)?;
     if cardinality == Cardinality::Singletons

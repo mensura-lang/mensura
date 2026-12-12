@@ -101,7 +101,8 @@ A template with named placeholders, as `format` takes them, reads several
 values from one text.  The bracket then lists one entry per placeholder,
 `.f: T!`, in any order, each with its type and its `!`.  The result is a
 record with one field per entry, and each field is read with member
-access:
+access.  A block reads the text once and names the record, so each field
+is taken from the name:
 
 ```mensura
 {{#include ../examples/parse-record.mensura}}

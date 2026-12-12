@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use mensura_syntax::{Expr, ExprKind, Span};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, domain_name, type_expr};
+use crate::expr_check::{Context, Optionality, Ty, TypeError, domain_name, peel_block, type_expr};
 use crate::model::ColumnType;
 use crate::record::Elaborated;
 use crate::table::{
@@ -93,7 +93,9 @@ pub(super) fn op_join(
         Some(key_arg) => {
             let (params, body) = lambda_params(&[key_arg], "join", 2, key_arg.span)?;
             let ctx = Context::row(&sources.ambient, params[0], params[1], &left);
-            let key_ty = type_key(&ctx, body)?;
+            // A block body is read through to its key record (ADR 0072).
+            let (inner, body) = peel_block(&ctx, body)?;
+            let key_ty = type_key(inner.as_ref().unwrap_or(&ctx), body)?;
             check_join_key(&key_ty, right_name, right, body.span)?;
         }
         None if !right.content.key.is_empty() => {

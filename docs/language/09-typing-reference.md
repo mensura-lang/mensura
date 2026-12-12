@@ -955,6 +955,21 @@ error.  The conditional is an ordinary value, valid in a field value
 (`.flag = if r.hot then 1 else 0`) and as a `flat_map` body branch
 (`if c then r else ()`).
 
+**Blocks** (ADR 0072).  `{ let x1 = e1; ...; let xn = en; t }` types as
+`t` in the context extended, in order, with each `xi : Ty(ei)`; a
+binding's ascription `: T` must name a scalar type or an enum whose
+markers include the value's, and the binding then has the declared
+markers.  The block is admitted wherever `t` is, and a stage that reads a
+record (sections 6.1, 6.2, 6.4) reads `t` under the extended context, so
+the record rules of those sections apply to `t` as written.  A binding
+may not hold a record literal, a collection, or a function (a `Ty::Fn`
+or a builtin), and may not be a pair pattern.  The analyses that read a
+lambda's text follow a binding to its value: the key fields a lambda
+reads (section 9), the key-record fields a lookup copies from the key,
+and a spread's path.  A bound name is a path for narrowing (section
+5.6).  Every `let` in every block is read, and inside a lambda no
+binding reuses a name bound there.
+
 ### 5.9  Const functions (ADR 0030)
 
 A top-level const binding may be a **function**: a lambda evaluated at
