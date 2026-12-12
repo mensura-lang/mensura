@@ -994,6 +994,42 @@ holds the same rows on the side, and every other store the same data.
   the other machine's side.
 \end{proof}
 
+\subsection{The empty key}
+
+A table keyed by no field has one key value, the empty record, and so one
+fiber.  The field-level model admits it unchanged: a \texttt{demote} may
+erase every key field, and a lookup's key fields and carried labels may be
+empty, so the soundness theorem above covers it.  What remains is what the
+rules give there.
+
+\begin{theorem}[A keyless lookup is unaligned]
+  \label{thm:keyless-lookup}
+  \lean{Mensura.Fields.Pipe.keylessLookup_reads_root}\leanok
+  \uses{thm:reach-fields-sound}
+  A lookup into a keyless table pairs every left row with every right
+  row, is gathered along nothing whatever labels it carries, and touches
+  every side the right table touches; where the right table reads the
+  split's root for values, it touches both sides.
+\end{theorem}
+\begin{proof}\leanok
+  A gather's fields are key fields of the right table, and it has none.
+\end{proof}
+
+\begin{theorem}[A keyless statistic of a part stays in it]
+  \label{thm:keyless-stat}
+  \lean{Mensura.Fields.Pipe.stat_in_part}\leanok
+  \uses{thm:reach-fields-sound}
+  A split of a keyless table is constant, so the table lies on one side.
+  A reducer after the \texttt{demote} of every key field keeps the split
+  record of its input, so a statistic of a part is confined to the part
+  and has no row when the part is empty; at the empty key the reducer
+  runs once over the whole table, and not at all over an empty one.
+\end{theorem}
+\begin{proof}\leanok
+  The key moves and the reducer leave the record unchanged; soundness and
+  the rows-of-side lemma apply to the result.
+\end{proof}
+
 \section{The monoid-parameterized fold}
 
 This section is ADR 0029's Stage 1, the gate on the surface \texttt{fold}

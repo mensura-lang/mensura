@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Issue #169.  Amends decision 1 of
+Accepted.  Issue #169.  Amends decision 1 of
 `0051-lookup-keys-are-labelled-records.md` (a lookup into a keyless
 table takes no key function).  Extends, without changing their rules,
 `0020-reshape-as-a-true-inverse-pair.md` (the inverse pair with the
@@ -12,10 +12,12 @@ and `0035-completeness-cleared-by-demote.md` (the coarsest
 `0048-reach-and-self-derived-lookups.md`,
 `0050-partitions-and-required-flow.md`, and
 `0066-aligned-lookup-key-records.md`.  The reach and partition rules
-of decision 5 are to be proved in `formal/` before they are
-implemented.  Gives a unit with no fields, which the grammar and the
-resolver already admit, a meaning (decision 9).  The implementation
-will touch `crates/mensura-types/src/pipe_check/keys.rs` (`demote`,
+of decision 5 are proved in `formal/Mensura/Keyless.lean`
+(`Pipe.reach_sound_keylessLookup`, `Pipe.gatheredAlong_keyless`,
+`Pipe.keylessLookup_reads_root`, `Pipe.side_keyless`, and
+`Pipe.stat_in_part`).  Gives a unit with no fields, which the grammar
+and the resolver already admit, a meaning (decision 9).  The
+implementation touches `crates/mensura-types/src/pipe_check/keys.rs` (`demote`,
 `pivot`), `pipe_check/join.rs` (the arity rule), the resolver in
 `crates/mensura-types` (stores and registries of a unit with no
 fields, and the references decision 9 defers), `crates/mensura-runtime`
