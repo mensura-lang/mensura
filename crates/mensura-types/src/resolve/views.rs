@@ -64,9 +64,19 @@ pub(super) fn check_views(
         // for a store, and after its view otherwise.  The parts of one that
         // failed, or whose source did, fail their readers silently.
         let mut failed_parts: HashSet<String> = HashSet::new();
+        // A store that is declared but did not resolve has had its error
+        // reported; its readers fail silently rather than calling it an
+        // unknown source, which would send the reader after the wrong name.
+        let failed_stores: HashSet<&str> = store_names
+            .iter()
+            .copied()
+            .filter(|n| !schemas.iter().any(|s| s.store == *n))
+            .collect();
         let mut pending: Vec<&PartitionDecl> = Vec::new();
         for p in partitions {
-            if view_names.contains(p.source.name.as_str()) {
+            if failed_stores.contains(p.source.name.as_str()) {
+                fail_parts(p, &mut failed_parts);
+            } else if view_names.contains(p.source.name.as_str()) {
                 pending.push(p);
             } else {
                 sources = bind_partition(sources, p, errors, &mut failed_parts);
@@ -78,6 +88,7 @@ pub(super) fn check_views(
         // further diagnostic.
         let table_names: HashSet<&str> = store_names.union(view_names).copied().collect();
         let (order, mut failed) = view_order(views, part_sources, errors);
+        failed.extend(failed_stores.iter().copied());
         for p in &pending {
             if failed.contains(p.source.name.as_str()) {
                 fail_parts(p, &mut failed_parts);

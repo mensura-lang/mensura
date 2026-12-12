@@ -127,7 +127,7 @@ pub(super) fn resolve_type(
     aliases: &DimAliases,
 ) -> Result<ColumnType, ResolveError> {
     // Resolve only the base type here; optionality (`?`) is read from the
-    // `TypeExpr` by the caller, which knows the column's role (an key field
+    // `TypeExpr` by the caller, which knows the column's role (a key field
     // may not be optional; ADR 0010).
     //
     // Every caller resolves a declared type (a store, registry, or shape

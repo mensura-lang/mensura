@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mensura_syntax::{BinOp, Expr, ExprKind, Span, flatten_app};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
+use crate::expr_check::{Context, Optionality, Ty, TypeError, failure_origin, type_expr};
 use crate::model::ColumnType;
 use crate::refs::table_name;
 use crate::suggest::suffix;
@@ -509,15 +509,24 @@ fn column_of(ty: &Ty) -> Option<(ColumnType, Optionality)> {
 
 /// The storage boundary of the failure marker (ADR 0056 decision 5): a
 /// value that may have failed is no column of any table, at any stage.
-fn failing_column(name: &str, opt: Optionality, span: Span) -> Option<TypeError> {
+/// With the field's value at hand, the diagnostic points at the operation
+/// that may produce the invalid value.
+fn failing_column(
+    ctx: &Context,
+    name: &str,
+    opt: Optionality,
+    span: Span,
+    value: Option<&Expr>,
+) -> Option<TypeError> {
     opt.may_fail().then(|| {
         te(
             format!(
                 "`{name}` may be invalid, and a failure is never a column; \
-                 discharge it with `!!` (`!! missing` keeps the row with the \
-                 value absent)"
+                 write `!! missing` after the operation that may fail, to keep \
+                 the row and mark the value missing; `!! d` with a default `d` \
+                 is a deliberate choice, for when an invalid input means `d`"
             ),
-            span,
+            value.map_or(span, |v| failure_origin(ctx, v)),
         )
     })
 }
@@ -732,6 +741,15 @@ mod tests {
                 format!("readings |> flat_map |k, r| (.n = {failing}) |> promote n"),
                 "`n` may be invalid",
             ),
+            // The hint leads with keeping the row, the value marked missing.
+            (
+                format!("readings |> flat_map |k, r| (.n = {failing})"),
+                "write `!! missing` after the operation that may fail",
+            ),
+            (
+                format!("readings |> flat_map |k, r| (.n = {failing})"),
+                "is a deliberate choice",
+            ),
             (
                 "readings |> flat_map |k, r| (.n = if r.flag then k.ts else invalid)".to_string(),
                 "`n` may be invalid",
@@ -764,6 +782,35 @@ mod tests {
             format!("readings |> flat_map |k, r| if ({failing}) is invalid then () else r"),
         ] {
             assert!(pipe_ty(&s, &src).is_ok(), "{src}");
+        }
+    }
+
+    // A failing column is reported at the operation that may fail, not at
+    // the whole field that carries its result.
+    #[test]
+    fn a_failing_column_points_at_the_operation_that_may_fail() {
+        let s = sample_sources();
+        for (src, origin) in [
+            (
+                "readings |> flat_map |k, r| (.n = 1 + cast[int!, exact] r.temperature)",
+                "cast[",
+            ),
+            (
+                "readings |> flat_map |k, r| (.n = if r.flag then 0 else invalid)",
+                "invalid",
+            ),
+            (
+                "readings |> map_bags |k, b| (.n = 2 * cast[int!, exact] (bag.sum b.temperature))",
+                "cast[",
+            ),
+        ] {
+            let errs = pipe_ty(&s, src).expect_err(src);
+            let at = src.find(origin).expect("the origin is in the source");
+            assert!(
+                errs.iter()
+                    .any(|e| e.message.contains("may be invalid") && e.span.start == at),
+                "not reported at `{origin}` in `{src}`: {errs:?}"
+            );
         }
     }
 
@@ -811,7 +858,7 @@ mod tests {
                 "unknown column `machine`",
             ),
             ("readings |> union", "expects a pair"),
-            ("readings |> demote bogus", "not an key column `bogus`"),
+            ("readings |> demote bogus", "not a key column `bogus`"),
             (
                 "readings |> promote machine |> demote machine machine",
                 "more than once",
