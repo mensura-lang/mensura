@@ -526,7 +526,15 @@ fn collapse(schema: &Schema, load: &Load, loaded: &mut Loaded, errors: &mut Vec<
                     &values,
                 );
                 let (earlier, store) = (origin[first].0, &schema.store);
-                let what = if rows[first] == row {
+                let what = if key.is_empty() {
+                    // A keyless store holds one row (ADR 0067 decision 8).
+                    let same = if rows[first] == row {
+                        format!("repeats record {earlier}")
+                    } else {
+                        format!("is a second row after record {earlier}")
+                    };
+                    format!("{same}; `{store}` has no key, so it holds one row")
+                } else if rows[first] == row {
                     format!(
                         "{key} repeats record {earlier}; `{store}` holds one row \
                          per key (set `collapse = true` on its `load` entry if \

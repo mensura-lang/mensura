@@ -275,9 +275,10 @@ pub enum StorageError {
     },
     /// A write violated the key discipline: a `singletons` tabulation holds
     /// at most one row per key (ADR 0001), and this batch repeats one
-    /// within itself.
+    /// within itself.  A keyless table (ADR 0067) holds at most one row.
     DuplicateKey {
         table: String,
+        keyless: bool,
     },
     /// A batch carries a row whose key is already stored with different
     /// content (ADR 0045 decision 11).  A row equal to the stored one is a
@@ -333,10 +334,24 @@ impl fmt::Display for StorageError {
                     }
                 }
             }
-            StorageError::DuplicateKey { table } => write!(
+            StorageError::DuplicateKey {
+                table,
+                keyless: true,
+            } => write!(
+                f,
+                "`{table}` has no key, so it holds at most one row, and this \
+                 batch holds more"
+            ),
+            StorageError::DuplicateKey { table, .. } => write!(
                 f,
                 "`{table}` holds at most one row per key, and this batch \
                  repeats one"
+            ),
+            StorageError::KeyConflict { table, key } if key.is_empty() => write!(
+                f,
+                "`{table}` has no key and already holds a different row; a row \
+                 equal to the stored one would be a no-op, but no operation \
+                 updates a row, so the batch was rejected whole"
             ),
             StorageError::KeyConflict { table, key } => {
                 let pairs: Vec<String> = key

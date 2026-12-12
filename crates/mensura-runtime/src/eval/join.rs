@@ -30,8 +30,11 @@ pub(super) fn eval_join(
     args: &[&Expr],
     kind: JoinKind,
 ) -> Result<SourceTable, EvalError> {
-    let [right_arg, key_arg] = args else {
-        return internal("a join expects a right table and a key lambda");
+    // A keyless right table takes no key lambda (ADR 0067 decision 4).
+    let (right_arg, key_arg) = match args {
+        [right] => (right, None),
+        [right, key] => (right, Some(key)),
+        _ => return internal("a join expects a right table and an optional key lambda"),
     };
     let ExprKind::Name(right_name) = &right_arg.kind else {
         return internal("a join's right side must be a source name");
@@ -49,29 +52,33 @@ pub(super) fn eval_join(
 
     // The key is a record of the right key's fields (ADR 0051), read back
     // in the right key's column order.
-    let (params, key_body) = lambda_parts(&[key_arg], 2)?;
+    // With no lambda every row computes the empty key, the keyless table's
+    // one fiber.
+    let lambda = key_arg.map(|k| lambda_parts(&[k], 2)).transpose()?;
     let mut rows = Vec::new();
     // For `lookup_total`: the first key that found nothing, and how many
     // rows found nothing.
     let mut unmatched: Option<Vec<(String, String)>> = None;
     let mut unmatched_rows = 0usize;
     for row in &input.rows {
-        let scope = row_scope(&input, params[0], params[1], row);
-        let RtVal::Rec(record) = eval_key(&scope, key_body)? else {
-            return internal("a join key is not a record");
+        let values = match &lambda {
+            None => Vec::new(),
+            Some((params, key_body)) => {
+                let scope = row_scope(&input, params[0], params[1], row);
+                let RtVal::Rec(record) = eval_key(&scope, key_body)? else {
+                    return internal("a join key is not a record");
+                };
+                right
+                    .key
+                    .iter()
+                    .map(|c| match field_at(&record, &c.name) {
+                        Some(v) => Ok(v.clone()),
+                        None => internal(format!("the join key has no field `{}`", c.name)),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
         };
-        let values = right
-            .key
-            .iter()
-            .map(|c| match field_at(&record, &c.name) {
-                Some(v) => Ok(v),
-                None => internal(format!("the join key has no field `{}`", c.name)),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let key = values
-            .iter()
-            .map(|v| key_of(v))
-            .collect::<Result<Vec<_>, _>>()?;
+        let key = values.iter().map(key_of).collect::<Result<Vec<_>, _>>()?;
         match (by_key.get(&key), kind) {
             (Some(matches), _) => {
                 for right_vals in matches {
@@ -107,6 +114,17 @@ pub(super) fn eval_join(
             1 => " (and 1 more row)".to_string(),
             n => format!(" (and {n} more rows)"),
         };
+        if lambda.is_none() {
+            // The keyless table has no row (ADR 0067 decision 7).
+            return Err(EvalError {
+                message: format!(
+                    "`lookup_total` found no row of `{right_name}`, which is empty; \
+                     check which rows `{right_name}` is computed from; only if it \
+                     may be empty, use `lookup` and handle the missing columns"
+                ),
+                drops_output: true,
+            });
+        }
         return Err(EvalError {
             message: format!(
                 "`lookup_total` found no row of `{right_name}` at ({}){others}; \
