@@ -4,8 +4,10 @@
 
 Accepted and implemented.  Issue #169.  Amends decision 1 of
 `0051-lookup-keys-are-labelled-records.md` (a lookup into a keyless
-table takes no key function).  Extends, without changing their rules,
-`0020-reshape-as-a-true-inverse-pair.md` (the inverse pair with the
+table takes no key function) and the diagnostic of decision 3 of
+`0066-aligned-lookup-key-records.md` (decision 5).  Extends, without
+changing their rules, `0020-reshape-as-a-true-inverse-pair.md` (the
+inverse pair with the
 empty key on the wide side), `0024-key-moves-as-a-true-inverse-pair.md`
 and `0035-completeness-cleared-by-demote.md` (the coarsest
 `demote`), and the reach rules of
@@ -274,6 +276,16 @@ The leak itself needs no new theorem: `joinMean_not_splitInvariant` in
 has one row, where decision 7 gives none on an empty input; the
 obligations are stated over `demote` and `map_bags`, which have the
 language's semantics.
+
+The confinement diagnostic (decision 3 of
+`0066-aligned-lookup-key-records.md`) changes with it.  Its first fix
+names the part to compute the statistic from, as `P.p`.  Its second,
+one statistic per field the predicate reads, carried in the lookup key,
+changes what is computed rather than where from, and is offered only
+when those fields are fewer than the source's key fields.  A predicate
+that reads the whole key, as a keyless statistic of a source keyed by
+one field invites, would make that statistic one row per source row.
+The rules are unchanged; only the message is.
 
 ### 6.  Completeness carries over unchanged
 

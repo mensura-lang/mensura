@@ -2923,6 +2923,49 @@ mod tests {
     }
 
     #[test]
+    fn the_confinement_hint_offers_a_per_field_statistic_only_when_it_groups() {
+        // A predicate over the source's whole key leaves nothing to group:
+        // the hint names only the part to compute the statistic from.
+        let src = "import bag
+             unit Item { id: int }
+             store items { unit { Item } attr { x: real } }
+             partition by_item {
+               source { items }
+               parts { fit { |k| k.id < 500 } rest { otherwise } }
+               flow { fit -> rest }
+             }
+             view whole {
+               items |> demote id
+                     |> assume { complete }
+                     |> map_bags |_, b| (.m = bag.sum b.x)
+             }
+             view features in by_item.fit {
+               by_item.fit |> lookup_total whole
+             }";
+        let ms = messages(src);
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("compute the statistic from `by_item.fit`")),
+            "{ms:?}"
+        );
+        assert!(!ms.iter().any(|m| m.contains("lookup key")), "{ms:?}");
+        // A predicate over part of the key groups several rows per value,
+        // so the per-field statistic is offered.
+        let src = two_parts("train -> test")
+            + "view train_features in by_patient.train {
+                 by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
+               }";
+        let ms = messages(&src);
+        assert!(
+            ms.iter().any(
+                |m| m.contains("compute the statistic from `by_patient.train`")
+                    && m.contains("one statistic per `id`")
+            ),
+            "{ms:?}"
+        );
+    }
+
+    #[test]
     fn an_in_clause_names_a_part_of_a_partition() {
         let base = two_parts("train -> test");
         let ms = messages(&(base.clone() + "view v in nope.train { by_patient.train }"));

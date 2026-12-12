@@ -101,6 +101,8 @@ pub struct PartitionInfo {
     pub flow: BTreeSet<(String, String)>,
     /// The roots of the source.
     pub roots: BTreeSet<String>,
+    /// The source's key fields, for the confinement diagnostic only.
+    pub source_key: BTreeSet<String>,
 }
 
 impl PartitionInfo {

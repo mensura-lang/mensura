@@ -32,15 +32,16 @@ fn confinement_errors(
     // A statistic keyed by the predicate's fields and looked up with them
     // carried reads only the reader's part (ADR 0066), and serves every
     // part; one computed from `part` alone has none of the other parts' keys.
-    let reads: Vec<&String> = entry.map(|s| s.reads.iter().collect()).unwrap_or_default();
-    let aligned_fix = if reads.is_empty() {
-        String::new()
-    } else {
+    // Offered only when those fields group several rows of the source: a
+    // statistic keyed by its whole key is one row each (ADR 0067).
+    let reads: BTreeSet<&String> = entry.map(|s| s.reads.iter().collect()).unwrap_or_default();
+    let groups = !reads.is_empty() && reads.len() < info.source_key.len();
+    let aligned_fix = if groups {
         let names: Vec<String> = reads.iter().map(|f| format!("`{f}`")).collect();
         let carry: Vec<String> = reads.iter().map(|f| format!(".{f} = k.{f}")).collect();
         format!(
-            ", or key it by {}, which the partition's predicate reads, and carry {} \
-             in the lookup key (`{}`)",
+            ", or compute one statistic per {}, which the partition's predicate \
+             reads, and carry {} in the lookup key (`{}`)",
             names.join(" and "),
             if reads.len() == 1 {
                 "that field"
@@ -49,6 +50,8 @@ fn confinement_errors(
             },
             carry.join(", ")
         )
+    } else {
+        String::new()
     };
     let mut errs = Vec::new();
     for q in touched {
@@ -58,7 +61,8 @@ fn confinement_errors(
         errs.push(te(
             format!(
                 "{subject} depends on rows of part `{q}` of `{partition}`, which does not \
-                 flow into `{part}`; compute the statistic from part `{part}`{aligned_fix}"
+                 flow into `{part}`; compute the statistic from `{partition}.{part}` \
+                 instead{aligned_fix}"
             ),
             at,
         ));
@@ -338,6 +342,7 @@ pub fn type_partition(
         parts: names.iter().map(|n| n.to_string()).collect(),
         flow,
         roots: source.qualifiers.reach.roots.clone(),
+        source_key: key_columns(&source).into_iter().collect(),
     };
     Ok((
         info,
