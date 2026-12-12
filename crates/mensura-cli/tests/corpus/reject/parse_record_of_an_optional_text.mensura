@@ -1,0 +1,16 @@
+// Rejected at resolve (typing): the record form of `parse` reads a total
+// `text`; its markers sit on the fields (ADR 0057, decision 2).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { label: text? }
+}
+
+view bad {
+  orders |> flat_map |k, r| (
+    .q = (parse[.q: int!] "x {.q}" r.label).q !! missing
+  )
+}

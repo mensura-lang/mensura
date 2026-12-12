@@ -1,0 +1,17 @@
+// Rejected at resolve (typing): the literal `.` after `{.a}` would be
+// taken by the `real`, so `parse` could not read back what `format`
+// writes (ADR 0068, decision 3, for each named placeholder).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { label: text }
+}
+
+view bad {
+  orders |> flat_map |k, r| (
+    .a = (parse[.a: real!, .b: int!] "{.a}.{.b}" r.label).a !! 0.
+  )
+}

@@ -11,7 +11,7 @@ use crate::ast::{
     ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
 use crate::expr::{
-    BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, UnOp,
+    BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, TypeArg, UnOp,
 };
 use crate::token::{Span, Token, TokenKind};
 
@@ -1326,7 +1326,8 @@ impl<'a> Parser<'a> {
     /// expression before, so the choice is one token.  Each element reuses
     /// the type grammar, which also reads a mode name such as `round` (a
     /// bare identifier); the checker decides which heads take brackets and
-    /// what each element means.
+    /// what each element means.  An element may also be a field entry
+    /// `.f: T` (ADR 0057 decision 3), decided by its leading `.`.
     fn parse_type_app(&mut self, head: Ident) -> Result<Expr, ParseError> {
         self.pos += 1; // `[`
         if self.check(&TokenKind::RBracket) {
@@ -1335,9 +1336,9 @@ impl<'a> Parser<'a> {
                 head.name
             )));
         }
-        let mut args = vec![self.parse_type()?];
+        let mut args = vec![self.parse_type_arg()?];
         while self.eat(&TokenKind::Comma) {
-            args.push(self.parse_type()?);
+            args.push(self.parse_type_arg()?);
         }
         let end = self
             .expect(&TokenKind::RBracket, "`]` to close the type arguments")?
@@ -1345,6 +1346,23 @@ impl<'a> Parser<'a> {
         let span = Span::new(head.span.start, end);
         Ok(Expr {
             kind: ExprKind::TypeApp { head, args },
+            span,
+        })
+    }
+
+    /// `type_arg = "." ident ":" type | type`.
+    fn parse_type_arg(&mut self) -> Result<TypeArg, ParseError> {
+        let start = self.cur_span().start;
+        if !self.eat(&TokenKind::Dot) {
+            return Ok(TypeArg::plain(self.parse_type()?));
+        }
+        let field = self.expect_ident("a field name after `.` in a bracket")?;
+        self.expect(&TokenKind::Colon, "`:` and the field's type")?;
+        let ty = self.parse_type()?;
+        let span = Span::new(start, ty.span.end);
+        Ok(TypeArg {
+            field: Some(field),
+            ty,
             span,
         })
     }
@@ -2449,13 +2467,20 @@ mod tests {
             ExprKind::TypeApp { head, args } => {
                 let args: Vec<String> = args
                     .iter()
-                    .map(|t| match &t.kind {
-                        crate::ast::TypeKind::Named(n) => {
-                            let optional = if t.is_optional() { "?" } else { "" };
-                            let failing = if t.is_failing() { "!" } else { "" };
-                            format!("{}{optional}{failing}", n.name)
+                    .map(|a| {
+                        let t = &a.ty;
+                        let ty = match &t.kind {
+                            crate::ast::TypeKind::Named(n) => {
+                                let optional = if t.is_optional() { "?" } else { "" };
+                                let failing = if t.is_failing() { "!" } else { "" };
+                                format!("{}{optional}{failing}", n.name)
+                            }
+                            _ => "<type>".to_string(),
+                        };
+                        match &a.field {
+                            Some(f) => format!(".{}:{ty}", f.name),
+                            None => ty,
                         }
-                        _ => "<type>".to_string(),
                     })
                     .collect();
                 format!("{}[{}]", head.name, args.join(" "))
@@ -2707,12 +2732,26 @@ mod tests {
             panic!("an application");
         };
         assert!(matches!(head.kind, ExprKind::TypeApp { ref args, .. } if args.len() == 1));
+        // ADR 0057 decision 3: a leading `.` makes an element a field
+        // entry; which heads accept them is the checker's decision too.
+        assert_eq!(
+            sexpr(&expr("parse[.a: int!, .b: text!] \"{.a} {.b}\" s")),
+            "(app (app parse[.a:int! .b:text!] \"{.a} {.b}\") s)"
+        );
+        assert_eq!(sexpr(&expr("f[int, .a: real] x")), "(app f[int .a:real] x)");
     }
 
     #[test]
     fn a_type_application_needs_a_closed_nonempty_bracket() {
-        assert!(expr_err("cast[] x").message.contains("cannot be empty"));
-        assert!(expr_err("cast[real x").message.contains("`]`"));
+        for (src, needle) in [
+            ("cast[] x", "cannot be empty"),
+            ("cast[real x", "`]`"),
+            ("parse[.: int!] s", "a field name"),
+            ("parse[.a int!] s", "`:`"),
+            ("parse[.a:] s", "type"),
+        ] {
+            assert!(expr_err(src).message.contains(needle), "{src}");
+        }
     }
 
     #[test]

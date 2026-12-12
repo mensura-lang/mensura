@@ -1,0 +1,17 @@
+// Rejected at resolve (typing): a `text` placeholder takes the text up to
+// the literal after it, so another placeholder may not follow it directly
+// (ADR 0057, decision 1).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { label: text }
+}
+
+view bad {
+  orders |> flat_map |k, r| (
+    .n = (parse[.name: text!, .n: int!] "{.name}{.n}" r.label).n !! 0
+  )
+}

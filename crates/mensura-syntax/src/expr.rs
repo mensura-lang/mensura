@@ -36,6 +36,29 @@ pub fn flatten_app(expr: &Expr) -> (&Expr, Vec<&Expr>) {
     (cur, args)
 }
 
+/// One element of a type application's bracket: a type or a mode name, or,
+/// when `field` is set, a field entry `.f: T` (ADR 0057 decision 3).  A
+/// leading `.` decides which, so the bracket stays LL(1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeArg {
+    /// The field of a field entry, `None` for a plain type or mode name.
+    pub field: Option<Ident>,
+    pub ty: TypeExpr,
+    /// The whole element, a field entry's `.` included.
+    pub span: Span,
+}
+
+impl TypeArg {
+    /// A plain bracket element: a type or a mode name.
+    pub fn plain(ty: TypeExpr) -> TypeArg {
+        TypeArg {
+            field: None,
+            span: ty.span,
+            ty,
+        }
+    }
+}
+
 /// The shape of an expression node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
@@ -64,8 +87,10 @@ pub enum ExprKind {
     /// mode name (`cast[int, round]`); which it is, and which heads accept
     /// brackets at all, is the checker's decision, so the parser never
     /// learns the word `cast`.  It is applied to its operand by ordinary
-    /// juxtaposition: `cast[real] x` is `App(TypeApp, x)`.
-    TypeApp { head: Ident, args: Vec<TypeExpr> },
+    /// juxtaposition: `cast[real] x` is `App(TypeApp, x)`.  An element may
+    /// also be a field entry `.f: T` (ADR 0057 decision 3), which only
+    /// `parse` accepts.
+    TypeApp { head: Ident, args: Vec<TypeArg> },
     /// Member access `a.b`, the tightest-binding postfix.
     Member(Box<Expr>, Ident),
     /// Function application by juxtaposition: `f x`, left-associative.

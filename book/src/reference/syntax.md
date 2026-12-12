@@ -138,7 +138,9 @@ See [Views](../transforming/views.md),
 | rows in a bag | `#b` |
 | conversion | `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x` |
 | text of a value | `format "{:.2f}" x`, `format "{}" d`, `x \|> format "{:+}"` |
+| text of a record's fields | `format "{.a} x {.b:.2f}" r` |
 | value from a text | `parse[int!] "{}" s`, `parse[date!] "{:%d/%m/%Y}" s`, `s \|> parse[real!] "{:,}"` |
+| record from a text | `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as `(parse[...] t s).a` |
 | missing or invalid value | `missing`, `invalid` |
 | block | `{ let a = x; expression }` |
 
@@ -146,7 +148,9 @@ The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 `round_even`.
 
 A `format` template is a text literal with one placeholder, `{}` for
-the plain text of the value or `{:spec}`, and `{{` and `}}` for braces.
+the plain text of the value or `{:spec}`, or with only named ones,
+`{.f}` or `{.f:spec}`, which write a record's fields; `{{` and `}}`
+are braces, and two placeholders are never side by side.
 The specs are `{:+}` (always a sign), `{:N}` (padded to `N` characters),
 `{:,}` (digits in comma groups of three), and `{:0N}` (zeros up to `N`
 digits, `int` only) for numbers; `{:.Nf}` and `{:.Ne}` (`N` decimals,
@@ -157,6 +161,9 @@ without a leading zero) for `date` and `instant`, as in `{:%d/%m/%Y}`.
 each spec (`{:,}` also reads a number with no comma); its bracket names
 the type, `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
 always with `!`, and a text that does not match is an invalid value.
+With named placeholders the bracket lists one `.f: T!` per field, in
+any order, and the result is a record whose fields are invalid from the
+first piece of the text that does not match.
 
 Operators, from the loosest to the tightest:
 

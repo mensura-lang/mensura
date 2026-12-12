@@ -2,10 +2,10 @@
 
 ## Status
 
-Accepted.  Implemented so far: the scalar grammar shared by the lexer,
-the decoder, and command-line arguments (the first half of step 1), and
-`format` and `parse` with the anonymous placeholder (all of step 1);
-the named form remains.  Amended by
+Accepted and implemented: the scalar grammar shared by the lexer, the
+decoder, and command-line arguments, and `format` and `parse` with the
+anonymous placeholder (step 1); the named form, the record form of
+`parse`, and field entries in a bracket (step 2).  Amended by
 `0068-dot-edge-reals-and-scalar-parse.md`: reals may start or end with
 their dot (decision 4), each spec's reading language and a `{:,}` spec
 (decision 5), and the templates `parse` rejects (decision 1).  The
@@ -15,6 +15,13 @@ rejected); `N` has at most three digits; `{:0N}` and `{:N}` write every
 digit of a value wider than `N`, so `format` never fails; a `.Nf` or
 `.Ne` text that rounds to zero has no sign, like the canonical text of
 negative zero; and `format` is not evaluated in a const expression.
+Step 2 settles three more: the record from `parse` is read by member
+access, since a spread operand stays a path and a spread `F!` field
+could never be a column; a one-character literal between two
+placeholders counts as followed by a digit in the read-back rules of
+ADR 0068 decision 3 (`"{.a}e{.b}"` is rejected for a `real`); and an
+unrepresentable value in a named field passes through `format` before a
+failed one, which passes before a missing one.
 Touches `06-expressions.md`, `09-typing-reference.md`,
 `04-grammar.md` (exponents in real literals, field entries in a
 bracket), the lexer and parser (`mensura-syntax`), `expr_check`, the

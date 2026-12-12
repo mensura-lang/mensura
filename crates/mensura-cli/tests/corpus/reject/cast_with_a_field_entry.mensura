@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): field entries in a bracket belong to the
+// record form of `parse` only (ADR 0057, decision 3).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { qty: int }
+}
+
+view bad {
+  orders |> flat_map |k, r| (.x = cast[.x: real] r.qty)
+}

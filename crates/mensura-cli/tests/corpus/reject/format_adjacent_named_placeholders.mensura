@@ -1,0 +1,17 @@
+// Rejected at resolve (typing): two placeholders with no literal text
+// between them could not be told apart when read (ADR 0057, decision 1).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr {
+    qty: int
+    price: real
+  }
+}
+
+view bad {
+  orders |> flat_map |k, r| (.t = format "{.qty}{.price}" r)
+}

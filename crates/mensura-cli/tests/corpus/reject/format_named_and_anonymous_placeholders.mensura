@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): a template has one anonymous placeholder
+// or only named ones, never both (ADR 0057, decision 1).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { qty: int }
+}
+
+view bad {
+  orders |> flat_map |k, r| (.t = format "{} and {.qty}" r)
+}
