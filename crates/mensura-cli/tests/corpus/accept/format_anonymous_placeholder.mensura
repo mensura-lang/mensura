@@ -1,0 +1,37 @@
+// Accepted: `format` with one anonymous placeholder (ADR 0057 step 1).
+// The spec fits the value's type, the result is a `text` that lifts the
+// value's `?`, and the pipe form is the same application.
+import si
+
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    tip: real?
+    seats: int
+    day: date
+    started: instant
+    paid: bool
+    distance: length[real]
+  }
+}
+
+view labels {
+  trips
+    |> flat_map |k, r| (
+         .fare = format "{:.2f} USD" r.fare,
+         .tip = format "{:+}" r.tip ?? "no tip",
+         .seats = format "#{:03}" r.seats,
+         .wide = format "{:8}" r.seats,
+         .exact = format "{:.3e}" r.fare,
+         .day = format "{:%-d %B %Y}" r.day,
+         .started = format "{:%Y-%m-%d %H:%M%z}" r.started,
+         .paid = r.paid |> format "paid: {}",
+         .km = format "{} km" (r.distance / si.km),
+         .braces = format "{{{}}}" r.seats
+       )
+}

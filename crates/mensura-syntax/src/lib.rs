@@ -7,6 +7,7 @@
 
 pub mod ast;
 pub mod expr;
+pub mod formatting;
 pub mod lexer;
 pub mod parser;
 pub mod scalar;

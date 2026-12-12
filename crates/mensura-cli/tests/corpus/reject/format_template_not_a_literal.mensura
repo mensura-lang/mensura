@@ -1,0 +1,19 @@
+// Rejected at resolve (typing): a template is a string literal, checked
+// with the program (ADR 0057, decision 1).
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    seats: int
+    started: instant
+    distance: length[real]
+  }
+}
+
+view bad {
+  trips |> flat_map |k, r| (.t = format (format "{}" r.seats) r.fare)
+}

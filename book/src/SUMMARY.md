@@ -30,6 +30,7 @@
 - [Functions on numbers](transforming/math.md)
 - [Functions on dates](transforming/calendar.md)
 - [Functions on text](transforming/text.md)
+- [Writing values as text](transforming/format.md)
 - [Reshaping rows with flat_map](transforming/flat-map.md)
 - [Pivoting and unpivoting](transforming/pivot.md)
 

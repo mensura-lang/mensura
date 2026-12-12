@@ -1,0 +1,20 @@
+// Rejected at resolve (typing): an anonymous placeholder stands alone in
+// its template; adjacent or several placeholders are rejected (ADR 0057,
+// decision 1).
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    seats: int
+    started: instant
+    distance: length[real]
+  }
+}
+
+view bad {
+  trips |> flat_map |k, r| (.t = format "{}{}" r.seats)
+}

@@ -1,0 +1,19 @@
+// Rejected at resolve (typing): an `instant` pattern needs `%z`, since a
+// time without an offset is no moment (ADR 0057, decision 5).
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    seats: int
+    started: instant
+    distance: length[real]
+  }
+}
+
+view bad {
+  trips |> flat_map |k, r| (.t = format "{:%Y-%m-%d %H:%M}" r.started)
+}

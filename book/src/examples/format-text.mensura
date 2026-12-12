@@ -1,0 +1,31 @@
+import si
+
+unit Trip {
+  id: text
+}
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    tip: real?
+    seats: int
+    day: date
+    started: instant
+    distance: length[real]
+  }
+}
+view receipts {
+  trips
+  |> flat_map |_, r| (
+       // Two decimals, rounded: 12.345 is "12.35 USD".
+       .fare = format "{:.2f} USD" r.fare,
+       // A missing tip gives a missing text, so `??` supplies one.
+       .tip = format "{:+}" r.tip ?? "no tip",
+       // Seat 7 is "#007".
+       .seat = format "#{:03}" r.seats,
+       .day = format "{:%-d %B %Y}" r.day,
+       .started = format "{:%Y-%m-%d %H:%M%z}" r.started,
+       // A quantity is divided by its unit, and the unit is written out.
+       .distance = format "{:.1f} km" (r.distance / si.km)
+     )
+}

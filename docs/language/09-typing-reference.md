@@ -406,6 +406,20 @@ away from zero, `round_even` ties to even, and a rounded value outside
 the `int` range is unrepresentable (section 5.6); `exact` yields the failed value
 for any value that is not a whole, representable `int`.
 
+Text is written with `format` (ADR 0057), whose template `t` is a string
+literal with one anonymous placeholder (`06-expressions.md`, "Text from
+values"):
+
+```
+Gamma |- e : T[m, f]    spec(t) fits T    T not dimensioned
+-------------------------------------------------------------- (Format)
+Gamma |- format t e : text[m, f]
+```
+
+`T` is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.  A
+bag, a row, a quantity, a template that is not a literal, and a spec that
+does not fit `T` are type errors.
+
 ### 5.4  Bag reduction: many to one
 
 A bag is consumed only deliberately.  Since ADR 0031 there are **two

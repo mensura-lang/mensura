@@ -1339,6 +1339,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
 fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>> {
     match ctx.lookup(name) {
         Some(ty) => Ok(ty.clone()),
+        None if name == "format" => type_format(ctx, &[], span),
         None => Err(vec![TypeError::new(format!("unknown name `{name}`"), span)]),
     }
 }
@@ -1418,6 +1419,11 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     let ExprKind::Name(name) = &head.kind else {
         return Err(not_applicable(ctx, head));
     };
+    // `format` takes as many values as its template has placeholders, so it
+    // is typed on its own, like `desc`.  A local of that name shadows it.
+    if name == "format" && ctx.lookup(name).is_none() {
+        return type_format(ctx, &args, head.span);
+    }
     let [arg] = args[..] else {
         return Err(not_applicable(ctx, head));
     };
@@ -2567,6 +2573,87 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
             span,
         )]),
     }
+}
+
+/// `format t x` (ADR 0057, step 1): the text of `x` in template `t`, a
+/// string literal with one anonymous placeholder whose spec must fit `x`'s
+/// type.  Never fails; it lifts `?` and `!` from `x`.  A quantity is
+/// rejected (decision 7): the unit belongs in the template's text.
+fn type_format(ctx: &Context, args: &[&Expr], head_span: Span) -> Result<Ty, Vec<TypeError>> {
+    use mensura_syntax::formatting::{Kind, Spec, Template};
+    let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
+    let Some((template, values)) = args.split_first() else {
+        return err(
+            "`format` needs a template and a value, as in `format \"{}\" x`".to_string(),
+            head_span,
+        );
+    };
+    let ExprKind::Str(src) = &template.kind else {
+        return err(
+            "the template of `format` is a string literal, so that it is \
+             checked with the program"
+                .to_string(),
+            template.span,
+        );
+    };
+    let t = Template::parse(src).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    let value = match values {
+        [value] => value,
+        [] => {
+            return err(
+                "`format` needs the value for its template's placeholder, as \
+                 in `format \"{}\" x`"
+                    .to_string(),
+                head_span,
+            );
+        }
+        [_, extra, ..] => {
+            return err(
+                "the template has one placeholder, so `format` takes one value \
+                 after it"
+                    .to_string(),
+                extra.span,
+            );
+        }
+    };
+    let (domain, opt) = match type_expr(ctx, value)? {
+        Ty::Value { domain, opt, .. } => (domain, opt),
+        other => {
+            return err(
+                format!(
+                    "`format` writes a single value, found {}",
+                    describe_ty(&other)
+                ),
+                value.span,
+            );
+        }
+    };
+    let kind = match &domain {
+        ColumnType::Int => Kind::Int,
+        ColumnType::Real => Kind::Real,
+        ColumnType::Bool => Kind::Bool,
+        ColumnType::Date => Kind::Date,
+        ColumnType::Instant => Kind::Instant,
+        ColumnType::Text => Kind::Text,
+        ColumnType::Enum { .. } => Kind::Enum,
+        ColumnType::Quantity(_) => {
+            return err(
+                format!(
+                    "`format` does not write a quantity ({}): divide it by a \
+                     unit and put the unit in the template, as in \
+                     `format \"{{}} km\" (d / si.km)`",
+                    domain_name(&domain)
+                ),
+                value.span,
+            );
+        }
+    };
+    Spec::parse(t.spec.as_deref(), kind).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    Ok(Ty::Value {
+        domain: ColumnType::Text,
+        opt,
+        facts: Facts::NONE,
+    })
 }
 
 /// The rounding modes of a `real` to `int` cast (ADR 0053, Decision 3), in
@@ -5818,6 +5905,63 @@ mod tests {
             ty_of(&ctx, "fold `+` (|v| v) b.temperature"),
             ty_of(&ctx, "b.temperature |> fold `+` (|v| v)"),
         );
+    }
+
+    // ADR 0057: `format` with one anonymous placeholder.  The template's
+    // grammar and the spec table are pinned in `mensura_syntax::formatting`.
+
+    #[test]
+    fn format_is_a_text_that_lifts_its_value_markers() {
+        use ColumnType::Text;
+        let ctx = row_ctx();
+        for (src, want) in [
+            ("format \"{}\" r.size", (Text, "")),
+            ("format \"{:+}\" r.size", (Text, "")),
+            ("format \"{:.2f} USD\" r.temperature", (Text, "")),
+            ("format \"{:%d/%m/%Y}\" r.at", (Text, "")),
+            ("format \"{:%H:%M%z}\" r.started", (Text, "")),
+            ("format \"{}\" r.status", (Text, "")),
+            ("format \"{}\" r.flag", (Text, "")),
+            ("format \"{}\" r.note", (Text, "?")),
+            ("format \"{:.1e}\" r.peak", (Text, "?")),
+            ("format \"{}\" (cast[int!, exact] r.peak)", (Text, "?!")),
+            ("format \"{} K\" (r.kelvin_reading / kelvin)", (Text, "")),
+        ] {
+            assert_eq!(markers(&ctx, src), want, "{src}");
+        }
+        assert_eq!(
+            ty_of(&ctx, "format \"{:4}\" r.size"),
+            ty_of(&ctx, "r.size |> format \"{:4}\"")
+        );
+    }
+
+    #[test]
+    fn format_rejects_what_its_template_does_not_fit() {
+        let row = row_ctx();
+        let bag = bag_ctx();
+        for (ctx, src, needle) in [
+            (&row, "format", "needs a template and a value"),
+            (&row, "format \"{}\"", "needs the value"),
+            (&row, "format \"{}\" r.size r.size", "takes one value"),
+            (&row, "format r.note r.size", "a string literal"),
+            (&row, "format \"{} and {}\" r.size", "2 placeholders"),
+            (&row, "format \"{.size}\" r", "not yet supported"),
+            (&row, "format \"{:.2f}\" r.size", "`cast[real]`"),
+            (&row, "format \"{:+}\" r.note", "takes no spec"),
+            (&row, "format \"{:%Y-%m-%d %H:%M}\" r.started", "needs `%z`"),
+            (
+                &row,
+                "format \"{}\" r.kelvin_reading",
+                "divide it by a unit",
+            ),
+            (&bag, "format \"{}\" b.size", "a single value"),
+        ] {
+            let errs = ty_of(ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {errs:?}"
+            );
+        }
     }
 
     #[test]

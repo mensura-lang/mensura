@@ -147,5 +147,6 @@ converts each element, as `bag.sum (cast[real] b.hours)` does.
 
 A few conversions are deliberately not casts.  A physical quantity is read as
 a number by dividing by a unit (`d / si.km`), never cast.  Text is not cast
-to or from a number.  A `bool` does not become an `int`: to count true
-values, use `bag.count_true` or `bag.count_if`.
+to or from a number: [`format`](../transforming/format.md) writes a value as
+text.  A `bool` does not become an `int`: to count true values, use
+`bag.count_true` or `bag.count_if`.
