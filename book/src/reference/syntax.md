@@ -140,7 +140,8 @@ The specs are `{:+}` (always a sign), `{:N}` (padded to `N` characters),
 and `{:0N}` (zeros up to `N` digits, `int` only) for numbers; `{:.Nf}`
 and `{:.Ne}` (`N` decimals, fixed or scientific) for `real`; and a
 pattern of `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B`
-for `date` and `instant`, as in `{:%d/%m/%Y}`.
+(and `%-m`, `%-d`, `%-H` without a leading zero) for `date` and
+`instant`, as in `{:%d/%m/%Y}`.
 
 Operators, from the loosest to the tightest:
 
