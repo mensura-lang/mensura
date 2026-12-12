@@ -109,19 +109,12 @@ A `flat_map` body returns one record, an `if` whose branches are a record
 and `()` to filter, or a collection `(record, record)` to expand.
 
 A table may have no key.  `demote` of every key column gives one bag of
-all the rows, and a reducer over it gives one row: a statistic of the
-whole table.  Every row of another table reads it with `lookup table`,
-which takes no key function.  `unpivot name value` turns such a row into
-one row per column, keyed by `name`.
+all the rows, and a reducer over it gives one row.  A lookup into a
+table with no key takes no key function: every row reads that one row.
 
 ```mensura,ignore
-view totals {
-  orders |> demote id
-         |> assume { complete }
-         |> map_bags |_, b| (.mean_amount = stats.mean b.amount, .top_amount = bag.max b.amount)
-}
-view gaps { orders |> lookup_total totals |> flat_map |_, r| (.gap = r.amount - r.mean_amount) }
-view totals_long { totals |> unpivot name value }
+view whole { t |> demote k1 k2 |> assume { complete } |> map_bags |_, b| (.m = stats.mean b.x) }
+view v { t |> lookup_total whole }
 ```
 
 See [Views](../transforming/views.md),
