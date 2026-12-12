@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Adds one primitive, `fold_by`, the many-to-one sibling of
+Accepted and implemented.  Adds one primitive, `fold_by`, the many-to-one sibling of
 `scan`, whose combiner is any function `T -> T -> T`; and one function,
 `unicode.join`.  Builds on `0029-fold-and-scan.md` (Decision 2, the
 closed combiner; Alternative 4 and Decision 10, folds over ordered
@@ -13,10 +13,9 @@ intrinsic words), `0037-streaming-windows-and-closedness.md` (decisions
 `0054-nfc-strings.md`, `0056-failure-marker.md`, and
 `0061-scalar-modules.md` (Alternative 3, `++`).  No grammar change, and
 `text` stays unordered.  `fold`, `scan`, and `prescan` are unchanged.
-Would touch `expr_check` (a `Builtin::FoldBy` beside `Scan` and
+Touches `expr_check` (a `Builtin::FoldBy` beside `Scan` and
 `Prescan`, and a combiner slot that takes a function for it), the
-resolver's ambient builtins, the lowering (a function value in the
-combiner slot), `eval/fold.rs` (beside `eval_scan`),
+resolver's ambient builtins, `eval/fold.rs` (beside `eval_scan`),
 `crates/mensura-types/stdlib/unicode.mensura` and its oracle,
 `06-expressions.md`, `09-typing-reference.md` section 5.4, the book's
 reference and `unicode` pages, and `formal/Mensura/Arranged.lean`.

@@ -488,6 +488,7 @@ mod tests {
                 ("ends_with", 2),
                 ("byte_length", 1),
                 ("code_points", 1),
+                ("join", 3),
             ],
         );
     }

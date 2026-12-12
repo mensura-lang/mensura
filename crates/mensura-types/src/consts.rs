@@ -942,6 +942,9 @@ impl<'a> Evaluator<'a> {
             (Builtin::CodePoints, [ConstValue::Str(x)]) => {
                 Outcome::Value(ConstValue::Int(text::code_points(x)))
             }
+            (Builtin::Join, [ConstValue::Str(s), ConstValue::Str(a), ConstValue::Str(b)]) => {
+                Outcome::Value(ConstValue::Str(text::join(s, a, b)))
+            }
             _ => {
                 let found: Vec<String> = values.iter().map(|v| v.describe()).collect();
                 return self.fail(

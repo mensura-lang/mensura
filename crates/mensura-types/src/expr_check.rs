@@ -245,6 +245,12 @@ pub enum Builtin {
     /// identity-and-emptiness rule rather than being designed
     /// (`Mensura.prescanBag`).
     Prescan,
+    /// `fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T`
+    /// (ADR 0069): the ordered fold, `scan`'s many-to-one sibling.  The key
+    /// fixes the order, so the combiner needs no law and may be any curried
+    /// function of two arguments, besides a backticked table operator.
+    /// Proved in `formal/Mensura/Arranged.lean` (`foldByFiber`).
+    FoldBy,
     /// `map : (element -> value) -> bag -> bag` (ADR 0031, Decision 3): the
     /// projection functor, the explicit form of `b.x`.  Order-free, so it is
     /// not derivable from `fold` or `scan`.
@@ -278,6 +284,8 @@ pub enum Builtin {
     EndsWith,
     ByteLength,
     CodePoints,
+    /// `unicode.join s a b` (ADR 0069): `a`, then `s`, then `b`, as NFC.
+    Join,
 }
 
 /// The fixed signature of a `calendar` or `unicode` primitive: its argument
@@ -292,10 +300,11 @@ struct Signature {
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 25] = [
+    pub const ALL: [Builtin; 27] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
+        Builtin::FoldBy,
         Builtin::Map,
         Builtin::Try,
         Builtin::Abs,
@@ -318,6 +327,7 @@ impl Builtin {
         Builtin::EndsWith,
         Builtin::ByteLength,
         Builtin::CodePoints,
+        Builtin::Join,
     ];
 
     /// The signature of a primitive whose arguments and result have fixed
@@ -353,6 +363,7 @@ impl Builtin {
                 sig(&[Text, Text], Bool, false, Facts::NONE)
             }
             Builtin::ByteLength | Builtin::CodePoints => sig(&[Text], Int, false, NONNEG),
+            Builtin::Join => sig(&[Text, Text, Text], Text, false, Facts::NONE),
             _ => None,
         }
     }
@@ -388,6 +399,7 @@ impl Builtin {
             Builtin::EndsWith => "unicode.ends_with",
             Builtin::ByteLength => "unicode.byte_length",
             Builtin::CodePoints => "unicode.code_points",
+            Builtin::Join => "unicode.join",
             other => other.name(),
         }
     }
@@ -398,6 +410,7 @@ impl Builtin {
             Builtin::Fold => "fold",
             Builtin::Scan => "scan",
             Builtin::Prescan => "prescan",
+            Builtin::FoldBy => "fold_by",
             Builtin::Map => "map",
             Builtin::Try => "try",
             Builtin::Abs => "__abs",
@@ -420,6 +433,7 @@ impl Builtin {
             Builtin::EndsWith => "__ends_with",
             Builtin::ByteLength => "__byte_length",
             Builtin::CodePoints => "__code_points",
+            Builtin::Join => "__join",
         }
     }
 
@@ -430,7 +444,7 @@ impl Builtin {
             Builtin::Fold => 3,
             // combiner, mapper, key, rows.  The bag stays last so a scan pipes
             // (ADR 0018) and so the derived bindings are partial applications.
-            Builtin::Scan | Builtin::Prescan => 4,
+            Builtin::Scan | Builtin::Prescan | Builtin::FoldBy => 4,
             // mapper, bag
             Builtin::Map => 2,
             Builtin::Try | Builtin::Abs | Builtin::Sqrt | Builtin::Exp | Builtin::Ln => 1,
@@ -447,14 +461,14 @@ impl Builtin {
     /// reader adding a primitive looks, so the two cannot drift.
     pub fn combiner_slot(self) -> Option<usize> {
         match self {
-            Builtin::Fold | Builtin::Scan | Builtin::Prescan => Some(0),
+            Builtin::Fold | Builtin::Scan | Builtin::Prescan | Builtin::FoldBy => Some(0),
             _ => None,
         }
     }
 
     /// Whether this primitive orders its bag, hence takes a key.
     pub fn is_ordered(self) -> bool {
-        matches!(self, Builtin::Scan | Builtin::Prescan)
+        matches!(self, Builtin::Scan | Builtin::Prescan | Builtin::FoldBy)
     }
 
     /// The primitive a name denotes, if any.  The set is closed, so this is
@@ -698,6 +712,8 @@ impl CombinerRow {
         match which {
             Builtin::Fold => self.folds,
             Builtin::Scan | Builtin::Prescan => self.scans,
+            // The key fixes the order, so every row folds in it (ADR 0069).
+            Builtin::FoldBy => true,
             // The others have no combiner slot, so the question does not
             // arise.
             _ => false,
@@ -1652,14 +1668,26 @@ fn apply_builtin(
                 arg.span,
             )]);
         }
-        // The combiner slot takes a backticked operator, never a value: a
-        // combiner's algebra is compiler knowledge, so it cannot be computed.
+        // The combiner slot takes a backticked operator: for `fold` and the
+        // scans a combiner's algebra is compiler knowledge, so it cannot be
+        // computed.  `fold_by` also takes a function there, since its key
+        // fixes the order and determinism needs no law (ADR 0069).
         if which.combiner_slot() == Some(applied.len()) {
             let ExprKind::Combiner(raw) = &arg.kind else {
+                if which == Builtin::FoldBy {
+                    applied.push(BuiltinArg::Ty(type_expr(ctx, arg)?));
+                    continue;
+                }
+                let hint = if which == Builtin::Fold {
+                    "; to fold with a function, give the bag an order with \
+                     `fold_by`"
+                } else {
+                    ""
+                };
                 return Err(vec![TypeError::new(
                     format!(
                         "`{}`'s first argument is a backticked combiner, \
-                         like `` `+` ``",
+                         like `` `+` ``{hint}",
                         which.name()
                     ),
                     arg.span,
@@ -1674,8 +1702,8 @@ fn apply_builtin(
                 return Err(vec![TypeError::new(
                     format!(
                         "`` `{}` `` is not commutative, so it is admitted under \
-                         `scan` only; a fold over an unordered bag would depend \
-                         on the order",
+                         `scan` and `fold_by` only; a fold over an unordered \
+                         bag would depend on the order",
                         row.spelling
                     ),
                     arg.span,
@@ -1733,6 +1761,21 @@ fn saturated_builtin(
                 )]);
             };
             type_scan(ctx, which, *op, mapper, key, bag, head_span)
+        }
+        Builtin::FoldBy => {
+            let [
+                combiner,
+                BuiltinArg::Ty(mapper),
+                BuiltinArg::Ty(key),
+                BuiltinArg::Ty(bag),
+            ] = applied
+            else {
+                return Err(vec![TypeError::new(
+                    "`fold_by` expects a combiner, a mapper, an order key, and a bag",
+                    head_span,
+                )]);
+            };
+            type_fold_by(ctx, combiner, mapper, key, bag, head_span)
         }
         Builtin::Map => {
             let [BuiltinArg::Ty(mapper), BuiltinArg::Ty(bag)] = applied else {
@@ -2412,6 +2455,132 @@ fn require_tie_free_key(
                 "{what}'s order key is computed, so the checker cannot tell \
                  whether it has ties; claim it with `assume {{ arranged }}` or \
                  order by a column whose uniqueness is tracked"
+            ),
+            span,
+        )]),
+    }
+}
+
+/// `fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T`
+/// (ADR 0069): arrange the fiber by the key, map each row, and fold left to
+/// right, the first value in key order starting the fold.  Its result is the
+/// last entry of the corresponding scan.
+///
+/// The key fixes the order, so determinism needs no law on the combiner
+/// (`Mensura.foldByFiber_eq_of_isArrangement`), and the combiner may be any
+/// curried function `T -> T -> T` besides a backticked table operator.  The
+/// key obeys `scan`'s rules unchanged.  The result is one value per group,
+/// so a body using it is the reducing shape, whose completeness demand the
+/// pipeline layer makes for every reducer, `fold_by` at every combiner
+/// included.  A group is never empty, so the result is total
+/// (`Mensura.foldByList_isSome`).
+fn type_fold_by(
+    ctx: &Context,
+    combiner: &BuiltinArg,
+    mapper: &Ty,
+    key: &Ty,
+    bag: &Ty,
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    let what = "`fold_by`";
+    let element = element_of(bag, what, span)?;
+    let mapped = apply_mapper(ctx, mapper, element.clone(), what, span)?;
+    let domain = accumulator_domain(&mapped, what, span)?;
+    match combiner {
+        BuiltinArg::Combiner(op) => {
+            let row = combiner_row(*op).expect("resolved from the table");
+            require_combiner_domain(row, &domain, span)?;
+        }
+        BuiltinArg::Ty(f) => require_binary_combiner(ctx, f, &domain, span)?,
+    }
+    let key_ty = apply_mapper(ctx, key, element, &format!("{what}'s order key"), span)?;
+    require_orderable_key(&key_ty, what, span)?;
+    require_tie_free_key(ctx, key, what, span)?;
+    Ok(total(domain))
+}
+
+/// A function combiner's obligation (ADR 0069 decision 2): two curried
+/// arguments, typed by substitution at the accumulator's type `T`, and a body
+/// of type `T` exactly, dimension included and free of `?` and `!`.  The
+/// accumulator's type must be invariant, as a table row's is.
+fn require_binary_combiner(
+    ctx: &Context,
+    f: &Ty,
+    domain: &ColumnType,
+    span: Span,
+) -> Result<(), Vec<TypeError>> {
+    let what = "`fold_by`'s combiner";
+    let t = domain_name(domain);
+    let step = |f: &Ty| -> Result<Ty, Vec<TypeError>> {
+        match f {
+            Ty::Fn(c) if c.params.len() == 1 => {
+                apply_mapper(ctx, f, total(domain.clone()), what, span)
+            }
+            Ty::Fn(_) => Err(vec![TypeError::new(
+                format!(
+                    "{what} takes the accumulator and then the next value, one \
+                     at a time: write `|acc| |x| ...`; `|acc, x| ...` takes \
+                     one pair"
+                ),
+                span,
+            )]),
+            other => Err(vec![TypeError::new(
+                format!(
+                    "{what} must be a backticked operator or a function of two \
+                     arguments, `|acc| |x| ...`, found {}",
+                    describe_ty(other)
+                ),
+                span,
+            )]),
+        }
+    };
+    let once = step(f)?;
+    if !matches!(once, Ty::Fn(_)) {
+        return Err(vec![TypeError::new(
+            format!(
+                "{what} takes two arguments, `|acc| |x| ...`, but this one \
+                 returns {} after the first",
+                describe_ty(&once)
+            ),
+            span,
+        )]);
+    }
+    match step(&once)? {
+        Ty::Value { domain: d, opt, .. } => {
+            if opt.may_fail() {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} may produce an invalid value; it must return \
+                         a `{t}`, so discharge it with `!!`"
+                    ),
+                    span,
+                )]);
+            }
+            if opt.may_be_missing() {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} may produce a missing value; it must return \
+                         a `{t}`, so discharge it with `??`"
+                    ),
+                    span,
+                )]);
+            }
+            if d != *domain {
+                return Err(vec![TypeError::new(
+                    format!(
+                        "{what} must return the type it folds, `{t}`, found \
+                         `{}`",
+                        domain_name(&d)
+                    ),
+                    span,
+                )]);
+            }
+            Ok(())
+        }
+        other => Err(vec![TypeError::new(
+            format!(
+                "{what} must return the type it folds, `{t}`, found {}",
+                describe_ty(&other)
             ),
             span,
         )]),

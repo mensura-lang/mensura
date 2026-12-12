@@ -1296,6 +1296,69 @@ the same elements.
   its length.
 \end{proof}
 
+\begin{definition}[The ordered fold as a fiber action]
+  \label{def:foldbyfiber}\lean{Mensura.foldByFiber}\leanok
+  \uses{def:arranged, def:foldbag-opt, def:fibermap}
+  ADR 0069's ordered fold: arrange the fiber by the key, map each row, and
+  fold left to right in the absence completion seeded with absence, so the
+  first element starts the fold; write one row for a present fiber.  No law
+  is assumed of the combiner anywhere: the key, not an algebraic identity,
+  fixes the order, so the combiner may be an arbitrary function.
+\end{definition}
+
+\begin{theorem}[The ordered fold is the scan's last entry]
+  \label{thm:foldby-scan-coherence}\lean{Mensura.foldByList_eq_getLast_scanl}\leanok
+  \uses{def:foldbyfiber, def:scanbag}
+  The ordered fold of a list is the last entry of the inclusive scan over
+  it, in the same completion, for any combiner.
+\end{theorem}
+\begin{proof}\leanok
+  The last element of a list scan is the left fold.
+\end{proof}
+
+\begin{theorem}[At a commutative combiner the ordered fold is the fold]
+  \label{thm:foldby-fold-coherence}\lean{Mensura.foldByList_arrange_eq_foldBagOpt}\leanok
+  \uses{def:foldbyfiber, def:foldbag-opt}
+  For an associative, commutative combiner the ordered fold of the arranged
+  fiber is the bag's fold, with no injectivity: the order is invisible.
+\end{theorem}
+\begin{proof}\leanok
+  A left fold of a list is the multiset fold of its elements, and the
+  arrangement holds exactly the fiber's elements.
+\end{proof}
+
+\begin{theorem}[The ordered fold is determined by a tie-free key]
+  \label{thm:foldby-determinism}\lean{Mensura.foldByFiber_eq_of_isArrangement}\leanok
+  \uses{def:foldbyfiber, thm:arrange-unique}
+  Under a key injective on every fiber, each fiber's result is the fold
+  along any arrangement a reader exhibits.  No law on the combiner.
+\end{theorem}
+\begin{proof}\leanok
+  The arrangement is unique, so the canonical one is the exhibited one.
+\end{proof}
+
+\begin{theorem}[The ordered fold is split-safe]
+  \label{thm:foldbyfiber-splitsafe}\lean{Mensura.foldByFiber_splitSafe}\leanok
+  \uses{def:foldbyfiber, thm:fibermap-splitsafe}
+  A strict fiber transform for any combiner, so it inherits safety: the
+  arrangement is computed inside one fiber, which a split never tears.
+\end{theorem}
+\begin{proof}\leanok
+  The empty bag arranges to the empty list, which folds to absence and
+  writes no row; then the fiber-transform safety lemma.
+\end{proof}
+
+\begin{theorem}[The ordered fold preserves the rectangle]
+  \label{thm:foldbyfiber-exhaustive}\lean{Mensura.foldByFiber_exhaustive}\leanok
+  \uses{def:foldbyfiber, thm:fibermap-exhaustive}
+  A present fiber folds to exactly one row, so the surface result is total
+  on a group.
+\end{theorem}
+\begin{proof}\leanok
+  A non-empty list folds to a value, since once the accumulator holds one
+  it keeps it.
+\end{proof}
+
 \begin{theorem}[Functional discharges tier 1, vacuously]
   \label{thm:keyinjon-of-functional}\lean{Mensura.keyInjOn_of_functional}\leanok
   \uses{thm:arrange-unique, def:functional}

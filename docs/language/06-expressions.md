@@ -321,7 +321,9 @@ The bundled `calendar` module holds the functions on dates
 `calendar.date_in zone t`, the civil date of an instant in an IANA zone,
 which fails on an unknown zone), and `unicode` those on text
 (`unicode.lower`, `unicode.trim`, `unicode.contains needle s`, and the
-two counts `unicode.byte_length` and `unicode.code_points`).  None reads
+two counts `unicode.byte_length` and `unicode.code_points`, and
+`unicode.join sep a b`, which `fold_by` folds with to list a bag in a
+key's order).  None reads
 a locale, the clock, or an ambient zone, and the same section tabulates
 them.
 

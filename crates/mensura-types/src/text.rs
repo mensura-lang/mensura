@@ -48,6 +48,16 @@ pub fn code_points(s: &str) -> i64 {
     s.chars().count() as i64
 }
 
+/// `a`, then `sep`, then `b` (ADR 0069).  Renormalized, since a piece that
+/// begins with a combining mark can compose with the end of the one before.
+pub fn join(sep: &str, a: &str, b: &str) -> String {
+    let mut out = String::with_capacity(a.len() + sep.len() + b.len());
+    out.push_str(a);
+    out.push_str(sep);
+    out.push_str(b);
+    to_nfc(&out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +75,17 @@ mod tests {
         assert_eq!(code_points("é"), 1);
         assert!(contains("ab", "cabd") && starts_with("ca", "cab") && ends_with("ab", "cab"));
         assert!(contains("", "x"));
+    }
+
+    #[test]
+    fn join_puts_the_separator_between_and_renormalizes() {
+        assert_eq!(join(", ", "a", "b"), "a, b");
+        assert_eq!(join("", "", ""), "");
+        // A separator that is a combining acute composes with the `e`
+        // before it, so the joined text is NFC again.
+        assert_eq!(join("\u{301}", "e", "x"), "\u{e9}x");
+        // Associative, separator included.
+        let (s, a, b, c) = ("-", "x", "y", "z");
+        assert_eq!(join(s, &join(s, a, b), c), join(s, a, &join(s, b, c)));
     }
 }

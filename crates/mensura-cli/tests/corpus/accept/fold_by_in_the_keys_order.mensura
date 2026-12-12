@@ -1,0 +1,46 @@
+// Accepted: `fold_by`, the ordered fold (ADR 0069).  It arranges the fiber
+// by a key, as `scan` does, and folds left to right to one value per group,
+// so the body is the reducing shape.  The key fixes the order, so the
+// combiner needs no law: a backticked operator, a lambda `|acc| |x| e`, a
+// const binding, or a partial application such as `unicode.join ", "`.
+//
+// The order comes from the data, never from the text: `text` is unordered.
+// The tag ids below are listed by the integer key and written afterwards,
+// so `9` comes before `10`.  The key is demoted out of the table's key, so
+// it is tie-free by its grading with no claim; completeness is claimed
+// after the `demote`, as for every reducer.
+import unicode
+
+let smooth { |acc| |x| 0.8 * acc + 0.2 * x }
+
+unit Tag {
+  sensor: text
+  seq: int
+}
+
+store tags {
+  unit { Tag }
+  attr {
+    label: text
+    level: real
+  }
+}
+
+view tag_summary {
+  tags
+    |> demote seq
+    |> assume { complete }
+    |> map_bags |k, b| (
+      .labels = fold_by (unicode.join ", ") (|r| r.label) (|r| r.seq) b,
+      .newest_first = fold_by (unicode.join " / ")
+                              (|r| format "{}" r.seq) (|r| desc r.seq) b,
+      .smoothed = fold_by smooth (|r| r.level) (|r| r.seq) b,
+      .peak = fold_by (|acc| |x| acc >> x) (|r| r.level) (|r| r.seq) b,
+      .latest = fold_by `:>` (|r| r.level) (|r| r.seq) b
+    )
+}
+
+// `unicode.join` is an ordinary function too.
+view tag_names {
+  tags |> flat_map |k, r| (.name = unicode.join ":" k.sensor r.label)
+}

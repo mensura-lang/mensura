@@ -169,7 +169,8 @@ The bundled `calendar` and `unicode` modules follow the same pattern.
 database bundled with the toolchain (`jiff-tzdb`, release 2026f), never
 the machine's.  `unicode` holds the functions on text, all primitives:
 `lower`, `upper`, `trim`, `contains`, `starts_with`, `ends_with`,
-`byte_length`, and `code_points`, at the pinned Unicode version
+`byte_length`, `code_points`, and `join` (the separator first, the result
+renormalized to NFC), at the pinned Unicode version
 (`docs/toolkit/05-ingestion.md`).  Each module's source states its
 conventions; the ADR gives every signature.
 

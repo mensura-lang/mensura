@@ -307,27 +307,7 @@ pub(super) fn eval_scan(
     if keys.len() != n {
         return internal("a scan's mapper and key disagree on the row count");
     }
-    // Arrange: the permutation that sorts the rows by the key.  Stable, so
-    // ties keep input order (see the note above).
-    let descending = key_is_descending(key);
-    let mut perm: Vec<usize> = (0..n).collect();
-    let mut cmp_err = None;
-    perm.sort_by(|&i, &j| match compare(&keys[i], &keys[j]) {
-        Ok(ord) => {
-            if descending {
-                ord.reverse()
-            } else {
-                ord
-            }
-        }
-        Err(e) => {
-            cmp_err.get_or_insert(e);
-            std::cmp::Ordering::Equal
-        }
-    });
-    if let Some(e) = cmp_err {
-        return Err(e);
-    }
+    let perm = arrangement(&keys, key)?;
     // An `int` running sum accumulates in 128 bits, like the fold, so a
     // prefix is unrepresentable exactly when its true sum is (ADR 0060
     // decision 4).
@@ -393,6 +373,106 @@ pub(super) fn eval_scan(
         let _ = rank;
     }
     Ok(RtVal::Bag(out))
+}
+
+/// The arrangement: the permutation that sorts the rows by their keys,
+/// ascending, or descending when the key lambda is `desc`-marked.  Stable,
+/// so ties keep input order (see the note on [`eval_scan`]).
+fn arrangement(keys: &[Value], key: &Expr) -> Result<Vec<usize>, EvalError> {
+    let descending = key_is_descending(key);
+    let mut perm: Vec<usize> = (0..keys.len()).collect();
+    let mut cmp_err = None;
+    perm.sort_by(|&i, &j| match compare(&keys[i], &keys[j]) {
+        Ok(ord) => {
+            if descending {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+        Err(e) => {
+            cmp_err.get_or_insert(e);
+            std::cmp::Ordering::Equal
+        }
+    });
+    match cmp_err {
+        Some(e) => Err(e),
+        None => Ok(perm),
+    }
+}
+
+/// `fold_by` (ADR 0069): arrange the fiber by the key, map each row, and
+/// fold left to right, the first value in key order starting the fold.  The
+/// result is the last entry of the corresponding scan.
+///
+/// The combiner is a table operator or a curried function of two arguments,
+/// which lowering has made a lambda `|acc| |x| e`.  A function's
+/// associativity is unknown, so the fold runs sequentially.  At `+` the
+/// sums are the exact ones `fold` computes, so a `fold_by` at a commutative
+/// operator equals the `fold` (`Mensura.foldByList_arrange_eq_foldBagOpt`).
+pub(super) fn eval_fold_by(
+    scope: &Scope,
+    combiner: &Expr,
+    mapper: &Expr,
+    key: &Expr,
+    bag: &Expr,
+) -> Result<RtVal, EvalError> {
+    let elements = mapper_elements(scope, bag)?;
+    let values = apply_row_fn(scope, mapper, &elements, "a `fold_by` mapper")?;
+    let keys = apply_row_fn(scope, key, &elements, "a `fold_by` order key")?;
+    if keys.len() != values.len() {
+        return internal("a `fold_by`'s mapper and key disagree on the row count");
+    }
+    let arranged: Vec<Value> = arrangement(&keys, key)?
+        .into_iter()
+        .map(|i| values[i].clone())
+        .collect();
+    let Some((first, rest)) = arranged.split_first() else {
+        // A group arises from rows and is never empty, so the checker's
+        // total result holds; reaching here means that invariant broke.
+        return internal("`fold_by` over an empty bag");
+    };
+    if let ExprKind::Combiner(raw) = &combiner.kind {
+        if raw == "+"
+            && let Some(sum) = int_sum(&arranged).or_else(|| real_sum(&arranged))
+        {
+            return Ok(RtVal::V(sum));
+        }
+        let mut acc = first.clone();
+        for v in rest {
+            acc = combine(raw, acc, v.clone())?;
+        }
+        return Ok(RtVal::V(acc));
+    }
+    // A function: `|acc| |x| e`, applied by binding both parameters.
+    let ExprKind::Lambda { params, body, .. } = &combiner.kind else {
+        return internal("a `fold_by` combiner that is not a lambda");
+    };
+    let (
+        [acc_name],
+        ExprKind::Lambda {
+            params: inner,
+            body,
+            ..
+        },
+    ) = (&params[..], &body.kind)
+    else {
+        return internal("a `fold_by` combiner that does not take two arguments");
+    };
+    let [x_name] = &inner[..] else {
+        return internal("a `fold_by` combiner that does not take two arguments");
+    };
+    let mut inner_scope = scope.clone();
+    let mut acc = first.clone();
+    for v in rest {
+        inner_scope.insert(acc_name.name.clone(), RtVal::V(acc));
+        inner_scope.insert(x_name.name.clone(), RtVal::V(v.clone()));
+        acc = match eval_scalar(&inner_scope, body)? {
+            RtVal::V(next) => next,
+            _ => return internal("a `fold_by` combiner that did not produce a value"),
+        };
+    }
+    Ok(RtVal::V(acc))
 }
 
 /// Apply a one-parameter lambda to each row of a transposed fiber.

@@ -232,6 +232,7 @@ A module is used after `import`, and its members are written
 | `lower`, `upper`, `trim` | |
 | `contains x`, `starts_with x`, `ends_with x` | whether the text has `x` |
 | `byte_length`, `code_points` | lengths in UTF-8 bytes and in code points |
+| `join sep a b` | `a`, then `sep`, then `b` |
 
 **`series`** computes one value per row of a bag, in an order:
 `series.cumsum (|r| r.x) (|r| r.at) b`, where the first function reads
@@ -250,13 +251,15 @@ Wrap an order in `desc` to reverse it.
 The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
 and `candela` need no import.
 
-The reductions are built from three functions that need no import, and
-that take an operator in backticks: `fold` reduces a bag, and `scan` and
-`prescan` walk it in order.
+The reductions are built from four functions that need no import, and
+that take an operator in backticks: `fold` reduces a bag, `scan` and
+`prescan` walk it in order, and `fold_by` reduces it in order.  `fold_by`
+also takes any function `|acc| |x| ...` of the type it folds.
 
 ```mensura,ignore
 fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
+fold_by (unicode.join ", ") (|r| r.name) (|r| r.at) b
 ```
 
 See [Descriptive statistics](../transforming/statistics.md),

@@ -315,9 +315,9 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // `to_real` (an ordinary name again, like the aggregates) and adds
         // `cast`, whose bracketed head is never looked up but must not be
         // shadowed by a binding a reader would mistake for it.  ADR 0060
-        // adds `try`, and ADR 0057 `format` and `parse`.
-        const EXPR_BUILTINS: [&str; 9] = [
-            "cast", "format", "parse", "fold", "map", "scan", "prescan", "desc", "try",
+        // adds `try`, ADR 0057 `format` and `parse`, and ADR 0069 `fold_by`.
+        const EXPR_BUILTINS: [&str; 10] = [
+            "cast", "format", "parse", "fold", "map", "scan", "prescan", "fold_by", "desc", "try",
         ];
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(

@@ -588,7 +588,7 @@ mod tests {
         Sources::new()
             .with("readings", readings)
             .with("machines", machines)
-            .with_ambient(ambient_with_modules(&["bag", "series"]))
+            .with_ambient(ambient_with_modules(&["bag", "series", "unicode"]))
     }
 
     /// The ambient a program gets from `import bag` (ADR 0031, Decision 8).
@@ -2832,6 +2832,127 @@ mod tests {
         )
         .expect_err("the coarsening cleared the fact");
         assert!(errs[0].message.contains("needs completeness"));
+    }
+
+    /// `fold_by` (ADR 0069) is a reducer: one total value per group, the
+    /// reducing shape, at a table operator or at a function, and the key
+    /// demoted out of the key is tie-free with no claim.
+    #[test]
+    fn fold_by_reduces_in_the_keys_order() {
+        let s = sample_sources();
+        for body in [
+            "fold_by (unicode.join \", \") (|r| format \"{}\" r.ts) (|r| r.ts) b",
+            "fold_by (unicode.join \", \") (|r| format \"{}\" r.ts) (|r| desc r.ts) b",
+            "fold_by (|acc| |x| 0.5 * acc + 0.5 * x) (|r| r.temperature) (|r| r.ts) b",
+            "fold_by `:>` (|r| r.temperature) (|r| r.ts) b",
+            "fold_by `+` (|r| r.temperature) (|r| r.ts) b",
+        ] {
+            let t = table_of(
+                pipe_ty(
+                    &s,
+                    &format!(
+                        "readings |> promote machine |> demote ts |> assume {{ complete }} \
+                         |> map_bags |k, b| (.x = {body})"
+                    ),
+                )
+                .unwrap_or_else(|e| panic!("{body}: {e:?}")),
+            );
+            assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons, "{body}");
+            assert!(t.qualifiers.totality.is_total("x"), "{body}");
+        }
+    }
+
+    /// `dense` fills only a single `fold` from its identity; a `fold_by`
+    /// column is optional on a filled row, at `+` too (ADR 0069 decision 4).
+    #[test]
+    fn dense_leaves_a_fold_by_column_optional() {
+        let s = windowed_sources(true);
+        let t = table_of(
+            pipe_ty(
+                &s,
+                "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+                 |> demote taken_at \
+                 |> closed \
+                 |> map_bags |k, b| (.n = #b, \
+                      .total = fold_by `+` (|r| r.temperature) (|r| r.taken_at) b) \
+                 |> dense w machines activated",
+            )
+            .expect("dense over a fold_by column"),
+        );
+        assert!(t.qualifiers.totality.is_total("n"));
+        assert!(t.qualifiers.totality.is_optional("total"));
+    }
+
+    #[test]
+    fn fold_by_rejections_name_their_rule() {
+        let s = sample_sources();
+        let fiber = "readings |> promote machine |> demote ts |> assume { complete } \
+                     |> map_bags |k, b| ";
+        for (body, needle) in [
+            // The combiner: curried, two arguments, returning exactly `T`.
+            (
+                "fold_by (|acc, x| acc + x) (|r| r.temperature) (|r| r.ts) b",
+                "takes one pair",
+            ),
+            (
+                "fold_by (|acc| acc) (|r| r.temperature) (|r| r.ts) b",
+                "takes two arguments",
+            ),
+            (
+                "fold_by (|acc| |x| 1) (|r| r.temperature) (|r| r.ts) b",
+                "must return the type it folds",
+            ),
+            (
+                "fold_by (|acc| |x| acc * x) (|r| r.temperature * meter) (|r| r.ts) b",
+                "must return the type it folds",
+            ),
+            (
+                "fold_by (|acc| |x| parse[real!] \"{}\" (format \"{}\" x)) \
+                 (|r| r.temperature) (|r| r.ts) b",
+                "may produce an invalid value",
+            ),
+            (
+                "fold_by `*` (|r| r.temperature * meter) (|r| r.ts) b",
+                "dimensionless",
+            ),
+            (
+                "fold_by (unicode.join \", \") (|r| r.temperature) (|r| r.ts) b",
+                "unicode.join",
+            ),
+            // The values entering the fold are total.
+            (
+                "fold_by `+` (|r| r.peak) (|r| r.ts) b",
+                "may produce a missing value",
+            ),
+            // The key: orderable, and tie-free.
+            (
+                "fold_by (unicode.join \", \") (|r| format \"{}\" r.ts) \
+                 (|r| format \"{}\" r.ts) b",
+                "orderable domain",
+            ),
+            (
+                "fold_by `+` (|r| r.temperature) (|r| r.temperature) b",
+                "may have ties",
+            ),
+            // A function combiner is `fold_by`'s alone.
+            (
+                "fold (|acc| |x| acc) (|v| v) b.temperature",
+                "an order with `fold_by`",
+            ),
+            (
+                "scan (|acc| |x| acc) (|r| r.temperature) (|r| r.ts) b",
+                "backticked combiner",
+            ),
+        ] {
+            assert_rejects(&s, &format!("{fiber}(.x = {body})"), needle);
+        }
+        // A reducer: completeness is demanded at every combiner.
+        assert_rejects(
+            &s,
+            "readings |> promote machine |> demote ts \
+             |> map_bags |k, b| (.x = fold_by `:>` (|r| r.temperature) (|r| r.ts) b)",
+            "needs completeness",
+        );
     }
 
     #[test]

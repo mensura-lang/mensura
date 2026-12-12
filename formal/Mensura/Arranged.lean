@@ -413,4 +413,123 @@ theorem scanFiber_exhaustive {N : Type _} [LinearOrder ω]
     simp only [List.length_map] at h
     exact this (List.eq_nil_iff_length_eq_zero.mpr h)
 
+/-! ## The ordered fold (ADR 0069)
+
+`fold_by` folds an arranged fiber left to right to one value.  The key fixes
+the order, so **no law on `op` is assumed anywhere in this section**: the
+combiner is an arbitrary function, as a surface lambda is.  The fold runs in
+the `Option` completion seeded with `none`, so the first element starts it and
+no identity is needed; an empty list folds to `none`, the empty group's
+absence. -/
+
+/-- Fold a list left to right with an arbitrary `op`, the first element
+starting the fold. -/
+def foldByList (op : α → α → α) (l : List α) : Option α :=
+  (l.map some).foldl (optionLift op) none
+
+/-- The fiber action of the ordered fold: arrange the fiber by the key, map
+each row with `f`, fold, and write one row for a present fiber. -/
+noncomputable def foldByFiber [LinearOrder ω] (key : K → Row H σ → ω)
+    (op : α → α → α) (f : K → Row H σ → α) (out : K → α → Row H σ)
+    (k : K) (m : Multiset (Row H σ)) : Multiset (Row H σ) :=
+  (foldByList op ((arrange (key k) m).map (f k))).elim 0 fun a => {out k a}
+
+/-- Once the accumulator holds a value, it keeps one. -/
+theorem foldl_optionLift_isSome (op : α → α → α) (l : List α) {acc : Option α}
+    (h : acc.isSome) : ((l.map some).foldl (optionLift op) acc).isSome := by
+  induction l generalizing acc with
+  | nil => simpa using h
+  | cons a t ih =>
+    apply ih
+    cases acc <;> simp_all [optionLift]
+
+/-- **Presence**: a non-empty list folds to a value, so the surface result is
+total on a group, which is never empty. -/
+theorem foldByList_isSome (op : α → α → α) {l : List α} (hl : l ≠ []) :
+    (foldByList op l).isSome := by
+  obtain ⟨a, t, rfl⟩ := List.exists_cons_of_ne_nil hl
+  exact foldl_optionLift_isSome op t (acc := some a) rfl
+
+/-- **Agreement with the scan**: the ordered fold is the last entry of the
+inclusive scan over the same list, in the same `Option` completion.  No law. -/
+theorem foldByList_eq_getLast_scanl (op : α → α → α) (l : List α)
+    (hne : (l.map some).scanl (optionLift op) none ≠ []) :
+    ((l.map some).scanl (optionLift op) none).getLast hne = foldByList op l := by
+  rw [List.getLast_scanl]
+  rfl
+
+/-- **Agreement with `fold`**: at a commutative, associative `op` the ordered
+fold of any list is the bag's `foldBagOpt`, so the order is invisible and no
+injectivity is needed. -/
+theorem foldByList_eq_foldBagOpt (op : α → α → α) [Std.Commutative op]
+    [Std.Associative op] (l : List α) :
+    foldByList op l = foldBagOpt op (l : Multiset α) := by
+  unfold foldByList foldBagOpt foldBag
+  rw [Multiset.map_coe, Multiset.coe_fold_l]
+
+/-- The fiber form of the agreement with `fold`: folding the arranged, mapped
+fiber is folding the mapped bag. -/
+theorem foldByList_arrange_eq_foldBagOpt [LinearOrder ω] {β : Type _}
+    (key : β → ω) (op : α → α → α) [Std.Commutative op] [Std.Associative op]
+    (f : β → α) (m : Multiset β) :
+    foldByList op ((arrange key m).map f) = foldBagOpt op (m.map f) := by
+  rw [foldByList_eq_foldBagOpt, ← Multiset.map_coe, arrange_coe]
+
+/-- **Determinism**: under a key injective on the fiber, every arrangement a
+reader exhibits folds to the same value as the canonical one.  No law on
+`op`: the order, not an algebraic identity, is what fixes the result. -/
+theorem foldByList_eq_of_isArrangement [LinearOrder ω] {β : Type _}
+    (key : β → ω) (op : α → α → α) (f : β → α) {m : Multiset β}
+    (hinj : Set.InjOn key {a | a ∈ m}) {l : List β}
+    (h : IsArrangement key m l) :
+    foldByList op ((arrange key m).map f) = foldByList op (l.map f) := by
+  rw [arrange_eq_of_injOn key hinj h]
+
+/-- The table form of determinism: under `KeyInjOn`, each fiber's result is
+the fold along any arrangement of it. -/
+theorem foldByFiber_eq_of_isArrangement [LinearOrder ω]
+    (key : K → Row H σ → ω) (op : α → α → α) (f : K → Row H σ → α)
+    (out : K → α → Row H σ) {T : Table K H σ} (hT : KeyInjOn key T) (k : K)
+    {l : List (Row H σ)} (h : IsArrangement (key k) (T.rows k) l) :
+    foldByFiber key op f out k (T.rows k) =
+      (foldByList op (l.map (f k))).elim 0 fun a => {out k a} := by
+  unfold foldByFiber
+  rw [foldByList_eq_of_isArrangement (key k) op (f k) (hT k) h]
+
+/-- The ordered fold never fabricates a row for an absent key. -/
+theorem foldByFiber_strict [LinearOrder ω] (key : K → Row H σ → ω)
+    (op : α → α → α) (f : K → Row H σ → α) (out : K → α → Row H σ) :
+    Strict (foldByFiber key op f out) := by
+  intro k
+  have h : arrange (key k) (0 : Multiset (Row H σ)) = [] :=
+    List.length_eq_zero_iff.mp (by simp)
+  simp [foldByFiber, h, foldByList]
+
+/-- **The ordered fold is split-safe**, for an arbitrary `op`: it is a strict
+`fiberMap`, and a split never tears the fiber it arranges. -/
+theorem foldByFiber_splitSafe [LinearOrder ω] (key : K → Row H σ → ω)
+    (op : α → α → α) (f : K → Row H σ → α) (out : K → α → Row H σ) :
+    SplitSafe (fiberMap (foldByFiber key op f out)) :=
+  fiberMap_splitSafe (foldByFiber_strict key op f out)
+
+/-- The ordered fold preserves the rectangle: a present fiber folds to exactly
+one row (`foldByList_isSome`). -/
+theorem foldByFiber_exhaustive {N : Type _} [LinearOrder ω]
+    (key : K × N → Row H σ → ω) (op : α → α → α)
+    (f : K × N → Row H σ → α) (out : K × N → α → Row H σ)
+    {T : Table (K × N) H σ} (hT : Exhaustive T) :
+    Exhaustive (fiberMap (foldByFiber key op f out) T) := by
+  refine fiberMap_exhaustive (foldByFiber_strict key op f out) ?_ hT
+  intro p m hm
+  have hlen : (arrange (key p) m).length = Multiset.card m := arrange_length _ _
+  have hpos : 0 < Multiset.card m := Multiset.card_pos.mpr hm
+  have hne : (arrange (key p) m).map (f p) ≠ [] := by
+    intro h
+    rw [List.map_eq_nil_iff] at h
+    rw [h] at hlen
+    simp at hlen
+    omega
+  obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp (foldByList_isSome op hne)
+  simp [foldByFiber, ha]
+
 end Mensura
