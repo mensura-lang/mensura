@@ -4,8 +4,12 @@
 
 Accepted.  Implemented so far: the scalar grammar shared by the lexer,
 the decoder, and command-line arguments (the first half of step 1), and
-`format` with the anonymous placeholder; `parse` and the named form
-remain.  The implementation settles points this ADR leaves open: a
+`format` and `parse` with the anonymous placeholder (all of step 1);
+the named form remains.  Amended by
+`0068-dot-edge-reals-and-scalar-parse.md`: reals may start or end with
+their dot (decision 4), each spec's reading language and a `{:,}` spec
+(decision 5), and the templates `parse` rejects (decision 1).  The
+implementation settles points this ADR leaves open: a
 template needs a placeholder; specs do not combine (`{:+.2f}` is
 rejected); `N` has at most three digits; `{:0N}` and `{:N}` write every
 digit of a value wider than `N`, so `format` never fails; a `.Nf` or

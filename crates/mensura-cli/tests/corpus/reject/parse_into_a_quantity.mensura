@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): `parse` does not read a quantity; read a
+// `real` and multiply it by its unit (ADR 0057, decision 7).
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr { depth: text }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.d = parse[length[real]!] "{} m" r.depth !! missing)
+}

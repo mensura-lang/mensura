@@ -1,0 +1,36 @@
+// Accepted: `parse[T!]` with one anonymous placeholder (ADR 0068).  The
+// bracket names the result type with its `!`, an optional text gives a
+// `T?!`, an enum is read by name, and reals may start or end with their dot.
+
+enum Grade ordered { "low" "mid" "high" }
+
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr {
+    count: text
+    level: text
+    taken: text
+    stamp: text
+    grade: text?
+    note: text
+  }
+}
+
+view parsed {
+  readings
+    |> flat_map |k, r| (
+         .count = parse[int!] "{:,}" r.count !! 0,
+         .level = parse[real!] "{} m" r.level !! .5,
+         .meters = (parse[real!] "{}" r.level !! 0.) * meter,
+         .taken = parse[date!] "{:%d/%m/%Y}" r.taken !! missing,
+         .stamp = parse[instant!] "{:%Y-%m-%d %H:%M%z}" r.stamp !! missing,
+         .grade = parse[Grade!] "{}" r.grade !! missing,
+         .tag = (r.note |> parse[text!] "tag-{}") !! "untagged",
+         .flag = parse[bool!] "{}" r.note !! false,
+         .bad = parse[int!] "{}" r.note is invalid
+       )
+}

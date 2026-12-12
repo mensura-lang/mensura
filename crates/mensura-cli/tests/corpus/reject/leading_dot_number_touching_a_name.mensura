@@ -1,0 +1,15 @@
+// Rejected at lex: a number written with a leading dot must not touch the
+// name before it, so `r.5` is not silently `r` applied to `0.5`
+// (ADR 0068, decision 1).
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr { level: real }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.x = r.5)
+}

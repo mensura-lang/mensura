@@ -64,9 +64,14 @@ discrete `int` (a tick, a bucket) or an `enum` (a category).
 ## Writing numbers
 
 The spelling of a number literal decides its type.  Digits alone are an
-`int`: `42`.  A fraction, an exponent, or both make a `real`: `3.14`, `1e5`,
-`1.5e-3`.  A number has no leading zero, so `007` is rejected, and a sign is
-the negation operator applied to the literal.
+`int`: `42`.  A dot, an exponent, or both make a `real`: `3.14`, `1e5`,
+`1.5e-3`.  The dot may also start or end the number, so `.5` is `0.5` and
+`5.` is `5.0`.  A number has no leading zero, so `007` is rejected, and a
+sign is the negation operator applied to the literal.
+
+A dot right after a name is still a field access, so `r.x` reads a field and
+`r.5` is an error; write `0.5`, or leave a space.  Likewise `5.x` reads the
+field `x` of `5`, which is an error too.
 
 ## Reals are finite
 

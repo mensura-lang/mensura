@@ -1,0 +1,15 @@
+// Rejected at resolve (typing): a `real` read by `{}` takes a trailing
+// dot, so the literal `.` after it could never match and `parse` could not
+// read back what `format` writes (ADR 0068, decision 3).
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr { level: text }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.x = parse[real!] "level {}." r.level !! missing)
+}

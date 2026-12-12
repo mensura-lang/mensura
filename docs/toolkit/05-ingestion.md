@@ -65,7 +65,10 @@ The rules, all derived from the schema:
   the lexer and command-line arguments use.  The grammar is
   `mensura_syntax::scalar`; `mensura_runtime::scalar::parse_scalar`
   dispatches it by column type, and is also what the batch loader reads
-  each cell with.
+  each cell with.  A `real` sent as a string may start or end with its
+  dot (`".5"`, `"5."`,
+  `docs/decisions/0068-dot-edge-reals-and-scalar-parse.md`); a JSON
+  number keeps JSON's own grammar.
 - **Text is NFC**
   (`docs/decisions/0054-nfc-strings.md`).  Every `text` value, and
   every value naming an `enum` variant, is converted to NFC (the

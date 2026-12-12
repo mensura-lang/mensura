@@ -77,12 +77,18 @@ A cell holds a value the way a program writes it, without the quotes:
 |---|---|
 | `text`, an enum | `operational` |
 | `int` | `42`, `-7` |
-| `real` | `0.82`, `3`, `1.5e-3` |
+| `real` | `0.82`, `.82`, `3`, `3.`, `1.5e-3` |
 | `bool` | `true`, `false` |
 | `date` | `2026-01-05` |
 | `instant` | `2026-01-05T08:30:00Z` |
 
 Spaces around a cell are ignored, and an empty cell is a missing value.
+
+A cell written another way, such as `12,500` with a thousands separator or
+`05/01/2026` with the day first, does not load into an `int` or a `date`.
+Declare that field `text` and read it in a view with
+[`parse`](../transforming/parse.md), which says exactly which spelling it
+expects and marks every cell that does not match.
 
 ## Quantities and their units
 

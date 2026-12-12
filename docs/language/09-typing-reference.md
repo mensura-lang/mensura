@@ -401,7 +401,7 @@ a missing or inapplicable mode (the diagnostic lists the valid
 ones), a dimensioned operand or target (multiply or divide by a unit), a
 `text` operand or target (text is format and parse, not a cast),
 `bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
-Brackets are accepted on `cast` alone.  At evaluation, `round` is ties
+Brackets are accepted on `cast` and `parse` alone.  At evaluation, `round` is ties
 away from zero, `round_even` ties to even, and a rounded value outside
 the `int` range is unrepresentable (section 5.6); `exact` yields the failed value
 for any value that is not a whole, representable `int`.
@@ -419,6 +419,24 @@ Gamma |- format t e : text[m, f]
 `T` is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.  A
 bag, a row, a quantity, a template that is not a literal, and a spec that
 does not fit `T` are type errors.
+
+Text is read with `parse` (ADR 0057 decision 2, ADR 0068), whose
+bracket names the result type with its `!` (`06-expressions.md`,
+"Values from text"):
+
+```
+Gamma |- s : text[m, f]    spec(t) fits T    t readable as T
+------------------------------------------------------------- (Parse)
+Gamma |- parse[T!] t s : T[m, failing]
+```
+
+`T` ranges as for `format`.  `t readable as T` is ADR 0068 decision 3:
+no literal after the placeholder that its value could continue, and an
+`instant` pattern that names the instant.  A bracket without `!`, with
+`?`, with more than one entry, or naming a quantity or an unknown type,
+a template that is not a literal, and an `s` that is not a single
+`text` are type errors.  The result's `!` holds whatever `f` was: a
+text outside the template's language is the failed value.
 
 ### 5.4  Bag reduction: many to one
 

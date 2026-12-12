@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mensura_syntax::{BinOp, Expr, ExprKind, Marker, Presence, UnOp, flatten_app};
+use mensura_types::ColumnType;
 
 use crate::temporal;
 use crate::value::Value;
@@ -191,6 +192,28 @@ pub(super) fn eval_mapped(
     Ok(out)
 }
 
+/// The result type of a lowered `parse` bracket: a scalar type's name, or
+/// an enum's name followed by `ordered` or `unordered` and its variants.
+fn parse_target(targs: &[mensura_syntax::TypeExpr]) -> Option<ColumnType> {
+    let mut names = targs.iter().map(|t| t.named().map(|n| n.name.as_str()));
+    let ty = match names.next()?? {
+        "int" => ColumnType::Int,
+        "real" => ColumnType::Real,
+        "bool" => ColumnType::Bool,
+        "date" => ColumnType::Date,
+        "instant" => ColumnType::Instant,
+        "text" => ColumnType::Text,
+        name => ColumnType::Enum {
+            name: name.to_string(),
+            ordered: names.next()?? == "ordered",
+            variants: names
+                .map(|v| v.map(str::to_string))
+                .collect::<Option<_>>()?,
+        },
+    };
+    Some(ty)
+}
+
 /// The value-level builtins: the reduction primitives `fold` and `map`, and
 /// `cast` (`x |> op` and `op x` converge here, ADR 0018).  The derived
 /// reductions are gone from here: `bag.sum` and friends beta-reduce to a
@@ -211,6 +234,28 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             )),
             _ => internal("`cast` applied to a record"),
         };
+    }
+    // `parse[T!] t s` (ADR 0068): the bracket names the type, lowered with
+    // an enum's variants when `T` is one.
+    if let ExprKind::TypeApp {
+        head: h,
+        args: targs,
+    } = &head.kind
+        && h.name == "parse"
+    {
+        let [template, text] = args else {
+            return internal("`parse` expects a template and a text");
+        };
+        let ExprKind::Str(template) = &template.kind else {
+            return internal("`parse` with a template that is not a literal");
+        };
+        let Some(target) = parse_target(targs) else {
+            return internal("`parse` with a bracket the checker should have rejected");
+        };
+        let text = eval_value(scope, text)?;
+        return Ok(RtVal::V(crate::scalar::parse_value(
+            template, &target, text,
+        )?));
     }
     let ExprKind::Name(name) = &head.kind else {
         return internal("application of a non-name");

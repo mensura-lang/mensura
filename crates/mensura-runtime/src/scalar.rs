@@ -96,6 +96,71 @@ pub fn format_value(template: &str, value: Value) -> Result<Value, String> {
     Ok(Value::Text(t.fill(&text)))
 }
 
+/// `parse[T!] template text` (ADR 0057 decision 2, ADR 0068): the value of
+/// type `ty` the text holds in the template, or the failed value when the
+/// text is outside the template's language.  A missing, failed, or
+/// unrepresentable text passes through as it is.  `Err` only for a template
+/// or a type the checker should have rejected.
+pub fn parse_value(template: &str, ty: &ColumnType, text: Value) -> Result<Value, String> {
+    use mensura_syntax::formatting::{Kind, Spec, Template};
+    let s = match text {
+        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return Ok(text),
+        Value::Text(s) => s,
+        _ => return Err("`parse` of a value that is not a text".into()),
+    };
+    let kind = match ty {
+        ColumnType::Int => Kind::Int,
+        ColumnType::Real => Kind::Real,
+        ColumnType::Bool => Kind::Bool,
+        ColumnType::Date => Kind::Date,
+        ColumnType::Instant => Kind::Instant,
+        ColumnType::Text => Kind::Text,
+        ColumnType::Enum { .. } => Kind::Enum,
+        ColumnType::Quantity(_) => return Err("`parse` into a quantity".into()),
+    };
+    let t = Template::parse(template)?;
+    let spec = Spec::parse(t.spec.as_deref(), kind)?;
+    let read = match ty {
+        ColumnType::Int => t
+            .extract(&s, kind, |x| spec.read_int(x).is_some())
+            .and_then(|x| spec.read_int(x))
+            .map(Value::Int),
+        ColumnType::Real => t
+            .extract(&s, kind, |x| spec.read_real(x).is_some())
+            .and_then(|x| spec.read_real(x))
+            .map(Value::Real),
+        ColumnType::Bool => t
+            .extract(&s, kind, |x| parse_bool(x).is_some())
+            .and_then(parse_bool)
+            .map(Value::Bool),
+        ColumnType::Date => t
+            .extract(&s, kind, |x| spec.read_date(x).is_some())
+            .and_then(|x| spec.read_date(x))
+            .map(Value::Date),
+        ColumnType::Instant => t
+            .extract(&s, kind, |x| spec.read_instant(x).is_some())
+            .and_then(|x| spec.read_instant(x))
+            .map(Value::Instant),
+        ColumnType::Text => t
+            .extract(&s, kind, |_| true)
+            .map(|x| Value::Text(unicode::to_nfc(x))),
+        ColumnType::Enum {
+            variants, ordered, ..
+        } => t.extract(&s, kind, |_| true).and_then(|x| {
+            let x = unicode::to_nfc(x);
+            if !variants.contains(&x) {
+                None
+            } else if *ordered {
+                crate::value::OrderedEnum::new(variants.clone().into(), &x).map(Value::OrderedEnum)
+            } else {
+                Some(Value::Enum(x))
+            }
+        }),
+        ColumnType::Quantity(_) => None,
+    };
+    Ok(read.unwrap_or(Value::Invalid))
+}
+
 /// A text as the language holds it: free of code points unassigned in the
 /// pinned Unicode version, and in NFC (ADR 0054).  Normalizing is not an
 /// error: texts that differ only in normalization read as the same value.
@@ -194,6 +259,181 @@ mod tests {
                 Ok(expected),
                 "{template} {value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn parse_reads_each_type_in_its_template() {
+        let t = |s: &str| Value::Text(s.into());
+        let date = |s: &str| Value::Date(s.into());
+        for (template, ty, text, expected) in [
+            ("{}", ColumnType::Int, "-7", Value::Int(-7)),
+            ("#{:03}", ColumnType::Int, "#007", Value::Int(7)),
+            (
+                "{:,} units",
+                ColumnType::Int,
+                "5,350,380 units",
+                Value::Int(5_350_380),
+            ),
+            ("{}", ColumnType::Real, ".5", Value::Real(0.5)),
+            ("{}", ColumnType::Real, "-5.", Value::Real(-5.0)),
+            ("{} USD", ColumnType::Real, "1.50 USD", Value::Real(1.5)),
+            ("{:.2f}%", ColumnType::Real, "12.35%", Value::Real(12.35)),
+            ("{:,}", ColumnType::Real, "1,234.5", Value::Real(1234.5)),
+            ("{:,}", ColumnType::Int, "5350380", Value::Int(5_350_380)),
+            ("{}", ColumnType::Bool, "true", Value::Bool(true)),
+            (
+                "{:%d/%m/%Y}",
+                ColumnType::Date,
+                "07/03/2026",
+                date("2026-03-07"),
+            ),
+            (
+                "on {}",
+                ColumnType::Date,
+                "on 2026-03-07",
+                date("2026-03-07"),
+            ),
+            (
+                "{:%Y-%m-%d %H:%M%z}",
+                ColumnType::Instant,
+                "2026-07-31 10:07+02:00",
+                Value::Instant("2026-07-31T08:07:00.000Z".into()),
+            ),
+            ("id-{}", ColumnType::Text, "id-a7", t("a7")),
+            (
+                "[{}]",
+                status(),
+                "[cafe\u{301}]",
+                Value::Enum("caf\u{e9}".into()),
+            ),
+            // The markers pass through.
+            ("{}", ColumnType::Int, "", Value::Invalid),
+        ] {
+            assert_eq!(
+                parse_value(template, &ty, t(text)),
+                Ok(expected),
+                "{template} {text:?}"
+            );
+        }
+        for marker in [Value::Missing, Value::Invalid] {
+            assert_eq!(
+                parse_value("{}", &ColumnType::Int, marker.clone()),
+                Ok(marker)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_fails_on_a_text_outside_the_template() {
+        for (template, ty, text) in [
+            ("{}", ColumnType::Int, "3.0"),
+            ("{}", ColumnType::Int, " 3"),
+            ("{}", ColumnType::Int, "9223372036854775808"),
+            ("{} km", ColumnType::Int, "3 mi"),
+            ("{:03}", ColumnType::Int, "0123"),
+            ("{:,}", ColumnType::Int, "5,35,380"),
+            ("{}", ColumnType::Real, "1,5"),
+            ("{}", ColumnType::Real, "."),
+            ("{}", ColumnType::Real, "1e400"),
+            ("{}e5", ColumnType::Real, "1e5"),
+            ("{:.2f}", ColumnType::Real, "1.5"),
+            ("{}", ColumnType::Bool, "True"),
+            ("{:%d/%m/%Y}", ColumnType::Date, "30/02/2026"),
+            ("{}", ColumnType::Instant, "2026-07-31T10:07:31"),
+            ("[{}]", status(), "[sideways]"),
+            ("{} km", ColumnType::Text, "3 km km"),
+        ] {
+            assert_eq!(
+                parse_value(template, &ty, Value::Text(text.into())),
+                Ok(Value::Invalid),
+                "{template} {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_reads_back_what_a_lossless_format_writes() {
+        // ADR 0057 decision 6, second law, over each lossless spec.
+        let cases: Vec<(&str, ColumnType, Vec<Value>)> = vec![
+            (
+                "{}",
+                ColumnType::Int,
+                vec![Value::Int(0), Value::Int(-7), Value::Int(i64::MIN)],
+            ),
+            (
+                "{:+}",
+                ColumnType::Int,
+                vec![Value::Int(0), Value::Int(5), Value::Int(-5)],
+            ),
+            (
+                "({:5})",
+                ColumnType::Int,
+                vec![Value::Int(42), Value::Int(-123_456)],
+            ),
+            (
+                "{:03}",
+                ColumnType::Int,
+                vec![Value::Int(0), Value::Int(-7), Value::Int(12345)],
+            ),
+            (
+                "{:,}",
+                ColumnType::Int,
+                vec![Value::Int(999), Value::Int(-1_234_567)],
+            ),
+            (
+                "{} m",
+                ColumnType::Real,
+                vec![
+                    Value::Real(0.1),
+                    Value::Real(-300.0),
+                    Value::Real(1.5e-7),
+                    Value::Real(f64::MAX),
+                ],
+            ),
+            (
+                "{:+}",
+                ColumnType::Real,
+                vec![Value::Real(0.5), Value::Real(-2.5e30)],
+            ),
+            (
+                "{:8}",
+                ColumnType::Real,
+                vec![Value::Real(1.25), Value::Real(1e21)],
+            ),
+            (
+                "{:,}",
+                ColumnType::Real,
+                vec![Value::Real(1234.5), Value::Real(1e-7), Value::Real(1e21)],
+            ),
+            ("{}", ColumnType::Bool, vec![Value::Bool(false)]),
+            (
+                "{:%-d %B %Y}",
+                ColumnType::Date,
+                vec![
+                    Value::Date("2026-03-07".into()),
+                    Value::Date("2026-12-31".into()),
+                ],
+            ),
+            (
+                "{:%d/%m/%Y %H:%M:%S.%L%z}",
+                ColumnType::Instant,
+                vec![Value::Instant("2026-07-31T08:07:31.221Z".into())],
+            ),
+            // A text holding the literal after it ends there, so this law
+            // holds for texts without it (ADR 0057 decision 1).
+            ("<{}>", ColumnType::Text, vec![Value::Text("a < b".into())]),
+            ("{}", status(), vec![Value::Enum("ok".into())]),
+        ];
+        for (template, ty, values) in cases {
+            for v in values {
+                let text = format_value(template, v.clone()).expect("formats");
+                assert_eq!(
+                    parse_value(template, &ty, text.clone()),
+                    Ok(v),
+                    "{template} {text:?}"
+                );
+            }
         }
     }
 

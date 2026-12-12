@@ -152,6 +152,8 @@ impl<'a> Lexer<'a> {
                 ident
             } else if c.is_ascii_digit() {
                 self.lex_number()?
+            } else if c == '.' && self.peek2().is_some_and(|d| d.is_ascii_digit()) {
+                self.lex_leading_dot_number()?
             } else if c == '"' {
                 self.lex_string()?
             } else if c == '`' {
@@ -209,12 +211,24 @@ impl<'a> Lexer<'a> {
         use crate::scalar::{self, NumberKind};
 
         // The shared number grammar, unsigned: a program writes the sign as
-        // negation (ADR 0057 decision 4).  A fraction or an exponent makes a
-        // float, but only when its digits follow: `1.0` and `1e5` are
-        // floats, and the dot in `input.id` stays a separate `Dot` token.
+        // negation (ADR 0057 decision 4).  A dot or an exponent makes a
+        // float: `1.0`, `1.`, `.5`, and `1e5`.  An `e` counts only when its
+        // digits follow, so `1em` is `1` and a name.
         let start = self.pos;
-        let (len, kind) = scalar::scan_number(&self.src[start..])
-            .expect("lex_number is entered on an ASCII digit");
+        let (mut len, mut kind) = scalar::scan_number(&self.src[start..])
+            .expect("lex_number is entered on a digit, or a dot and a digit");
+        // A trailing dot followed by a name or another dot is given back
+        // (ADR 0068 decision 1), so `5.field` stays member access and `5...`
+        // a spread, as before dot-edge reals.
+        if self.src[start..start + len].ends_with('.')
+            && self.src[start + len..]
+                .chars()
+                .next()
+                .is_some_and(|c| c == '.' || c == '_' || c.is_xid_start())
+        {
+            len -= 1;
+            kind = NumberKind::Int;
+        }
         self.pos += len;
         if self.peek().is_some_and(|c| c.is_ascii_digit()) {
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
@@ -236,6 +250,32 @@ impl<'a> Lexer<'a> {
                 .map(TokenKind::Int)
                 .map_err(|_| LexError::new("integer literal is too large for an `int`", span)),
         }
+    }
+
+    /// A number written with a leading dot, `.5` (ADR 0068 decision 1).  It
+    /// must not touch what precedes it: `r.5` would otherwise read as `r`
+    /// applied to `0.5`, where a field name was surely meant.
+    fn lex_leading_dot_number(&mut self) -> Result<TokenKind, LexError> {
+        let start = self.pos;
+        let touches = self.src[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|p| p.is_xid_continue() || matches!(p, ')' | ']' | '}' | '"' | '`'));
+        if touches {
+            let end = start
+                + 1
+                + self.src[start + 1..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .count();
+            return Err(LexError::new(
+                "a field name starts with a letter or `_`; a number that \
+                 starts with `.` must not touch what comes before it (write \
+                 `0.5`, or leave a space)",
+                Span::new(start, end),
+            ));
+        }
+        self.lex_number()
     }
 
     fn lex_string(&mut self) -> Result<TokenKind, LexError> {
@@ -510,6 +550,59 @@ mod tests {
                 "1em",
                 vec![TokenKind::Int(1), TokenKind::Ident("em".into())],
             ),
+            // A dot may start or end a real.
+            (".5", vec![TokenKind::Float(0.5)]),
+            ("5.", vec![TokenKind::Float(5.0)]),
+            ("5.e3", vec![TokenKind::Float(5000.0)]),
+            (".5e-1", vec![TokenKind::Float(0.05)]),
+            ("-.5", vec![TokenKind::Minus, TokenKind::Float(0.5)]),
+            (
+                "(.5)",
+                vec![TokenKind::LParen, TokenKind::Float(0.5), TokenKind::RParen],
+            ),
+            ("5.)", vec![TokenKind::Float(5.0), TokenKind::RParen]),
+            (
+                "f .5",
+                vec![TokenKind::Ident("f".into()), TokenKind::Float(0.5)],
+            ),
+            (
+                "1 +.5",
+                vec![TokenKind::Int(1), TokenKind::Plus, TokenKind::Float(0.5)],
+            ),
+            // A trailing dot followed by a name or a dot is not the number's.
+            (
+                "5.em",
+                vec![
+                    TokenKind::Int(5),
+                    TokenKind::Dot,
+                    TokenKind::Ident("em".into()),
+                ],
+            ),
+            (
+                "5._x",
+                vec![
+                    TokenKind::Int(5),
+                    TokenKind::Dot,
+                    TokenKind::Ident("_x".into()),
+                ],
+            ),
+            (
+                "5...r",
+                vec![
+                    TokenKind::Int(5),
+                    TokenKind::Ellipsis,
+                    TokenKind::Ident("r".into()),
+                ],
+            ),
+            (
+                "(...r)",
+                vec![
+                    TokenKind::LParen,
+                    TokenKind::Ellipsis,
+                    TokenKind::Ident("r".into()),
+                    TokenKind::RParen,
+                ],
+            ),
         ] {
             assert_eq!(kinds(src), expected, "{src}");
         }
@@ -522,6 +615,13 @@ mod tests {
             ("01.5", "no leading zero"),
             ("9223372036854775808", "too large for an `int`"),
             ("1e400", "too large for a `real`"),
+            ("00.5", "no leading zero"),
+            // A leading-dot number touching what precedes it.
+            ("r.5", "must not touch"),
+            ("x.0", "must not touch"),
+            ("1.5.5", "must not touch"),
+            ("(a).5", "must not touch"),
+            ("\"a\".5", "must not touch"),
             // Reserved for the toolchain's own names.
             ("let __sqrt { 1 }", "reserved for the toolchain"),
             ("__", "reserved for the toolchain"),

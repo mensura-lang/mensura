@@ -124,9 +124,14 @@ binding or by the header:
 - `unit` on a field that is not a quantity is an error.
 
 **Not yet implemented.**  A column `template`, which is a
-one-placeholder `parse` template and waits for templates
+one-placeholder `parse` template
 (`docs/decisions/0057-format-and-parse.md`).  A binding that carries
-one is rejected.
+one is rejected.  Until a second use asks for it
+(`docs/decisions/0068-dot-edge-reals-and-scalar-parse.md`, decision 4),
+a column whose cells need a spec, such as grouped digits (`5,350,380`)
+or a day-first date, is declared `text` and read in a view:
+`.amount = parse[int!] "{:,}" r.amount`, discharging the failed value
+with `!!` or testing it with `is invalid`.
 
 ## Reading a file
 
@@ -142,7 +147,8 @@ one is rejected.
   missing, quoted or not.
 - Any other cell is read by the scalar grammar for the field's type,
   the grammar a literal, a JSON string, and a `mensura floor` argument
-  share.  A quantity is a `real` in its column's unit.
+  share, so a `real` may start or end with its dot (`.5`, `5.`).  A
+  quantity is a `real` in its column's unit.
 
 ## What the loader checks
 

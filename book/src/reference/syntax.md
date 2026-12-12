@@ -128,7 +128,7 @@ See [Views](../transforming/views.md),
 
 | Expression | Form |
 |---|---|
-| number, text | `1`, `2.5`, `"text"` |
+| number, text | `1`, `2.5`, `.5`, `5.`, `1e-3`, `"text"` |
 | record | `(.a = x, .b = y)` |
 | record that keeps a row's columns | `(...r, .a = x)` |
 | collection | `(x, y)`, and `()` when empty |
@@ -138,6 +138,7 @@ See [Views](../transforming/views.md),
 | rows in a bag | `#b` |
 | conversion | `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x` |
 | text of a value | `format "{:.2f}" x`, `format "{}" d`, `x \|> format "{:+}"` |
+| value from a text | `parse[int!] "{}" s`, `parse[date!] "{:%d/%m/%Y}" s`, `s \|> parse[real!] "{:,}"` |
 | missing or invalid value | `missing`, `invalid` |
 | block | `{ let a = x; expression }` |
 
@@ -147,11 +148,15 @@ The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 A `format` template is a text literal with one placeholder, `{}` for
 the plain text of the value or `{:spec}`, and `{{` and `}}` for braces.
 The specs are `{:+}` (always a sign), `{:N}` (padded to `N` characters),
-and `{:0N}` (zeros up to `N` digits, `int` only) for numbers; `{:.Nf}`
-and `{:.Ne}` (`N` decimals, fixed or scientific) for `real`; and a
-pattern of `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B`
-(and `%-m`, `%-d`, `%-H` without a leading zero) for `date` and
-`instant`, as in `{:%d/%m/%Y}`.
+`{:,}` (digits in comma groups of three), and `{:0N}` (zeros up to `N`
+digits, `int` only) for numbers; `{:.Nf}` and `{:.Ne}` (`N` decimals,
+fixed or scientific) for `real`; and a pattern of `%Y`, `%m`, `%d`,
+`%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B` (and `%-m`, `%-d`, `%-H`
+without a leading zero) for `date` and `instant`, as in `{:%d/%m/%Y}`.
+`parse[T!]` takes the same templates and reads what `format` writes with
+each spec (`{:,}` also reads a number with no comma); its bracket names
+the type, `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
+always with `!`, and a text that does not match is an invalid value.
 
 Operators, from the loosest to the tightest:
 
