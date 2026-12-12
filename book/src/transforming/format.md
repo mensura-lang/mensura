@@ -33,12 +33,13 @@ data file holds:
 | `bool` | `true` or `false` |
 | `date` | `2026-07-31` |
 | `instant` | `2026-07-31T08:07:31.221Z`, always in UTC |
+| `datetime` | `2026-07-31T10:07:31.221`, with no offset |
 | `text`, enum | the text itself |
 
 ## Specs
 
-A spec after a colon, `{:spec}`, changes how a number, a date, or an
-instant is written.  Text, enums, and `bool` take none.
+A spec after a colon, `{:spec}`, changes how a number, a date, a clock
+reading, or an instant is written.  Text, enums, and `bool` take none.
 
 | spec | for | writes | example |
 | --- | --- | --- | --- |
@@ -48,7 +49,7 @@ instant is written.  Text, enums, and `bool` take none.
 | `{:.Nf}` | `real` | exactly `N` decimals | `{:.2f}` of `1.23456` is `1.23` |
 | `{:.Ne}` | `real` | scientific, `N` decimals, a signed exponent | `{:.2e}` of `12345.678` is `1.23e+4` |
 | `{:,}` | `int`, `real` | the whole digits in comma groups of three | `{:,}` of `5350380` is `5,350,380` |
-| a pattern | `date`, `instant` | the directives below | `{:%d/%m/%Y}` |
+| a pattern | `date`, `datetime`, `instant` | the directives below | `{:%d/%m/%Y}` |
 
 A width or a zero padding never cuts a value short: `{:02}` of `12345` is
 `12345`.  `N` has at most three digits.  An `int` takes no decimals; write
@@ -68,6 +69,7 @@ is a little below `2.675`.  A result that rounds to zero has no sign:
 | directive | writes |
 | --- | --- |
 | `%Y` | the four-digit year |
+| `%y` | the last two digits of the year |
 | `%m`, `%d` | the month and the day, two digits |
 | `%-m`, `%-d` | the month and the day, no leading zero |
 | `%H`, `%M`, `%S` | the hour, minute, and second, two digits |
@@ -76,9 +78,17 @@ is a little below `2.675`.  A result that rounds to zero has no sign:
 | `%z` | the offset from UTC, always `Z` |
 | `%b`, `%B` | the month's name, `Jan` or `January` |
 
-A `date` pattern needs a year, a month, and a day, and takes no time of
-day.  An `instant` pattern needs `%z`: a time without its offset does not
-say which moment it is, and an instant is written in UTC.
+A pattern may write only part of a value: `format "{:%Y-%m}" r.day`
+writes the month, `2026-07`, and `{:%H:%M}` the time of a `datetime`.
+`%y`, like `{:.2f}`, loses something: `1969` and `2069` both write `69`.
+
+A `date` pattern takes no time of day; write the day of a `datetime`
+with `calendar.date_of` instead.  A `datetime` pattern takes no `%z`,
+since a clock reading has no offset.  An `instant` pattern needs `%z`: a
+time without its offset does not say which moment it is, and an instant
+is written in UTC.  To write the time an instant shows on a local clock,
+format `calendar.datetime_in zone t` (see
+[Dates and times](calendar.md)).
 
 ## Several values: named placeholders
 

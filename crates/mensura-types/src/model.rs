@@ -137,6 +137,10 @@ pub enum ColumnType {
     /// arithmetic is the torsor rules of ADR 0036 decision 4 (`instant`'s
     /// lands with the M5 windows slice, `date`'s is deferred).
     Instant,
+    /// A civil wall-clock reading: a calendar day and a time of day, no
+    /// zone, millisecond precision (ADR 0073).  The civil sibling of
+    /// `date`: equatable and orderable, with no arithmetic.
+    DateTime,
     /// A named enumerated type: its declared name and its string variants,
     /// in declaration order.  An `ordered` enum is totally ordered by that
     /// declaration position, the first variant least; its values are never
@@ -166,6 +170,7 @@ impl ColumnType {
                 | ColumnType::Quantity(_)
                 | ColumnType::Date
                 | ColumnType::Instant
+                | ColumnType::DateTime
                 | ColumnType::Enum { ordered: true, .. }
         )
     }

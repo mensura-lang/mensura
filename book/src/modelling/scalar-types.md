@@ -5,7 +5,7 @@ may hold.  Mensura keeps this set small on purpose: a few well-understood
 domains, each with clearly defined behaviour, rather than a sprawling type
 zoo.  The core stays minimal and grows only when a feature needs it.
 
-There are six scalar types today:
+There are eight scalar types today:
 
 ```mensura
 {{#include ../examples/scalar-types.mensura}}
@@ -15,8 +15,22 @@ There are six scalar types today:
 - `int` for discrete whole numbers: counts, years, integer identifiers.
 - `real` for continuous measurements: a temperature, a vibration amplitude.
 - `bool` for a yes/no flag.
-- `date` for a calendar day or instant.
+- `date` for a calendar day, such as `2026-03-14`, with no time of day.
+- `instant` for a moment on the physical timeline, in UTC to the
+  millisecond, such as `2026-03-14T08:26:53.000Z`.
+- `datetime` for a wall-clock reading with no zone, a day and a time of
+  day, such as `2026-03-14T09:26:53.000`.
 - A named `enum` for a fixed, finite set of string variants.
+
+`instant` and `datetime` look alike but mean different things.  An
+`instant` names one moment everywhere; a `datetime` is what a clock
+showed, and which moment that was depends on where the clock was.  So a
+timestamp written with an offset (`Z`, `+01:00`) is an `instant`, and
+one written without is a `datetime`.  Both are read with a `T` or a
+space between the date and the time, with seconds and up to three
+fraction digits; a text of the wrong kind is rejected, with a pointer to
+the other type.  Nothing turns one into the other without a zone: see
+[Dates and times](../transforming/calendar.md).
 
 ## Properties
 
@@ -30,6 +44,8 @@ operations a value of that type admits.
 | `real`   | **no**    | yes       | yes     | no         |
 | `bool`   | yes       | no        | no      | no         |
 | `date`   | yes       | yes       | no      | no         |
+| `instant` | yes      | yes       | no      | no         |
+| `datetime` | yes     | yes       | no      | no         |
 | `enum`   | yes       | no        | no      | **yes**    |
 | `enum ... ordered` | yes | yes  | no      | **yes**    |
 
@@ -38,8 +54,9 @@ operations a value of that type admits.
   floating-point equality problem), so the type system forbids the question
   rather than letting it mislead.
 - **orderable** values support `<`, `<=`, `>`, `>=` and the `min`/`max`
-  aggregates.  The ordered types are the two numerics, `date`, and an enum
-  declared `ordered` (ordered by how its variants are written, see
+  aggregates.  The ordered types are the two numerics, the three temporal
+  types (each compared only with its own kind), and an enum declared
+  `ordered` (ordered by how its variants are written, see
   [Enumerations](stores.md#enumerations)), so `temperature > 30.0` and
   `min visit_date` are well-typed, while strings and plain enums are compared
   only for equality.
@@ -56,8 +73,8 @@ operations a value of that type admits.
 
 A key field (a unit's identity, [Units and keys](units.md)) must be
 **key-eligible**, which is exactly *equatable*: identity is decided by equality,
-so a key must support it.  That admits `text`, `int`, `bool`, `date`, and
-`enum`, and excludes `real`.  A continuous measurement is not an identity; if
+so a key must support it.  That admits `text`, `int`, `bool`, `date`,
+`instant`, `datetime`, and `enum`, and excludes `real`.  A continuous measurement is not an identity; if
 you find yourself wanting to key by one, the value you mean is almost always a
 discrete `int` (a tick, a bucket) or an `enum` (a category).
 

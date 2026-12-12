@@ -297,7 +297,12 @@ impl<'a> Evaluator<'a> {
         if let Some(v) = self.done.get(name) {
             return Some(v.clone());
         }
-        if let Some(dim) = Dimension::of_base_unit(name) {
+        // A program cannot redeclare a base unit (the resolver rejects
+        // it), so a declaration of one is a bundled module's member, read
+        // qualified: `calendar.second` (ADR 0073).
+        if let Some(dim) = Dimension::of_base_unit(name)
+            && !self.decls.contains_key(name)
+        {
             return Some(ConstValue::Real {
                 magnitude: 1.0,
                 dim,

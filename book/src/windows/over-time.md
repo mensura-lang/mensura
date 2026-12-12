@@ -44,7 +44,9 @@ UTC hour, so a reading at `10:07:31.221Z` gains exactly one window start,
 
 Two consequences worth knowing before you are surprised by them.  The alignment
 is to UTC rather than to plant-local time, because an `instant` is a moment on
-the physical timeline and carries no zone.  And because placement is arithmetic
+the physical timeline and carries no zone.  (A `datetime`, a clock
+reading, cannot order a window at all: the clock jumps when it changes,
+so convert it with `calendar.instant_in` and a zone first.)  And because placement is arithmetic
 rather than a decision, two runs of the same program over the same data agree,
 which is what lets a window's result be published.
 

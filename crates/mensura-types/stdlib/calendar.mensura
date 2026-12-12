@@ -1,6 +1,7 @@
-// The `calendar` standard library: functions on civil dates (ADR 0061).
+// The `calendar` standard library: functions on civil dates and wall
+// clocks (ADR 0061, ADR 0073).
 //
-// Six bindings are the toolchain's primitives, named here with reserved
+// Thirteen bindings are the toolchain's primitives, named here with reserved
 // `__` names a program cannot spell; a program writes `calendar.year`.  The
 // rest are definitions over them, readable below.
 //
@@ -14,11 +15,12 @@
 // - **The calendar is proleptic Gregorian**, years 0001 to 9999.  A result
 //   outside them is unrepresentable (ADR 0060): it keeps the plain type and
 //   is caught with `try`.
-// - **Nothing reads the clock or an ambient zone.**  A zone is data, an
-//   argument of `date_in`, looked up in the IANA database the toolchain
-//   bundles.
-// - **There is no date difference yet**: `date - date` waits for the
-//   `period` domain (ADR 0036), and nothing here commits to a day count.
+// - **Nothing reads the clock or an ambient zone.**  A zone is data, the
+//   first argument of `date_in`, `datetime_in`, and `instant_in`, looked up
+//   in the IANA database the toolchain bundles.  A zone written as a string
+//   literal is looked up when the program is checked (ADR 0073).
+// - **`date - date` stays an error**: `days_between` counts the days, and
+//   the operator waits for the `period` domain (ADR 0036).
 
 // The year, the month (1 to 12), and the day of the month.
 let year { __year }
@@ -36,6 +38,25 @@ let add_months { __add_months }
 // (`"America/Sao_Paulo"`, or an alias the database lists).  An unknown zone
 // is invalid, so the result is a `date!`.
 let date_in { __date_in }
+
+// `days_between a b`: the days from `a` to `b`, negative when `b` is
+// earlier; `add_days (days_between a b) a` is `b`.
+let days_between { __days_between }
+
+// The parts of a `datetime`, a wall-clock reading with no zone (ADR 0073):
+// the hour (0 to 23), the minute and the second (0 to 59), and its day.
+let hour { __hour }
+let minute { __minute }
+let second { __second }
+let date_of { __date_of }
+
+// Crossing between a wall clock and a moment takes a zone.
+// `datetime_in zone t` is the clock in `zone` at instant `t`;
+// `instant_in zone dt` is the instant at which the clock in `zone` reads
+// `dt`.  An unknown zone is invalid, and so, for `instant_in`, is a reading
+// the clock skips or shows twice when it changes.
+let datetime_in { __datetime_in }
+let instant_in { __instant_in }
 
 // The ISO 8601 day of the week, Monday 1 to Sunday 7, by Sakamoto's method:
 // a month offset and the year's leap-day count give the day modulo 7, with

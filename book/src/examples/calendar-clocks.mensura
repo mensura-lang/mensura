@@ -1,0 +1,34 @@
+import calendar
+
+unit Shift {
+  id: text
+}
+store shifts {
+  unit { Shift }
+  attr {
+    // What the plant's clock showed, with no zone.
+    starts: datetime
+    ends: datetime
+    // A moment, from a system that records UTC.
+    badge_in: instant
+  }
+}
+view shift_times {
+  shifts
+  |> flat_map |_, r| (
+       .start_hour = calendar.hour r.starts,
+       .start_day = calendar.date_of r.starts,
+       // The clock reading becomes a moment only with a zone.  A reading
+       // the clock skipped or showed twice is invalid: keep the row and
+       // mark the value missing.
+       .starts_at = calendar.instant_in "Europe/Berlin" r.starts !! missing,
+       // Two moments subtract to a duration; read it in hours.
+       .hours = (calendar.instant_in "Europe/Berlin" r.ends
+                 - calendar.instant_in "Europe/Berlin" r.starts)
+                / (3600.0 * second) !! missing,
+       // A moment read on the plant's clock.
+       .badge_local = calendar.datetime_in "Europe/Berlin" r.badge_in,
+       .badge_hour = calendar.hour
+                       (calendar.datetime_in "Europe/Berlin" r.badge_in)
+     )
+}

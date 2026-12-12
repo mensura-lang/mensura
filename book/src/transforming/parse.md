@@ -10,8 +10,8 @@ fail:
 ```
 
 `parse[int!] "{} items" s` is `5` when `s` is `"5 items"`.  The type in the
-bracket is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
-and the template is a text literal with one `{}` placeholder (to read
+bracket is `int`, `real`, `bool`, `date`, `datetime`, `instant`, `text`,
+or an enum, and the template is a text literal with one `{}` placeholder (to read
 several values at once, see
 [below](#several-values-named-placeholders)).  As with
 `format`, the compiler checks the template with the program.  The text can
@@ -39,7 +39,11 @@ because only `true` and `false` are booleans.
 `{}` reads a value the way a program writes it, the same text a data file
 holds: `-7`, `true`, `2026-07-31`.  A `real` may be written in more than one
 way, and `{}` reads them all: `1.5`, `1.50`, `.5`, `5.`, `1e-3`, and `300`
-for `300.0`.
+for `300.0`.  A `datetime` or an `instant` may have a `T` or a space
+between the date and the time, `00` to `59` seconds, and up to three
+digits after them: `2026-03-14 09:26:53` is a `datetime`, and
+`2026-03-14 09:26:53Z` an `instant`.  An `instant` needs its offset and
+a `datetime` must not have one.
 
 The other specs read what `format` writes with them, and `{:,}` also
 reads a number written without commas:
@@ -64,9 +68,18 @@ groups always three digits, whatever the machine's language settings.
 A pattern reads its directives as `format` writes them: `%d` is exactly two
 digits, `%-d` one or two without a leading zero, and `%b` and `%B` the
 English month names with a capital letter (`Mar`, `March`).  The fields must
-make a real date, so `30/02/2026` is invalid.  An `instant` pattern needs a
-year, a month, a day, an hour, `%M`, and `%z`, so that it names one moment;
-seconds and milliseconds are zero when the pattern has none.
+make a real date, so `30/02/2026` is invalid.  A pattern for `parse` must
+say which value it is: a `date` pattern needs a year, a month, and a day,
+and a `datetime` or an `instant` pattern also an hour and `%M` (and an
+`instant` pattern `%z`); seconds and milliseconds are zero when the
+pattern has none.
+
+The year may be `%Y` or `%y`.  `%y` reads two digits: `00` to `68` are
+2000 to 2068, and `69` to `99` are 1969 to 1999, the rule C, Python, and
+R follow.  So `%d/%m/%y` reads `14/03/26` as March 14, 2026.  Data from
+outside those years reads a century off; move it with
+`calendar.add_months (-1200)`.  A pattern with both `%Y` and `%y` reads
+only a text where the two agree.
 
 A `text` placeholder takes the text up to the literal after it:
 `parse[text!] "{} kg" "2 kg"` is `"2"`.  An enum placeholder does the same,

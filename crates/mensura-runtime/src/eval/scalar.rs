@@ -232,6 +232,7 @@ fn parse_target(targs: &[mensura_syntax::TypeArg]) -> Option<ColumnType> {
         "bool" => ColumnType::Bool,
         "date" => ColumnType::Date,
         "instant" => ColumnType::Instant,
+        "datetime" => ColumnType::DateTime,
         "text" => ColumnType::Text,
         name => ColumnType::Enum {
             name: name.to_string(),
@@ -424,7 +425,7 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
 /// computed value agree.
 fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
     use mensura_types::math::{self, Outcome};
-    use mensura_types::{calendar, text};
+    use mensura_types::{calendar, text, zones};
     let date = |o: Outcome<String>| match o {
         Outcome::Value(d) => Value::Date(d),
         Outcome::Undefined(_) => Value::Invalid,
@@ -472,6 +473,32 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
             date(calendar::add_months(*n, d).map_err(EvalError::from)?)
         }
         ("__date_in", [Value::Text(zone), Value::Instant(t)]) => date_in(zone, t)?,
+        ("__hour" | "__minute" | "__second" | "__date_of", [Value::DateTime(dt)]) => {
+            let (h, m, s, day) = calendar::clock_parts(dt).map_err(EvalError::from)?;
+            match name {
+                "__hour" => Value::Int(h),
+                "__minute" => Value::Int(m),
+                "__second" => Value::Int(s),
+                _ => Value::Date(day),
+            }
+        }
+        ("__days_between", [Value::Date(a), Value::Date(b)]) => {
+            Value::Int(calendar::days_between(a, b).map_err(EvalError::from)?)
+        }
+        ("__datetime_in", [Value::Text(zone), Value::Instant(t)]) => {
+            match zones::datetime_in(zone, t).map_err(EvalError::from)? {
+                Outcome::Value(v) => Value::DateTime(v),
+                Outcome::Undefined(_) => Value::Invalid,
+                Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
+            }
+        }
+        ("__instant_in", [Value::Text(zone), Value::DateTime(dt)]) => {
+            match zones::instant_in(zone, dt).map_err(EvalError::from)? {
+                Outcome::Value(v) => Value::Instant(v),
+                Outcome::Undefined(_) => Value::Invalid,
+                Outcome::Unrepresentable(reason) => Value::unrepresentable(reason),
+            }
+        }
         ("__lower", [Value::Text(x)]) => Value::Text(text::lower(x)),
         ("__upper", [Value::Text(x)]) => Value::Text(text::upper(x)),
         ("__trim", [Value::Text(x)]) => Value::Text(text::trim(x)),
@@ -493,7 +520,7 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
 /// everywhere; an unknown zone is invalid, and a date outside years
 /// 0001-9999 unrepresentable.
 fn date_in(zone: &str, instant: &str) -> Result<Value, EvalError> {
-    let Some((canonical, tzif)) = jiff_tzdb::get(zone) else {
+    let Some((canonical, tzif)) = mensura_types::zones::lookup(zone) else {
         return Ok(Value::Invalid);
     };
     let tz = jiff::tz::TimeZone::tzif(canonical, tzif).map_err(|e| {
@@ -672,6 +699,7 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, EvalError> {
         // Sound because an instant is an exact point on the millisecond
         // grid, in one normalized encoding (ADR 0036).
         (Value::Instant(x), Value::Instant(y)) => Ok(x == y),
+        (Value::DateTime(x), Value::DateTime(y)) => Ok(x == y),
         (Value::Enum(x), Value::Enum(y)) => Ok(x == y),
         (Value::Enum(x), Value::Text(y)) | (Value::Text(x), Value::Enum(y)) => Ok(x == y),
         (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.text() == y.text()),
@@ -702,6 +730,8 @@ pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalEr
         },
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Instant(x), Value::Instant(y)) => Ok(x.cmp(y)),
+        // Fixed-width too (ADR 0073), so the text order is the clock's.
+        (Value::DateTime(x), Value::DateTime(y)) => Ok(x.cmp(y)),
         (Value::OrderedEnum(x), Value::OrderedEnum(y)) => Ok(x.rank().cmp(&y.rank())),
         (Value::OrderedEnum(x), Value::Text(lit)) => match x.sibling(lit) {
             Some(y) => Ok(x.rank().cmp(&y.rank())),

@@ -686,6 +686,8 @@ dependencies = [
 name = "mensura-types"
 version = "0.0.0"
 dependencies = [
+ "jiff",
+ "jiff-tzdb",
  "libm",
  "mensura-syntax",
 ]

@@ -184,6 +184,7 @@ fn decode_scalar(scalar: &Scalar, ty: &ColumnType) -> Result<Value, ScalarError>
         },
         ColumnType::Date => text("a date string"),
         ColumnType::Instant => text("an RFC 3339 timestamp string"),
+        ColumnType::DateTime => text("a date and time string"),
         ColumnType::Enum { .. } => text("a string naming an enum variant"),
     }
 }
@@ -261,9 +262,11 @@ pub fn encode_rows(table: &TableShape, rows: &[Row]) -> serde_json::Value {
 fn encode_value(value: &Value) -> serde_json::Value {
     use serde_json::Value as Json;
     match value {
-        Value::Text(s) | Value::Date(s) | Value::Instant(s) | Value::Enum(s) => {
-            Json::String(s.clone())
-        }
+        Value::Text(s)
+        | Value::Date(s)
+        | Value::Instant(s)
+        | Value::DateTime(s)
+        | Value::Enum(s) => Json::String(s.clone()),
         Value::OrderedEnum(e) => Json::String(e.text().to_string()),
         Value::Int(n) => Json::from(*n),
         // A `real` is always finite (issue #134), so JSON can say every one.

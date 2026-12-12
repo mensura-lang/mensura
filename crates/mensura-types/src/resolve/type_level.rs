@@ -35,7 +35,7 @@ pub(super) fn collect_dim_alias<'a>(
             name.name.as_str(),
             // `string` is retired but stays reserved, so its hint is
             // never shadowed by an alias.
-            "text" | "string" | "int" | "real" | "bool" | "date" | "instant"
+            "text" | "string" | "int" | "real" | "bool" | "date" | "instant" | "datetime"
         );
     if builtin {
         errors.push(ResolveError::new(
@@ -247,6 +247,7 @@ fn eval_tl_name(id: &Ident, env: &TlEnv) -> Result<TlValue, ResolveError> {
         "bool" => Ok(TlValue::Plain(ColumnType::Bool)),
         "date" => Ok(TlValue::Plain(ColumnType::Date)),
         "instant" => Ok(TlValue::Plain(ColumnType::Instant)),
+        "datetime" => Ok(TlValue::Plain(ColumnType::DateTime)),
         other if env.enums.contains_key(other) => {
             let e = env.enums[other];
             Ok(TlValue::Plain(ColumnType::Enum {

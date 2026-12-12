@@ -108,7 +108,7 @@ fn resolve_shape(
                 errors.push(ResolveError::new(RETIRED_STRING, p.kind.span));
                 None
             }
-            "int" | "real" | "bool" | "date" | "instant" => {
+            "int" | "real" | "bool" | "date" | "instant" | "datetime" => {
                 errors.push(ResolveError::new(
                     format!(
                         "`{}` parameters are not yet supported; use `Unit` or `text`",

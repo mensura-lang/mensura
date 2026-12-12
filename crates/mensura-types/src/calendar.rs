@@ -44,9 +44,48 @@ pub fn add_months(n: i64, date: &str) -> Result<Outcome<String>, String> {
     })
 }
 
+/// The days from `a` to `b`, negative when `b` is earlier (ADR 0073): the
+/// inverse of [`add_days`].  The date range bounds it far inside `int`.
+pub fn days_between(a: &str, b: &str) -> Result<i64, String> {
+    Ok(date_to_days(b)? - date_to_days(a)?)
+}
+
+/// The hour (0 to 23), minute, and second (0 to 59) of a canonical
+/// `datetime`, and its day as a canonical date.
+pub fn clock_parts(datetime: &str) -> Result<(i64, i64, i64, String), String> {
+    let c = mensura_syntax::temporal::datetime_parts(datetime)?;
+    let day = civil_date(c.year, c.month, c.day).ok_or("a datetime's day is a date")?;
+    Ok((c.hour, c.minute, c.second, day))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_between_inverts_add_days() {
+        for (a, b, n) in [
+            ("2024-02-28", "2024-03-01", 2),
+            ("2023-02-28", "2023-03-01", 1),
+            ("2000-02-28", "2000-03-01", 2),
+            ("1900-02-28", "1900-03-01", 1),
+            ("2026-03-14", "2026-03-14", 0),
+            ("2026-03-14", "2025-03-14", -365),
+            ("0001-01-01", "9999-12-31", 3_652_058),
+        ] {
+            assert_eq!(days_between(a, b), Ok(n), "{a} {b}");
+            assert_eq!(add_days(n, a), Ok(Outcome::Value(b.to_string())), "{a} {n}");
+        }
+    }
+
+    #[test]
+    fn a_datetime_has_a_clock_and_a_day() {
+        assert_eq!(
+            clock_parts("2024-02-29T23:07:05.999"),
+            Ok((23, 7, 5, "2024-02-29".to_string()))
+        );
+        assert!(clock_parts("2024-02-29").is_err());
+    }
 
     #[test]
     fn day_and_month_arithmetic() {

@@ -1,3 +1,4 @@
+import calendar
 import si
 
 unit Trip {
@@ -25,6 +26,9 @@ view receipts {
        .seat = format "#{:03}" r.seats,
        .day = format "{:%-d %B %Y}" r.day,
        .started = format "{:%Y-%m-%d %H:%M%z}" r.started,
+       // Part of a value: the month, and a local clock's time.
+       .month = format "{:%Y-%m}" r.day,
+       .local = format "{:%H:%M}" (calendar.datetime_in "Europe/Lisbon" r.started),
        // A quantity is divided by its unit, and the unit is written out.
        .distance = format "{:.1f} km" (r.distance / si.km)
      )

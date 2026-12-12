@@ -20,46 +20,17 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
          `YYYY-MM-DDTHH:MM:SS[.sss]` followed by `Z` or `+HH:MM`/`-HH:MM`";
     let b = s.as_bytes();
     let structure = |()| STRUCTURE.to_string();
-
-    let year = num(b, 0, 4).map_err(structure)?;
-    lit(b, 4, b'-').map_err(structure)?;
-    let month = num(b, 5, 2).map_err(structure)?;
-    lit(b, 7, b'-').map_err(structure)?;
-    let day = num(b, 8, 2).map_err(structure)?;
-    if !matches!(b.get(10), Some(b'T' | b't')) {
-        return Err(STRUCTURE.into());
-    }
-    let hour = num(b, 11, 2).map_err(structure)?;
-    lit(b, 13, b':').map_err(structure)?;
-    let minute = num(b, 14, 2).map_err(structure)?;
-    lit(b, 16, b':').map_err(structure)?;
-    let second = num(b, 17, 2).map_err(structure)?;
-
-    // Optional fraction: at most three digits (an `instant` carries exactly
-    // millisecond resolution; finer input is rejected, not truncated).
-    let mut at = 19;
-    let mut milli = 0;
-    if b.get(at) == Some(&b'.') {
-        at += 1;
-        let start = at;
-        while matches!(b.get(at), Some(c) if c.is_ascii_digit()) {
-            at += 1;
-        }
-        let digits = at - start;
-        if digits == 0 {
-            return Err(STRUCTURE.into());
-        }
-        if digits > 3 {
-            return Err(
-                // ADR 0036.
-                "sub-millisecond precision is rejected, not truncated: an `instant` \
-                 carries exactly millisecond resolution"
-                    .into(),
-            );
-        }
-        // Scale a short fraction to milliseconds: `.5` is 500 ms.
-        milli = num(b, start, digits).map_err(structure)? * 10i64.pow(3 - digits as u32);
-    }
+    let (clock, mut at) =
+        read_clock(b, "an `instant`").map_err(|e| e.unwrap_or(STRUCTURE.into()))?;
+    let WallClock {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        milli,
+    } = clock;
 
     // Offset: `Z` for UTC or an explicit `+HH:MM`/`-HH:MM`.  A timestamp
     // with no offset is a civil wall-clock reading, not an instant, and is
@@ -67,9 +38,10 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
     let offset_min = match b.get(at) {
         None => {
             return Err(
-                // ADR 0036.
+                // ADR 0036, ADR 0073.
                 "missing UTC offset: an `instant` needs `Z` or an explicit `+HH:MM`/`-HH:MM`; \
-                 a zone-naive timestamp is a civil reading, not a moment"
+                 a time without one is a wall-clock reading: read it as a `datetime` and \
+                 give its zone with `calendar.instant_in`"
                     .into(),
             );
         }
@@ -100,22 +72,7 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
     if at != b.len() {
         return Err(STRUCTURE.into());
     }
-
-    check_civil_date(year, month, day)?;
-    if hour > 23 || minute > 59 {
-        return Err("time out of range: hours run 00-23, minutes 00-59".into());
-    }
-    if second == 60 {
-        return Err(
-            // ADR 0036.
-            "leap-second labels are rejected: the seconds field runs 00-59, and \
-             `23:59:60` has no slot on the millisecond grid"
-                .into(),
-        );
-    }
-    if second > 59 {
-        return Err("time out of range: seconds run 00-59".into());
-    }
+    clock.check()?;
 
     // Normalize to UTC: an exact integer count of minutes moves, then the
     // civil fields are recovered.  Whole-day and in-day parts are split with
@@ -133,6 +90,179 @@ pub fn normalize_instant(s: &str) -> Result<String, String> {
         day_min / 60,
         day_min % 60,
     ))
+}
+
+/// The fields of a wall-clock reading, as text writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallClock {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub milli: i64,
+}
+
+impl WallClock {
+    /// That the fields name a real day and a time on the millisecond grid:
+    /// hours `00`-`23`, minutes and seconds `00`-`59` (no leap-second
+    /// label, ADR 0036 decision 7).
+    pub fn check(&self) -> Result<(), String> {
+        check_civil_date(self.year, self.month, self.day)?;
+        if self.hour > 23 || self.minute > 59 {
+            return Err("time out of range: hours run 00-23, minutes 00-59".into());
+        }
+        if self.second == 60 {
+            return Err(
+                // ADR 0036.
+                "leap-second labels are rejected: the seconds field runs 00-59, and \
+                 `23:59:60` has no slot on the millisecond grid"
+                    .into(),
+            );
+        }
+        if self.second > 59 {
+            return Err("time out of range: seconds run 00-59".into());
+        }
+        Ok(())
+    }
+
+    /// Milliseconds from `1970-01-01T00:00:00.000` on the same clock.
+    pub fn to_ms(&self) -> i64 {
+        days_from_civil(self.year, self.month, self.day) * 86_400_000
+            + self.hour * 3_600_000
+            + self.minute * 60_000
+            + self.second * 1_000
+            + self.milli
+    }
+
+    /// The reading `ms` milliseconds from `1970-01-01T00:00:00.000`, or
+    /// `None` outside years 0001-9999.
+    pub fn from_ms(ms: i64) -> Option<WallClock> {
+        if !(-100_000_000_000_000..=300_000_000_000_000).contains(&ms) {
+            return None;
+        }
+        let (year, month, day) = civil_from_days(ms.div_euclid(86_400_000));
+        if !(1..=9999).contains(&year) {
+            return None;
+        }
+        let in_day = ms.rem_euclid(86_400_000);
+        Some(WallClock {
+            year,
+            month,
+            day,
+            hour: in_day / 3_600_000,
+            minute: in_day / 60_000 % 60,
+            second: in_day / 1_000 % 60,
+            milli: in_day % 1_000,
+        })
+    }
+
+    /// The canonical `datetime` text, `YYYY-MM-DDTHH:MM:SS.sss`.
+    pub fn canonical(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, self.milli
+        )
+    }
+}
+
+/// Read `YYYY-MM-DD`, then `T`, `t`, or one space (RFC 3339 section 5.6
+/// allows the space; ADR 0073), then `HH:MM:SS` and an optional fraction
+/// of one to three digits.  Returns the fields, unchecked, and where the
+/// text after them starts.  `Err(None)` is a structural mismatch; `Err(Some)`
+/// carries a specific reason.
+fn read_clock(b: &[u8], what: &str) -> Result<(WallClock, usize), Option<String>> {
+    let s = |()| None;
+    let year = num(b, 0, 4).map_err(s)?;
+    lit(b, 4, b'-').map_err(s)?;
+    let month = num(b, 5, 2).map_err(s)?;
+    lit(b, 7, b'-').map_err(s)?;
+    let day = num(b, 8, 2).map_err(s)?;
+    if !matches!(b.get(10), Some(b'T' | b't' | b' ')) {
+        return Err(None);
+    }
+    let hour = num(b, 11, 2).map_err(s)?;
+    lit(b, 13, b':').map_err(s)?;
+    let minute = num(b, 14, 2).map_err(s)?;
+    lit(b, 16, b':').map_err(s)?;
+    let second = num(b, 17, 2).map_err(s)?;
+
+    // Optional fraction: at most three digits (exactly millisecond
+    // resolution; finer input is rejected, not truncated).
+    let mut at = 19;
+    let mut milli = 0;
+    if b.get(at) == Some(&b'.') {
+        at += 1;
+        let start = at;
+        while matches!(b.get(at), Some(c) if c.is_ascii_digit()) {
+            at += 1;
+        }
+        let digits = at - start;
+        if digits == 0 {
+            return Err(None);
+        }
+        if digits > 3 {
+            return Err(Some(format!(
+                // ADR 0036.
+                "sub-millisecond precision is rejected, not truncated: {what} \
+                 carries exactly millisecond resolution"
+            )));
+        }
+        // Scale a short fraction to milliseconds: `.5` is 500 ms.
+        milli = num(b, start, digits).map_err(s)? * 10i64.pow(3 - digits as u32);
+    }
+    Ok((
+        WallClock {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            milli,
+        },
+        at,
+    ))
+}
+
+/// Normalize a wall-clock reading to the canonical `datetime` text
+/// `YYYY-MM-DDTHH:MM:SS.sss` (ADR 0073), or say why it cannot be.  An
+/// offset is rejected, not dropped: it names a moment, which is an
+/// `instant`.
+pub fn normalize_datetime(s: &str) -> Result<String, String> {
+    const STRUCTURE: &str = "not a date and time: expected \
+         `YYYY-MM-DD HH:MM:SS[.sss]`, with `T` or a space between them";
+    let b = s.as_bytes();
+    let (clock, at) = read_clock(b, "a `datetime`").map_err(|e| e.unwrap_or(STRUCTURE.into()))?;
+    match b.get(at) {
+        None => {}
+        Some(b'Z' | b'z' | b'+' | b'-') => {
+            return Err(
+                // ADR 0073.
+                "a `datetime` has no UTC offset: a time with one names a moment, \
+                 so read it as an `instant`"
+                    .into(),
+            );
+        }
+        Some(_) => return Err(STRUCTURE.into()),
+    }
+    clock.check()?;
+    Ok(clock.canonical())
+}
+
+/// The fields of a *canonical* `datetime` (as storage holds it).
+pub fn datetime_parts(s: &str) -> Result<WallClock, String> {
+    let b = s.as_bytes();
+    let bad = || format!("`{s}` is not a normalized datetime (`YYYY-MM-DDTHH:MM:SS.sss`)");
+    if b.len() != 23 || b.get(10) != Some(&b'T') || b.get(19) != Some(&b'.') {
+        return Err(bad());
+    }
+    let (clock, at) = read_clock(b, "a `datetime`").map_err(|_| bad())?;
+    if at != b.len() || clock.check().is_err() {
+        return Err(bad());
+    }
+    Ok(clock)
 }
 
 /// Check that `date` text is exactly `YYYY-MM-DD` and a real calendar day.
@@ -338,9 +468,43 @@ mod tests {
             ("2026-08-10T10:07:31.5Z", "2026-08-10T10:07:31.500Z"),
             ("2026-08-10t10:07:31.22z", "2026-08-10T10:07:31.220Z"),
             ("2026-08-10T10:07:31+00:00", "2026-08-10T10:07:31.000Z"),
+            // RFC 3339 allows a space between the date and the time.
+            ("2026-08-10 10:07:31Z", "2026-08-10T10:07:31.000Z"),
         ] {
             assert_eq!(normalize_instant(input).as_deref(), Ok(want), "{input}");
         }
+    }
+
+    #[test]
+    fn a_datetime_reads_a_wall_clock_and_rejects_an_offset() {
+        for (input, want) in [
+            ("2026-03-14T09:26:53", "2026-03-14T09:26:53.000"),
+            ("2026-03-14 09:26:53", "2026-03-14T09:26:53.000"),
+            ("2026-03-14t09:26:53.5", "2026-03-14T09:26:53.500"),
+            ("2024-02-29 23:59:59.999", "2024-02-29T23:59:59.999"),
+            ("0001-01-01T00:00:00.000", "0001-01-01T00:00:00.000"),
+        ] {
+            assert_eq!(normalize_datetime(input).as_deref(), Ok(want), "{input}");
+            let parts = datetime_parts(want).expect(want);
+            assert_eq!(parts.canonical(), want);
+            assert_eq!(WallClock::from_ms(parts.to_ms()), Some(parts));
+        }
+        for (input, needle) in [
+            ("2026-03-14T09:26:53Z", "names a moment"),
+            ("2026-03-14T09:26:53+01:00", "names a moment"),
+            ("2026-03-14T09:26:53.2214", "sub-millisecond"),
+            ("2026-03-14T24:00:00", "time out of range"),
+            ("2026-03-14T23:59:60", "leap-second"),
+            ("2026-02-29T00:00:00", "day out of range"),
+            ("2026-03-14", "date and time"),
+            ("2026-03-14T09:26", "date and time"),
+            ("2026-03-14T09:26:53 ", "date and time"),
+        ] {
+            let e = normalize_datetime(input).expect_err(input);
+            assert!(e.contains(needle), "{input}: {e}");
+        }
+        assert!(datetime_parts("2026-03-14 09:26:53.000").is_err());
+        assert_eq!(WallClock::from_ms(i64::MAX), None);
     }
 
     #[test]
@@ -375,7 +539,8 @@ mod tests {
             ("9999-12-31T23:30:00-01:00", "once normalized"),
             // Structure: not a timestamp at all, or trailing garbage.
             ("not-a-time", "RFC 3339"),
-            ("2026-08-10 10:07:31Z", "RFC 3339"),
+            ("2026-08-10  10:07:31Z", "RFC 3339"),
+            ("2026-08-10_10:07:31Z", "RFC 3339"),
             ("2026-08-10T10:07:31Zx", "RFC 3339"),
             ("2026-08-10T10:07:31.Z", "RFC 3339"),
         ] {

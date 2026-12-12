@@ -660,6 +660,7 @@ mod tests {
                 scol("temperature", ColumnType::Real, ColumnRole::Attr, false),
                 scol("seq", ColumnType::Int, ColumnRole::Attr, false),
                 scol("day", ColumnType::Date, ColumnRole::Attr, false),
+                scol("clock", ColumnType::DateTime, ColumnRole::Attr, false),
                 scol("peak", ColumnType::Real, ColumnRole::Attr, true),
                 scol("note", ColumnType::Text, ColumnRole::Attr, true),
             ],
@@ -3263,6 +3264,11 @@ mod tests {
             (
                 "readings |> window w day (15.0 * si.minute) (5.0 * si.minute)",
                 "deferred",
+            ),
+            // A wall clock has none at all (ADR 0073).
+            (
+                "readings |> window w clock (15.0 * si.minute) (5.0 * si.minute)",
+                "calendar.instant_in",
             ),
             (
                 "readings |> window w temperature (15.0 * si.minute) (5.0 * si.minute)",
