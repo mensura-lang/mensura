@@ -56,8 +56,8 @@ impl Default for Options {
 pub enum Source {
     /// The column under this header, which must name exactly one column.
     Header(String),
-    /// The column at this 1-based position, for a header that is blank or
-    /// repeated, or a file with none (ADR 0070 decision 3).  Under a
+    /// The column at this 1-based position, for a header that is repeated
+    /// or blank, or a file with none (ADR 0070 decision 3).  Under a
     /// header, the column must be headed by `header`, or by the field's
     /// own name when `header` is `None`.
     Position { at: usize, header: Option<String> },
@@ -618,6 +618,14 @@ delimiter = ","
             run_on(MACHINES, None, &[("machines.csv", unbound)]),
             Ok(plain.clone())
         );
+        // A blank header that appears once is bound by name, wherever it is.
+        let columns = "id = { header = \"\" }\n";
+        for content in [
+            ",line,output\nM-01,A,412\nM-02,B,388\n",
+            "line,output,\nA,412,M-01\nB,388,M-02\n",
+        ] {
+            assert_eq!(loads("", columns, content), Ok(plain.clone()));
+        }
         // No header: every field is bound by its position.
         let dump = "device dump\rM-01,A,412\nM-02,B,388\n";
         let columns = "id = { position = 1 }\nline = { position = 2 }\n\
@@ -645,12 +653,13 @@ delimiter = ","
                 &["no header after its first 2 lines"],
             ),
             (
-                "a bound blank header",
+                "a bound blank header that is not unique",
                 "[load.columns]\nline = { header = \"\" }\n",
-                "id,,output\n",
+                "id,,output,\n",
                 &[
                     "a blank header",
-                    "column 2",
+                    "columns 2, 4",
+                    "not unique",
                     "`machines.line`",
                     "`position`",
                 ],

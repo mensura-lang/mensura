@@ -10,6 +10,13 @@ reader and the loader in `mensura-runtime` (`batch/file.rs`,
 loading.  No language surface, no change to ingestion, export, or
 `formal/`.
 
+Amended 2026-12-12 (PR #PRNUM): a blank header that appears once is
+bound by name, as any unique header is, instead of only by `position`.
+A binding by name survives the columns being reordered, where a
+`position` fails the expected-header check.  Decision 2 and the table
+of decision 4 say so; only a blank header that is not unique still
+needs a `position`.
+
 ## Context
 
 The loader of ADR 0058 reads the first record of a file as its header
@@ -85,6 +92,13 @@ is an error, because the name does not say which column it means.
 Taking the first match, or the only non-empty one, would pick a column
 by position with nothing in the bindings saying so.
 
+A blank header that appears once does say which column it means, so
+`header = ""` binds it by name, like any unique header: it is found
+wherever it sits, and the file still loads when its columns are
+reordered.  Only a blank header that is not unique is an error when
+bound, the same error as a repeated name.  `position` on a unique
+blank header stays allowed and checked as decision 3 says.
+
 ### 3.  `position` binds a column the header cannot name
 
 A column binding gains `position`, the column's 1-based place in the
@@ -155,9 +169,9 @@ names the file and the field; the direction of the messages:
 | Condition | A message says |
 |---|---|
 | fewer lines than `skip_lines` | how many lines the file has, and `skip_lines` |
-| a bound header is blank or repeated | the field, the header, every column it appears at, and to bind it with a `position` |
+| a bound header, blank or not, is not unique | the field, the header, every column it appears at, that it is not unique, and to bind it with a `position` |
 | the header at a `position` differs | the field, the position, the header expected and the header found, and that the columns may have moved |
-| `position` on a unique header | that the header is unique and to bind it by name |
+| `position` on a unique header that is not blank | that the header is unique and to bind it by name |
 | `position` beyond the header | the position and the header's width |
 | no header, a field without `position` | that the file has no header, and to give the field a `position` |
 | no header, a column with `header` | that the file has no header to match |

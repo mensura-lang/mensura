@@ -146,7 +146,8 @@ file that has any.  A load rejects:
   whose file holds its value columns and one record;
 - a reference to a row its `domain` store does not hold;
 - a file without a column for one of the store's fields;
-- a field whose header is blank or repeated, so that it names no one column
+- a field whose header, blank or not, appears more than once, so that it
+  names no one column
   (see [When the header is not clean](#when-the-header-is-not-clean));
 - a quantity whose unit nothing states.
 
@@ -318,16 +319,16 @@ score        = { position = 3 }
 - `skip_lines = 3` drops the title, the note, and the blank line.  They are
   dropped as lines, without being read as CSV, and line numbers in errors
   still count them.
-- A blank or repeated header names no column.  Nothing here reads `Notes` or
-  the blank trailing columns, so they are ignored like any header nobody
-  binds.
-- The machine ids sit under a blank header, so `id` is bound by its
-  `position` and the header it expects there.  Without the `position`, the
-  load refuses to guess which blank column was meant:
+- A header that appears more than once names no column.  Nothing here reads
+  `Notes` or the blank trailing columns, so they are ignored like any header
+  nobody binds.
+- The machine ids sit under a blank header, and this file has three, so `id`
+  is bound by its `position` and the header it expects there.  Without the
+  `position`, the load refuses to guess which blank column was meant:
 
 ```console
 $ mensura run inspections.mensura --load load.toml
-error: `register.csv` has a blank header at columns 1, 6, 7, which cannot name the column of `machines.id`; bind it with a `position`
+error: `register.csv` has a blank header at columns 1, 6, 7, which is not unique, so it cannot name the column of `machines.id`; bind it with a `position`
 1 error; no output was written
 ```
 
@@ -339,8 +340,22 @@ error: column 1 of `moved.csv` has the header `Commissioned`, but `machines.id` 
 ```
 
 A `position` is only for a header that cannot name its column.  On a header
-that appears once it is an error: bind that column by name, so that it keeps
-loading when columns are added or reordered.
+that appears once, other than a blank one, it is an error: bind that column by
+name, so that it keeps loading when columns are added or reordered.
+
+A blank header that appears once names its column too.  Without the trailing
+empty cells, the register's header would be `,Commissioned,State,Notes,Notes`,
+and the ids could be bound by name:
+
+```toml
+[load.columns]
+id           = { header = "" }
+commissioned = "Commissioned"
+status       = "State"
+```
+
+That binding finds the blank header wherever it is, so it keeps loading if a
+later export moves the id column to the end, where a `position` would fail.
 
 `has_header = false` reads every record as data.  Each field is then bound by
 its `position` alone, and nothing but the cells' types can notice a file whose
