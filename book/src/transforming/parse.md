@@ -39,7 +39,8 @@ holds: `-7`, `true`, `2026-07-31`.  A `real` may be written in more than one
 way, and `{}` reads them all: `1.5`, `1.50`, `.5`, `5.`, `1e-3`, and `300`
 for `300.0`.
 
-The other specs read exactly what `format` writes with them:
+The other specs read what `format` writes with them, and `{:,}` also
+reads a number written without commas:
 
 | spec | reads | for example |
 | --- | --- | --- |
@@ -48,13 +49,15 @@ The other specs read exactly what `format` writes with them:
 | `{:0N}` | zeros up to `N` digits; a wider number without leading zeros | `{:03}` reads `007` and `12345`, not `0123` |
 | `{:.Nf}` | exactly `N` decimals | `{:.2f}` reads `12.35` and `.50`, not `12.3` |
 | `{:.Ne}` | one digit, `N` decimals, and a signed exponent | `{:.2e}` reads `1.23e+4` |
-| `{:,}` | digits in comma groups of three | `{:,}` reads `5,350,380` and `999`, not `5350380` |
+| `{:,}` | digits in comma groups of three, or with no comma at all | `{:,}` reads `5,350,380` and `5350380`, not `5,35,0380` |
 | a pattern | the directives of the pattern | `{:%d/%m/%Y}` reads `07/03/2026` |
 
-`{:,}` reads a `real` too, with its decimals after a dot: `1,234.5`.  The
-separator is always `,` and the groups always three digits, whatever the
-machine's language settings.  `format` writes the same groups:
-`format "{:,}" 12500` is `12,500`.
+`{:,}` reads a `real` too, with its decimals after a dot: `1,234.5`, or
+`-12.5` with no comma.  A column that groups only some of its numbers
+reads whole.  Commas, when there are any, must be in the right places:
+`1,23` and `12,3456` are invalid.  The separator is always `,` and the
+groups always three digits, whatever the machine's language settings.
+`format` always writes the groups: `format "{:,}" 12500` is `12,500`.
 
 A pattern reads its directives as `format` writes them: `%d` is exactly two
 digits, `%-d` one or two without a leading zero, and `%b` and `%B` the

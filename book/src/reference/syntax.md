@@ -153,10 +153,10 @@ digits, `int` only) for numbers; `{:.Nf}` and `{:.Ne}` (`N` decimals,
 fixed or scientific) for `real`; and a pattern of `%Y`, `%m`, `%d`,
 `%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B` (and `%-m`, `%-d`, `%-H`
 without a leading zero) for `date` and `instant`, as in `{:%d/%m/%Y}`.
-`parse[T!]` takes the same templates and reads exactly what `format`
-writes with each spec; its bracket names the type, `int`, `real`,
-`bool`, `date`, `instant`, `text`, or an enum, always with `!`, and a
-text that does not match is an invalid value.
+`parse[T!]` takes the same templates and reads what `format` writes with
+each spec (`{:,}` also reads a number with no comma); its bracket names
+the type, `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
+always with `!`, and a text that does not match is an invalid value.
 
 Operators, from the loosest to the tightest:
 

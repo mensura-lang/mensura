@@ -16,7 +16,7 @@ store orders {
 view typed_orders {
   orders
   |> flat_map |_, r| (
-       // "12,500" is 12500, and a cell that is not grouped digits fails.
+       // "12,500" and "12500" are 12500; "12,50" or "twelve" fails.
        .amount = parse[int!] "{:,}" r.amount !! missing,
        .placed = parse[date!] "{:%d/%m/%Y}" r.placed !! missing,
        // A missing priority stays missing; an unknown word fails.

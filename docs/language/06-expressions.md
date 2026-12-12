@@ -395,7 +395,9 @@ The bracket is the result type and carries its `!`; a `?` in it is an
 error.  The template is the same string literal `format` takes, with
 one placeholder, and each spec reads exactly the texts `format` writes
 with it, widened only where the type's own grammar is (`1.50` and `.5`
-under `{}` for a `real`).  A text outside the template's language is
+under `{}` for a `real`) and under `{:,}`, which also reads a number
+with no comma (`1234`); commas, when present, must group by three.  A
+text outside the template's language is
 the failed value, never an evaluation error and never a missing value;
 a `text?` gives a `T?!`, missing exactly when the input is.  A `text`
 or enum placeholder takes the text up to the literal after it; any

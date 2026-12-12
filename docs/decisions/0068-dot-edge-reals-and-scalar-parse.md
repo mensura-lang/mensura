@@ -81,7 +81,8 @@ failed value.  `parse` is not evaluated in a const expression, like
 
 Each spec reads exactly the texts `format` writes with it, widened only
 where the type's `{}` language is wider (a `real`'s, an `instant`'s
-offset).  An `int` keeps one text per value under every spec.
+offset), and under `{:,}`, which also reads a number with no comma.  An
+`int` keeps one text per value under every other spec.
 
 | Spec | Type | Reads |
 |---|---|---|
@@ -91,7 +92,7 @@ offset).  An `int` keeps one text per value under every spec.
 | `{:0N}` | `int` | an optional `-`, then `N` digits, or more than `N` with no leading zero |
 | `{:.Nf}` | `real` | a `{}` text with no exponent and exactly `N` digits after its dot; no dot for `N = 0` |
 | `{:.Ne}` | `real` | `-?D(\.D{N})?e[+-]D+`, one digit before the dot, the dot only for `N > 0` |
-| `{:,}` | `int`, `real` | `{}` with the integer part in comma groups of three, no exponent |
+| `{:,}` | `int`, `real` | `{}` with no exponent, its integer part either free of commas or in comma groups of three |
 | a pattern | `date`, `instant` | each directive as ADR 0057 decision 5 lists it |
 
 - **`{:0N}`** reads what `format` writes, which is at least `N` digits:
@@ -102,12 +103,18 @@ offset).  An `int` keeps one text per value under every spec.
   give `7` two texts.
 - **`{:N}`** reads exactly the padding `format` writes.  A width is
   about alignment, and a field padded wrongly is malformed.
-- **`{:,}`**, new, is minimal and locale-free: the separator is `,`,
-  the groups are exactly three digits, and a number of four or more
-  integer digits must be grouped (`1234` is not read; it is `{}`'s).
-  The integer part may be empty as in decision 1 (`.5`, `1,234.`).
-  `format` writes it too: an `int`'s digits grouped, and a `real` in
-  plain notation (no exponent, so `1e21` writes every digit) grouped.
+- **`{:,}`**, new, is minimal and locale-free: the separator is `,`.
+  Reading is lenient about whether a number is grouped, never about
+  how: a number with no comma is read as `{}` reads it (`1234`,
+  `5350380`, `-12.5`), and one with commas must have a first group of
+  one to three digits, with no leading zero, and then groups of exactly
+  three (`1,23` and `12,3456` are not read).  Exported columns often
+  group only some values, and an ungrouped number is no ambiguity,
+  while a malformed group is.  The integer part may be empty as in
+  decision 1 (`.5`, `1,234.`).  `format` writes it too, always
+  grouped: an `int`'s digits from four up, and a `real` in plain
+  notation (no exponent, so `1e21` writes every digit).  The round trip
+  still holds, since every grouped text reads back.
   Specs still do not combine, so `{:,.2f}` stays out; reading `1,234.56`
   needs only `{:,}`.
 - **Patterns.**  `%Y` is four digits; `%m`, `%d`, `%H`, `%M`, `%S`
@@ -154,7 +161,15 @@ one is rejected (`%-d%m`).
 
 This is the one place where ADR 0057 decision 1's "the same templates
 are valid in both directions" no longer holds, with the `instant`
-pattern rule of decision 2.
+pattern rule of decision 2.  Backtracking would accept these templates
+(alternative 3); this ADR keeps the one pass.
+
+The second law has one stated exception, which this decision does not
+remove: a `text` or enum value that contains the literal following its
+placeholder does not read back, since the placeholder ends at that
+literal's first occurrence (ADR 0057 decision 1).
+`parse[text!] "<{}>"` of `format "<{}>" "a > b"` is the failed value.
+The law holds for every `text` and enum value free of that literal.
 
 ### 4.  Loading stays the default grammar; `parse` runs in a view
 
@@ -189,10 +204,16 @@ and no second place a template is checked.
    holds, which ADR 0057 decision 4 set out to end.  The two lexer rules
    cost less than the split.
 2. **Lenient specs** (`{:0N}` reading any zero padding, `{:N}` any
-   spaces, `{:,}` reading ungrouped digits).  Rejected for now: each is
-   a second text per value, and a reader that accepts more hides a
-   malformed column.  Widening later is compatible; narrowing is not.
-3. **Backtracking in the pass** instead of decision 3.  Rejected: ADR
+   spaces).  Rejected for now: each is a second text per value, and a
+   reader that accepts more hides a malformed column.  Widening later
+   is compatible; narrowing is not.  `{:,}` is the exception
+   (decision 2): ungrouped digits are common in grouped columns and
+   are never malformed.
+3. **`{:,}` requiring the groups** from four integer digits.  Rejected:
+   a column that groups some values and not others would fail on the
+   ungrouped ones, with nothing wrong in them.
+4. **Backtracking in the pass** instead of decision 3.  Rejected: ADR
    0057 chose one pass for predictability, and the rejected templates
-   are rare and have a clear rewrite (a space, or a fixed spec).
-4. **A loader template now.**  Deferred, decision 4.
+   (`"Total: {}."` for a `real`) are rare and have a clear rewrite (a
+   space, or a fixed spec).
+5. **A loader template now.**  Deferred, decision 4.
