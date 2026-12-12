@@ -317,90 +317,195 @@ fn read_table(
         fail(format!("`{file}` is not UTF-8"));
         return loaded;
     };
+    // The lines before the table are discarded unparsed (ADR 0070).
+    let skipped = load.options.skip_lines;
+    let start = match skip_lines(text, skipped) {
+        Ok(start) => start,
+        Err(lines) => {
+            fail(format!(
+                "`{file}` has {lines} line{}, fewer than its `skip_lines` of {skipped}",
+                plural(lines)
+            ));
+            return loaded;
+        }
+    };
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
         .delimiter(load.options.delimiter)
-        .from_reader(text.as_bytes());
-    let mut records = reader.records();
+        .from_reader(&text.as_bytes()[start..]);
+    let mut records = reader.records().peekable();
 
-    let headers: Vec<String> = match records.next() {
-        Some(Ok(record)) => record.iter().map(trim).collect(),
-        Some(Err(e)) => {
-            fail(format!("`{file}`: {e}"));
-            return loaded;
+    let headers: Option<Vec<String>> = if load.options.has_header {
+        match records.next() {
+            Some(Ok(record)) => Some(record.iter().map(trim).collect()),
+            Some(Err(e)) => {
+                fail(format!("`{file}`: {e}"));
+                return loaded;
+            }
+            None if skipped > 0 => {
+                fail(format!(
+                    "`{file}` has no header after its first {skipped} line{}",
+                    plural(skipped)
+                ));
+                return loaded;
+            }
+            None => {
+                fail(format!("`{file}` is empty: it has no header"));
+                return loaded;
+            }
         }
-        None => {
-            fail(format!("`{file}` is empty: it has no header"));
-            return loaded;
-        }
+    } else {
+        None
     };
-    if let Some(repeated) = headers
-        .iter()
-        .enumerate()
-        .find_map(|(i, h)| headers[..i].contains(h).then_some(h))
-    {
-        fail(format!("`{file}` has the header `{repeated}` twice"));
-    }
+    // Every record is as wide as the header, or with none as the first.
+    let width = match &headers {
+        Some(headers) => Some(headers.len()),
+        None => records
+            .peek()
+            .and_then(|r| r.as_ref().ok())
+            .map(csv::StringRecord::len),
+    };
+    let beyond = |at: usize, field: &str| {
+        format!(
+            "{field} is bound to column {at}, but `{file}` has {} column{}",
+            width.unwrap_or(0),
+            plural(width.unwrap_or(0))
+        )
+    };
 
     // Every field binds to a header that exists, optional attributes
     // included: a misspelled header must not load as a missing column.
     let mut sources = Vec::with_capacity(schema.columns.len());
     for column in &schema.columns {
+        let field = format!("`{}.{}`", schema.store, column.name);
         let bound = load.columns.get(&column.name).map(|b| &b.source);
-        let name = match bound {
+        let (name, position) = match bound {
             Some(Source::Index) => {
                 sources.push(From::Index);
                 continue;
             }
-            Some(Source::Header(h)) => h.as_str(),
-            None => column.name.as_str(),
+            Some(Source::Header(h)) => (h.as_str(), None),
+            Some(Source::Position { at, header }) => {
+                (header.as_deref().unwrap_or(&column.name), Some(*at))
+            }
+            None => (column.name.as_str(), None),
         };
-        let field = format!("`{}.{}`", schema.store, column.name);
-        let bare = headers.iter().position(|h| h == name);
+        // A file with no header is read by position only (ADR 0070
+        // decision 3).
+        let Some(headers) = &headers else {
+            match bound {
+                Some(Source::Position { at, header: None }) => match width {
+                    Some(w) if *at > w => fail(beyond(*at, &field)),
+                    _ => sources.push(From::Cell(at - 1)),
+                },
+                Some(Source::Position {
+                    header: Some(h), ..
+                }) => fail(format!(
+                    "`{file}` has no header to match {} for {field}; give it \
+                     its `position` alone",
+                    shown(h)
+                )),
+                _ => fail(format!(
+                    "`{file}` has no header, so {field} is bound by a `position`"
+                )),
+            }
+            continue;
+        };
+        if let Some(at) = position
+            && at > headers.len()
+        {
+            fail(beyond(at, &field));
+            continue;
+        }
+        // By name, any column with the header; by position, that column.
+        let present = |text: &str| match position {
+            Some(at) => headers[at - 1] == text,
+            None => headers.iter().any(|h| h == text),
+        };
         // What an export writes for a quantity (decision 6): the header
         // that states the base unit.
         let stated = quantity_header(name, &column.ty);
-        let with_unit = stated
-            .as_ref()
-            .and_then(|stated| headers.iter().position(|h| h == stated));
+        let bare = present(name);
+        let with_unit = stated.as_deref().is_some_and(present);
         // A quantity's unit is never assumed (decision 2): the binding
         // gives it, or the header states the base unit, and the two never
         // disagree.
-        let position = match (&stated, units.get(&column.name), bare, with_unit) {
-            (None, _, at, _) | (Some(_), Some(_), at @ Some(_), _) => at,
-            (Some(_), None, _, at @ Some(_)) => at,
-            (Some(_), Some(factor), None, at @ Some(_)) if *factor == 1.0 => at,
-            (Some(stated), Some(_), None, Some(_)) => {
+        let chosen: Option<&str> = match (&stated, units.get(&column.name), bare, with_unit) {
+            (None, _, true, _) | (Some(_), Some(_), true, _) => Some(name),
+            (None, _, false, _) => None,
+            (Some(stated), None, _, true) => Some(stated),
+            (Some(stated), Some(factor), false, true) if *factor == 1.0 => Some(stated),
+            (Some(stated), Some(_), false, true) => {
                 fail(format!(
                     "`{file}`: the header `{stated}` and the `unit` of {field} disagree"
                 ));
                 continue;
             }
-            (Some(stated), None, Some(_), None) => {
+            (Some(stated), None, true, false) => {
                 fail(format!(
                     "`{file}`: the header `{name}` does not state the unit of {field}; \
                      write it as `{stated}`, or give the column a `unit` in the bindings"
                 ));
                 continue;
             }
-            (Some(_), _, None, None) => None,
+            (Some(_), _, false, false) => None,
         };
+        let Some(text) = chosen else {
+            let expected = stated
+                .as_deref()
+                .filter(|_| !units.contains_key(&column.name))
+                .unwrap_or(name);
+            match position {
+                None => fail(format!(
+                    "`{file}` has no header `{expected}` for {field}; its headers are {}",
+                    headers.join(", ")
+                )),
+                Some(at) => fail(format!(
+                    "column {at} of `{file}` has {}, but {field} expects {}; \
+                     the columns may have moved",
+                    shown(&headers[at - 1]),
+                    shown(expected)
+                )),
+            }
+            continue;
+        };
+        // A blank or repeated header names no column (ADR 0070 decision 2),
+        // and a header that names one is bound by name.
+        let at: Vec<usize> = (1..=headers.len())
+            .filter(|&i| headers[i - 1] == text)
+            .collect();
+        let names_one = !text.is_empty() && at.len() == 1;
         match position {
-            Some(at) => sources.push(From::Cell(at)),
+            None if names_one => sources.push(From::Cell(at[0] - 1)),
             None => fail(format!(
-                "`{file}` has no header `{}` for {field}; its headers are {}",
-                stated
-                    .as_deref()
-                    .filter(|_| !units.contains_key(&column.name))
-                    .unwrap_or(name),
-                headers.join(", ")
+                "`{file}` has {} at column{} {}, which cannot name the column of \
+                 {field}; bind it with a `position`",
+                shown(text),
+                plural(at.len()),
+                at.iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
+            Some(_) if names_one => fail(format!(
+                "`{file}` has the header `{text}` once, so bind {field} by name, \
+                 without a `position`"
+            )),
+            Some(at) => sources.push(From::Cell(at - 1)),
         }
     }
     if sources.len() != schema.columns.len() {
         return loaded;
     }
+    // How a diagnostic names the column of a cell.
+    let column_of = |at: usize| match &headers {
+        Some(h) if !h[at].is_empty() && h.iter().filter(|x| **x == h[at]).count() == 1 => {
+            format!("column `{}`", h[at])
+        }
+        Some(h) if !h[at].is_empty() => format!("column {} (`{}`)", at + 1, h[at]),
+        _ => format!("column {}", at + 1),
+    };
 
     for (i, record) in records.enumerate() {
         let n = i + 1;
@@ -411,13 +516,20 @@ fn read_table(
                 continue;
             }
         };
-        let line = record.position().map_or(0, csv::Position::line);
+        // Lines count from the top of the file, skipped lines included.
+        let line = record.position().map_or(0, csv::Position::line) + skipped as u64;
         let at = format!("{file}, record {n} (line {line})");
-        if record.len() != headers.len() {
+        if let Some(width) = width
+            && record.len() != width
+        {
+            let against = if headers.is_some() {
+                "the header"
+            } else {
+                "the first record"
+            };
             fail(format!(
-                "{at}: {} fields, but the header has {}",
-                record.len(),
-                headers.len()
+                "{at}: {} fields, but {against} has {width}",
+                record.len()
             ));
             continue;
         }
@@ -431,7 +543,7 @@ fn read_table(
                 From::Cell(at_cell) => *at_cell,
             };
             let cell = trim(&record[at_cell]);
-            let header = &headers[at_cell];
+            let header = column_of(at_cell);
             let binding = load.columns.get(&column.name);
             let missing = binding
                 .and_then(|b| b.missing.as_ref())
@@ -445,7 +557,7 @@ fn read_table(
                         ColumnRole::Attr => "is not optional",
                     };
                     fail(format!(
-                        "{at}, column `{header}`: the cell is missing, but `{}` {why}",
+                        "{at}, {header}: the cell is missing, but `{}` {why}",
                         column.name
                     ));
                 }
@@ -465,7 +577,7 @@ fn read_table(
             });
             match value {
                 Ok(value) => row.push(value),
-                Err(why) => fail(format!("{at}, column `{header}`: {why}")),
+                Err(why) => fail(format!("{at}, {header}: {why}")),
             }
         }
         if row.len() == schema.columns.len() {
@@ -475,6 +587,42 @@ fn read_table(
     }
     loaded.clean = errors.len() == before;
     loaded
+}
+
+/// The byte offset just past the first `n` lines of `text`, a line ending
+/// at `\r\n`, `\n`, or a lone `\r`, and a last line without an end
+/// counting too.  With fewer lines, how many there are.
+fn skip_lines(text: &str, n: usize) -> Result<usize, usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    for lines in 0..n {
+        if at >= bytes.len() {
+            return Err(lines);
+        }
+        match bytes[at..].iter().position(|&b| b == b'\n' || b == b'\r') {
+            Some(end) => {
+                at += end + 1;
+                if bytes[at - 1] == b'\r' && bytes.get(at) == Some(&b'\n') {
+                    at += 1;
+                }
+            }
+            None => at = bytes.len(),
+        }
+    }
+    Ok(at)
+}
+
+/// A header as a diagnostic shows it: a blank one is said to be blank.
+fn shown(header: &str) -> String {
+    if header.is_empty() {
+        "a blank header".to_string()
+    } else {
+        format!("the header `{header}`")
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 /// The canonical texts of `row` at `indexes`: a key, as a set member.
