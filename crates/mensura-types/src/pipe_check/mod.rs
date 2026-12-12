@@ -2955,6 +2955,87 @@ mod tests {
         );
     }
 
+    /// `map_ranked` (ADR 0071) is `map`'s window shape over the fiber, one
+    /// output per row, and needs no tie discharge: `temperature` is not
+    /// graded, yet no `arranged` is claimed.  Over a projection, folded, it
+    /// is a reducer.
+    #[test]
+    fn map_ranked_ranks_ties_with_no_claim() {
+        let s = sample_sources();
+        let fiber = "readings |> promote machine |> demote ts |> assume { complete } \
+                     |> map_bags |k, b| ";
+        for body in [
+            "map_ranked (|_| 1) (|below| |_| |_| below + 1) (|r| desc r.temperature) b",
+            "map_ranked (|r| r.temperature) (|_| |through| |r| through - r.temperature) \
+             (|r| r.taken_at) b",
+            "map_ranked (|_| 1) (|below| |through| |_| cast[real] (below + 1 + through) / 2.0) \
+             (|r| r.temperature) b",
+        ] {
+            let t = table_of(
+                pipe_ty(&s, &format!("{fiber}(.x = {body})"))
+                    .unwrap_or_else(|e| panic!("{body}: {e:?}")),
+            );
+            assert_eq!(t.qualifiers.cardinality, Cardinality::Bag, "{body}");
+            assert!(t.qualifiers.totality.is_total("x"), "{body}");
+        }
+        let t = table_of(
+            pipe_ty(
+                &s,
+                &format!(
+                    "{fiber}(.x = fold `<<` (|v| v) (map_ranked (|_| 1) \
+                     (|_| |through| |v| if through >= 2 then v else 0.0) (|v| v) b.temperature))"
+                ),
+            )
+            .expect("an order statistic"),
+        );
+        assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
+    }
+
+    #[test]
+    fn map_ranked_rejections_name_their_rule() {
+        let s = sample_sources();
+        let fiber = "readings |> promote machine |> demote ts |> assume { complete } \
+                     |> map_bags |k, b| ";
+        for (body, needle) in [
+            // The key: orderable and total, as a scan's.
+            (
+                "map_ranked (|_| 1) (|b| |_| |_| b) (|r| r.peak) b",
+                "may produce a missing value",
+            ),
+            (
+                "map_ranked (|_| 1) (|b| |_| |_| b) (|r| format \"{}\" r.ts) b",
+                "orderable domain",
+            ),
+            // The weight: numeric, total.
+            (
+                "map_ranked (|r| r.flag) (|b| |_| |_| b) (|r| r.ts) b",
+                "numeric domain",
+            ),
+            (
+                "map_ranked (|r| r.peak) (|b| |_| |_| b) (|r| r.ts) b",
+                "may produce a missing value",
+            ),
+            // The mapper: curried, three arguments.
+            (
+                "map_ranked (|_| 1) (|b, t, r| b) (|r| r.ts) b",
+                "takes one tuple",
+            ),
+            (
+                "map_ranked (|_| 1) (|b| |t| b) (|r| r.ts) b",
+                "takes three arguments",
+            ),
+        ] {
+            assert_rejects(&s, &format!("{fiber}(.x = {body})"), needle);
+        }
+        // Every output counts the whole bag: completeness is demanded.
+        assert_rejects(
+            &s,
+            "readings |> promote machine |> demote ts \
+             |> map_bags |k, b| (.x = map_ranked (|_| 1) (|b| |_| |_| b) (|r| r.ts) b)",
+            "needs completeness",
+        );
+    }
+
     #[test]
     fn dense_rejections_name_their_rule() {
         let s = windowed_sources(true);

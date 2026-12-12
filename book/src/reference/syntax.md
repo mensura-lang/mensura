@@ -208,6 +208,7 @@ A module is used after `import`, and its members are written
 | `var_pop`, `var_samp`, `std_pop`, `std_samp` | |
 | `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
 | `cov_pop`, `cov_samp`, `corr` | two columns: `stats.corr (\|r\| r.x) (\|r\| r.y) b` |
+| `quantile_w q x n` | each row counts `n` times: `stats.quantile_w 0.5 (\|r\| r.x) (\|r\| r.n) b` |
 
 **`math`** is functions on numbers: `math.sqrt x`.
 
@@ -255,11 +256,15 @@ The reductions are built from four functions that need no import, and
 that take an operator in backticks: `fold` reduces a bag, `scan` and
 `prescan` walk it in order, and `fold_by` reduces it in order.  `fold_by`
 also takes any function `|acc| |x| ...` of the type it folds.
+`map_ranked` takes a weight instead of an operator and gives each element
+its place in an order: the weight strictly below its key and the weight
+through it, equal for ties.
 
 ```mensura,ignore
 fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
 fold_by (unicode.join ", ") (|r| r.name) (|r| r.at) b
+map_ranked (|_| 1) (|below| |through| |r| below + 1) (|r| r.x) b
 ```
 
 See [Descriptive statistics](../transforming/statistics.md),

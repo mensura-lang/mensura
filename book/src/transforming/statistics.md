@@ -59,8 +59,25 @@ interpolates linearly between the two values around position `(n - 1) p`
 of the sorted bag, counted from zero, which is numpy's and pandas' default
 method; `p` is a fraction, `0.25` for the first quartile, and a `p` outside
 `[0, 1]` gives the smallest or largest value.  Ties need no special
-handling.  The median and quantiles compare every value with every other,
-so they cost more on large bags than the other statistics do.
+handling.  Each sorts the bag, with
+[`map_ranked`](views.md#places-in-an-order-map_ranked), so its cost grows
+like a sort's.
+
+## Counted observations
+
+When a row stands for several observations, a reading seen `repeats`
+times, `stats.quantile_w` takes the value and the count as two functions,
+then the bag of rows:
+
+```mensura
+{{#include ../examples/view-weighted-quantile.mensura}}
+```
+
+The result is the quantile of the bag in which every row is repeated as
+many times as it counts, so a count of one everywhere gives
+`stats.quantile`.  A row that counts zero times takes no part.  The count
+is an `int`; a negative count, or no observations at all, makes the
+result invalid, so it is a `real!` and needs a `!!`.
 
 ## Units come along
 

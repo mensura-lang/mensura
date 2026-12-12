@@ -479,6 +479,8 @@ fold    : combiner -> (element -> value) -> bag -> value
 scan    : combiner -> (row -> value) -> (row -> key) -> rows -> bag
 prescan : combiner -> (row -> value) -> (row -> key) -> rows -> bag
 fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T
+map_ranked : (element -> W) -> (W -> W -> element -> value)
+             -> (element -> key) -> bag -> bag
 map     : (element -> value) -> bag -> bag
 desc    : orderable -> orderable
 ```
@@ -652,6 +654,29 @@ commutative, associative combiner it agrees with `fold`
 (`Mensura.foldByList_arrange_eq_foldBagOpt`), and it is split-safe for any
 combiner (`Mensura.foldByFiber_splitSafe`).
 
+**`map_ranked` gives each element its place, and its key may tie**
+(ADR 0071).  `map_ranked w f key b` maps every element `e` to
+`f below through e`, where `below` sums the weight `w` over the elements
+whose key is strictly less than `key e`, and `through` over those whose key
+is at most `key e`, `e` and its peers included.  Peers get equal arguments,
+so the result is a function of the multiset with no arrangement in it
+(`Mensura.rankedBag`): the key obeys the order key's domain rules above
+(orderable, total, valid, `desc` per component) but carries **no tie
+demand**, and needs no `assume { arranged }`.  The weight is mapped to a
+`` `+` `` domain (`int`, `real`, a dimensioned real), total and valid, and
+`below` and `through` have its type; a `real` sum is exact and rounded
+once each (ADR 0062), an `int` one checked at each (ADR 0060).  The
+mapper is curried, `|below| |through| |e| ...`, typed by substitution; a
+tupled one is rejected with a hint.  Its result type is the output bag's
+element type, so the result is `map`'s shape: over the fiber, the window
+shape (one output per row); over a projection, a bag a `fold` reduces.
+Completeness is demanded at every weight, since every output counts the
+whole bag (ADR 0037 decision 5's axis).  On a tie-free key, at weight one,
+`through` is `series.rank` (`Mensura.rankedBag_eq_scan_of_injOn`, which
+also needs no repeated row).  It is split-safe
+(`Mensura.rankedFiber_splitSafe`), and the evaluator's sort-and-group
+computes it (`Mensura.rankedList_arrange_eq`): one sort, O(n log n).
+
 **The derived vocabulary is a library, not language.**  `bag.sum`, `bag.prod`,
 `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.count_known`, and
 `bag.count_true` are const bindings in the bundled `bag` module
@@ -678,8 +703,10 @@ missing value (`|v| v ?? false`), and `bag.count_true` is rejected.  Under
 `dense` each fills with `0`, the identity of `+`.
 
 **The descriptive statistics are a library too.**  The bundled `stats`
-module (`12-modules-and-imports.md`) defines them from `fold`, with no new
-primitive or combiner, so this reference carries no rule of its own for
+module (`12-modules-and-imports.md`) defines them from `fold`, and the
+order statistics (`median`, `quantile`, `quantile_w`) from `fold` over
+`map_ranked`, with no new primitive or combiner, so this reference carries
+no rule of its own for
 any of them: each binding types as its definition does, and its value and
 convention are documented beside that definition in
 `crates/mensura-types/stdlib/stats.mensura`.  Three consequences hold for

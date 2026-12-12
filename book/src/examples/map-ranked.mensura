@@ -1,0 +1,33 @@
+// A reading is identified by its sensor and a sequence number.  Two
+// readings of one sensor may well have the same temperature.
+unit Reading {
+  sensor: text
+  seq: int
+}
+
+store readings {
+  unit { Reading }
+  attr {
+    temperature: real
+    repeats: int
+  }
+}
+
+view places {
+  readings |> demote seq
+           |> assume { complete }
+           |> map_bags |k, b| (
+    // 1 for the hottest; equal temperatures share the first place they
+    // cover.
+    .hottest  = map_ranked (|_| 1) (|below| |_| |_| below + 1)
+                           (|r| desc r.temperature) b,
+    // Equal temperatures share the average of the places they cover.
+    .midrank  = map_ranked (|_| 1)
+                           (|below| |through| |_| cast[real] (below + 1 + through) / 2.0)
+                           (|r| r.temperature) b,
+    // How many observations were at or below this temperature, each
+    // reading counting `repeats` times.
+    .observed = map_ranked (|r| r.repeats) (|_| |through| |_| through)
+                           (|r| r.temperature) b
+  )
+}
