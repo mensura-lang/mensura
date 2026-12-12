@@ -1,0 +1,18 @@
+import stats
+
+unit Passenger {
+  id: int
+}
+store passengers {
+  unit { Passenger }
+  attr { fare: real }
+}
+view mean_fare {
+  passengers |> demote id
+             |> assume { complete }
+             |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+}
+view fare_gap {
+  passengers |> lookup_total mean_fare
+             |> flat_map |_, r| (...r, .gap = r.fare - r.mean_fare)
+}

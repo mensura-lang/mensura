@@ -73,6 +73,16 @@ A store becomes exactly one table.
   Per-row addressability is lost, by definition.  Scans order by the key
   columns with the rowid as tiebreak, so they stay deterministic even
   though a bag carries no row order.
+- **Keyless tables** (a store of a unit with no fields, or a keyless
+  view, `docs/decisions/0067-keyless-tables.md` decision 8).  A table
+  with no key columns would have no primary key and would not enforce
+  at most one row, so a keyless `singletons` table carries one hidden
+  column, `"#one" INT NOT NULL DEFAULT 1 CHECK ("#one" = 1)`, as its
+  primary key.  Its name is not a Mensura identifier, so it cannot
+  collide with a column, and it is never read, shown, or exported;
+  inserts take its default.  A second row violates the primary key.  A
+  keyless `bag` is stored as any bag is, with no key index, since there
+  are no key columns to cover.
 - **Nullability**: a total attribute (the default) is `NOT NULL`; an optional
   one (declared with a trailing `?`, ADR 0010) is nullable.  Key columns are
   always total, so the primary key is non-null too (this also sidesteps

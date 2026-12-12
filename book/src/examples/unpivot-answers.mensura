@@ -1,0 +1,21 @@
+import bag
+import stats
+
+unit Passenger {
+  id: int
+}
+store passengers {
+  unit { Passenger }
+  attr { fare: real }
+}
+view stats_row {
+  passengers |> demote id
+             |> assume { complete }
+             |> map_bags |_, b| (
+                  .mean_fare = stats.mean b.fare,
+                  .median_fare = stats.median b.fare,
+                  .top_fare = bag.max b.fare)
+}
+view answers {
+  stats_row |> unpivot name value
+}

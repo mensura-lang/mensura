@@ -197,6 +197,54 @@ which the readings of machine 499 look up machine 500, a test machine.
 The checker rejects any key that computes the field rather than copying
 it, even one that happens to stay on the same side.
 
+## A statistic of the whole part
+
+A statistic of the whole training part is fitted on `train` and looked
+up by every row of both parts:
+
+```mensura
+{{#include ../examples/partition-whole-statistic.mensura}}
+```
+
+`train_mean` demotes the whole key of `by_id.train`, so it is keyless
+and has one row.  It is computed from the training part alone, and it
+stays in that part through the `demote` and the reducer, so
+`view train_mean in by_id.train` checks.  The lookups into it name no
+key, so they copy no field of the predicate: a keyless statistic serves
+a part only if it comes from that part or from one that flows into it.
+Here `train -> test` lets the test features read it.
+
+The same `train_features` over a mean computed from every passenger is
+rejected: that mean reads the test passengers, and `test` does not flow
+into `train`.
+
+```mensura,ignore
+view mean_fare {
+  passengers |> demote id
+             |> assume { complete }
+             |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+}
+view train_features in by_id.train {
+  by_id.train |> lookup_total mean_fare
+              |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+}
+```
+
+```text
+error: this view is in part `train`, and it depends on rows of part `test`
+of `by_id`, which does not flow into `train`; compute the statistic from
+part `train`, ...
+error: this stage made the table depend on part `test`
+```
+
+A view in `test` may read that mean, since `test` reads itself and
+`train` flows into it.
+
+A partition's predicate reads the key, so a partition of a keyless
+table, such as a [single-row store](../modelling/stores.md#a-single-row-store),
+has a predicate that reads nothing: the whole table lies in the first
+part whose predicate holds.
+
 ## Train, validation, and test
 
 A partition has two parts, but a partition's source may be a view,

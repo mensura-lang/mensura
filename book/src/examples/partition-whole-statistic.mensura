@@ -1,0 +1,30 @@
+import stats
+
+unit Passenger {
+  id: int
+}
+store passengers {
+  unit { Passenger }
+  attr { fare: real }
+}
+partition by_id {
+  source { passengers }
+  parts {
+    train { |k| k.id < 700 }
+    test { otherwise }
+  }
+  flow { train -> test }
+}
+view train_mean in by_id.train {
+  by_id.train |> demote id
+              |> assume { complete }
+              |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+}
+view train_features in by_id.train {
+  by_id.train |> lookup_total train_mean
+              |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+}
+view test_features in by_id.test {
+  by_id.test |> lookup_total train_mean
+             |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+}

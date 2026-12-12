@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.  Issue #169.  Amends decision 1 of
+Accepted and implemented.  Issue #169.  Amends decision 1 of
 `0051-lookup-keys-are-labelled-records.md` (a lookup into a keyless
 table takes no key function).  Extends, without changing their rules,
 `0020-reshape-as-a-true-inverse-pair.md` (the inverse pair with the

@@ -64,6 +64,31 @@ shape's unit clause, or a unit-reference field of a unit, store, or
 shape names it.  A unit nothing names is an error at its name, since
 it identifies no stored data and its field types would go unchecked.
 
+### A unit with no fields
+
+A unit may declare no fields.  It tells no two things apart, so it
+identifies exactly one, and its key is the **empty key**, which has one
+value (`docs/decisions/0067-keyless-tables.md` decision 9):
+
+```
+unit Fleet {}
+
+store settings {
+  unit { Fleet }
+  attr { max_temperature: real }
+}
+```
+
+A `singletons` store or registry of it holds at most one row:
+configuration, constants, a fleet-wide threshold.  A `bag` one (`attr*`)
+holds any number of rows, all in its one fiber.  Every row reads it
+with a lookup that names no key (`07-pipelines.md`).
+
+A field whose type is a unit with no fields (an attribute, or a
+component of a compound key) would flatten to no columns, and its
+`domain` entry would constrain none, so it is not yet supported and is
+rejected.  A store or registry *of* such a unit is supported.
+
 ## Cardinality
 
 For any unit `U` and any tuple of key values `k`, a **`singletons`**

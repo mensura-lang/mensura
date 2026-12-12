@@ -231,6 +231,24 @@ partial bag is an honest rekey); a reducer over the coarsened bag
 establishes the fact after the `demote`.  Tier B on the lineage break
 alone (`demote_not_preservesDisjoint`).
 
+**The empty key.**  `demote` may name every key column
+(`docs/decisions/0067-keyless-tables.md`).  The result is **keyless**:
+its key has no columns and one value, so the table has one fiber, and
+the rules above apply unchanged.  A genuine coarsening gives a `bag` at
+the empty key, not complete, so a reducing `map_bags` needs
+`assume { complete }` after the `demote`, which claims the table holds
+every row of the population the statistic is about.  The reducer runs
+once over the whole table and gives at most one row, a keyless
+`singletons` table; over an **empty** input the one fiber is absent, so
+it runs not at all and gives **no row**, not a row of missing values (a
+count over an empty table is no row rather than `0`).
+
+```
+passengers |> demote id
+           |> assume { complete }
+           |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+```
+
 ### `lookup` / `lookup_total` - join a fixed table
 
 ```
@@ -260,6 +278,25 @@ Completeness: preserved on the left when the right table is
 fibers are whole (complete, or `singletons`), since a partial right bag
 leaves holes in every fiber that gathers it.  Tier A
 (`lookup_splitSafe`, `lookupTotal_splitSafe`).
+
+**Into a keyless table** (a keyless view, or a store of a unit with no
+fields), a lookup takes the table alone, with no key function: there is
+no key to compute (`docs/decisions/0067-keyless-tables.md` decision 4).
+
+```
+passengers |> lookup_total mean_fare
+           |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+```
+
+Every left row matches the one fiber: into a keyless `singletons` table
+it gets the one row's columns (`lookup` leaves them missing on every
+row when the table is empty, and `lookup_total` then fails the view),
+and into a keyless `bag` it is paired with every row, raising the bound
+to `bag`.  One argument against a keyed table, or a key function
+against a keyless one, is rejected.  The lookup carries no key field,
+so it is never aligned with a split: a statistic used in a part of a
+partition must come from a part that flows into it
+(`10-views.md`).
 
 ### `split` / `union` - partition and merge
 
@@ -329,6 +366,23 @@ long table round-trips as it is, with no discharge and no `assume`.
 So `pivot` is where cardinality tracking pays off directly: it type-checks
 only when each cell it spreads is known to hold at most one value, which
 the long form's key discipline provides.
+
+**The empty key on the wide side.**  `pivot name value` over a table
+keyed by `name` alone gives a keyless table: one wide row, or none when
+the input is empty.  `unpivot name value` over a keyless table gives a
+table keyed by `name` alone, one row per cell that is not missing.  The
+pair stays inverse, since the empty key is a residual key
+(`docs/decisions/0067-keyless-tables.md` decision 3).  This is how a set
+of named scalar answers is written as `name, value` rows:
+
+```
+view answers {
+  stats_row |> unpivot name value
+}
+```
+
+where `stats_row` is a keyless view whose columns, of one domain, are
+the answers.
 
 ### `window` - replicate rows onto a time grid
 

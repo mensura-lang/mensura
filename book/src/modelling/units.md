@@ -40,6 +40,10 @@ agree on what the entity is.
 Key field types are the key-eligible primitives (`text`, `int`, `bool`,
 `date`) and named enums; a continuous `real` measurement cannot be a key.
 
+A unit may also have no fields, `unit Fleet {}`.  It identifies exactly
+one thing, so a store of it holds a single row; see
+[A single-row store](stores.md#a-single-row-store).
+
 ## Compound units
 
 A key field's type may also be another unit.  The field's value is then the

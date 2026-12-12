@@ -995,6 +995,22 @@ applies, so the disjointness fact falls out of scope and must be
 re-established (`assert`) or assumed (section 9); this lineage break is what
 makes the operation Tier B (`demote_not_preservesDisjoint`).
 
+`demote` may name every key column (ADR 0067): the result is
+**keyless**, keyed by the empty column set, whose one value is the
+empty record, so the table has one fiber.  Nothing above changes: a
+genuine coarsening gives a `bag` at the empty key that is not complete
+(unless every demoted column is an `exhaustive` axis), a reducing
+`map_bags` needs `assume { complete }` after it, and the reduced table
+is a keyless `singletons` table of at most one row, `Complete` as every
+`singletons` table is.  A reducer runs once per present fiber, so over
+an empty input the one fiber is absent and the result has **no row**.
+A registry's by-mechanism fact holds at its declared key and is cleared
+by the `demote`; a registry of a unit with no fields is complete by
+mechanism at the empty key itself (`01-units.md`).  The reach of a
+keyless statistic keeps its input's split record through the `demote`
+and the reducer (`Pipe.stat_in_part` in `formal/Mensura/Keyless.lean`),
+so a statistic of a part is in that part.
+
 ### 6.4  `lookup` / `lookup_total` (join a fixed table) -- Tier A
 
 ```
@@ -1024,6 +1040,22 @@ Completeness: preserved on the left when the right table is
 fibers are whole (complete, or `singletons`).  Lineage: preserved.  Tier A
 (`lookup_splitSafe`, `lookupTotal_splitSafe`, `lookup_preservesDisjoint`,
 `lookupTotal_preservesDisjoint`).
+
+**Arity.**  A lookup into a keyless table (section 6.3, or a store of a
+unit with no fields) is written with the table alone, `lookup t` or
+`lookup_total t`; into a keyed table it takes the table and the key
+lambda (ADR 0067 decision 4, amending ADR 0051 decision 1).  One
+argument against a keyed table is rejected with the key record to
+write; a key lambda against a keyless table is rejected, saying the
+table has no key.  Every left row matches the one fiber, so the rules
+above apply as they stand: a keyless `singletons` right table preserves
+cardinality and adds its columns to every row (missing on every row
+under `lookup` when it is empty, a failure under `lookup_total`), and
+a keyless `bag` raises the bound to `bag`.  A keyless lookup carries no
+key field, so it is never aligned (`Pipe.gatheredAlong_keyless`), and
+it touches every side the right table touches
+(`Pipe.keylessLookup_reads_root`): the whole-table statistic of a
+partitioned source touches every part.
 
 ### 6.5  `split` / `union` (partition and merge) -- Tier A
 
@@ -1090,6 +1122,15 @@ its values become column names (ADR 0014); `bool` is excluded because
 So `pivot` is where cardinality tracking pays off: it type-checks only when
 each spread cell is known to hold at most one value, which the long form's
 key discipline provides.
+
+**The empty residual key** (ADR 0067 decision 3).  `pivot name value`
+over a table keyed by `name` alone leaves the empty key: the result is
+keyless, one wide row, or none when the input is empty, and the
+totality rule is unchanged.  `unpivot name value` over a keyless table
+gives a table keyed by `name` alone, one row per cell that is not
+missing, establishing `exhaustive(name)` when every folded column is
+total.  The inverse pair is stated for any residual key, the empty one
+included.
 
 ### 6.7  `window` (replicate onto a time grid) -- Tier A
 
