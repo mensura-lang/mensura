@@ -154,7 +154,7 @@ pub(super) fn op_demote(
                     arg.span,
                 ));
             } else {
-                errs.push(te(format!("not an key column `{col}`"), arg.span));
+                errs.push(te(format!("not a key column `{col}`"), arg.span));
             }
             continue;
         }
@@ -300,7 +300,7 @@ pub(super) fn op_unpivot(
         }
     }
 
-    // The new name and value columns must not collide with an key column
+    // The new name and value columns must not collide with a key column
     // (every attribute is folded, so only the key survives the fold).
     for (arg, new_col) in [(name_arg, name_col), (value_arg, value_col)] {
         if table.content.key.iter().any(|c| &c.name == new_col) {
@@ -397,13 +397,13 @@ pub(super) fn op_pivot(
         ));
     }
 
-    // `name` spreads an key column; an attribute is rejected with the
+    // `name` spreads a key column; an attribute is rejected with the
     // composition hint (ADR 0020: the bag long form is `promote` away).
     let Some(idx_pos) = table.content.key.iter().position(|c| &c.name == name_col) else {
         if table.content.columns.iter().any(|c| &c.name == name_col) {
             return Err(error(
                 format!(
-                    "`pivot` spreads an key column; promote `{name_col}` with \
+                    "`pivot` spreads a key column; promote `{name_col}` with \
                      `promote {name_col}` first"
                 ),
                 name_arg.span,
