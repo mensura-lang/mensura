@@ -725,6 +725,49 @@ mod tests {
         );
     }
 
+    // ADR 0072: where a stage reads a record, it reads a block's result,
+    // and every record rule holds there unchanged.
+    #[test]
+    fn a_stage_reads_a_block_through_to_its_result() {
+        let s = sample_sources();
+        for src in [
+            "readings |> flat_map |k, r| { let t = r.temperature; (.t = t, .u = t * 2.0) }",
+            "readings |> flat_map |k, r| { let t = r.temperature; \
+             if t > 1.0 then { let u = t * 2.0; (.u = u) } else () }",
+            "readings |> flat_map |k, r| { let t = r.temperature; ((.u = t), (.u = t + 1.0)) }",
+            "readings |> map_bags |k, b| { let n = #b; (.n = n, .m = n + 1) }",
+            "readings |> lookup machines |_, r| { let m = r.machine; (.machine = m) }",
+            "readings |> flat_map |k, r| { let row = r; (...row, .u = 1.0) }",
+        ] {
+            assert!(pipe_ty(&s, src).is_ok(), "{src}: {:?}", pipe_ty(&s, src));
+        }
+        for (src, needle) in [
+            (
+                "readings |> map_bags |k, b| { let n = #b; n }",
+                "`map_bags`'s lambda must return a record",
+            ),
+            (
+                "readings |> map_bags |k, b| { let n = #b; (.ts = n) }",
+                "may not set the key column `ts`",
+            ),
+            (
+                "readings |> flat_map |k, r| { let t = k.ts; (.ts = t) }",
+                "may not set the key column `ts`",
+            ),
+            (
+                "readings |> lookup machines |_, r| { let m = r.machine; (.vendor = m) }",
+                "machine",
+            ),
+            (
+                "readings |> flat_map |k, r| { let p = parse[.a: int!] \"{.a}\" r.machine; \
+                 (...p, .u = 1.0) }",
+                "a spread takes a path to a record",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+    }
+
     // ADR 0056 decision 5: no stage's rows hold a failure, and none passes
     // a decision.  Discharged, the same value is a column.
     #[test]

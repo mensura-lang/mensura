@@ -74,6 +74,17 @@ view hottest {
          .n = #b)
 }
 
+// A block names a value once; it stands where its last expression may.
+view spread_of_readings {
+  readings
+    |> assume { complete }
+    |> map_bags |_, b| {
+         let low = bag.min b.temperature;
+         let high = bag.max b.temperature;
+         (.low = low, .high = high, .range = high - low)
+       }
+}
+
 // `promote` moves a column into the key, and `demote` moves one out.
 view per_grade {
   machines

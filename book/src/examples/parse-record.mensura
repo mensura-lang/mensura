@@ -17,13 +17,17 @@ let reading { |s|
 }
 view readings {
   sensors
-  |> flat_map |_, r| (
-       .value = (reading r.reading).value !! missing,
-       .scale = (reading r.reading).scale !! missing,
-       .on = (reading r.reading).on !! missing,
-       .bay = (reading r.reading).bay !! missing,
-       // The last field reads to the end of the text, so it is invalid
-       // whenever any part of the text is malformed.
-       .malformed = (reading r.reading).bay is invalid
-     )
+  |> flat_map |_, r| {
+       // Read the text once, then take each field from the record.
+       let p = reading r.reading;
+       (
+         .value = p.value !! missing,
+         .scale = p.scale !! missing,
+         .on = p.on !! missing,
+         .bay = p.bay !! missing,
+         // The last field reads to the end of the text, so it is invalid
+         // whenever any part of the text is malformed.
+         .malformed = p.bay is invalid
+       )
+     }
 }

@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mensura_syntax::{
-    BinOp, Expr, ExprKind, Ident, Marker, Presence, Span, TypeArg, UnOp, flatten_app,
+    BinOp, Block, Expr, ExprKind, Ident, Marker, Presence, Span, Stmt, TypeArg, TypeExpr, UnOp,
+    flatten_app,
 };
 
 use crate::model::ColumnType;
@@ -893,6 +894,7 @@ pub fn intrinsics() -> Ambient {
 /// not the grammar.  Lambda parameters are bound after the ambient names, so a
 /// parameter shadows an ambient name (ordinary lexical scoping; the top-level
 /// collision rule is the resolver's, not this layer's).
+#[derive(Clone)]
 pub struct Context {
     names: BTreeMap<String, Ty>,
     /// The pristine ambient (intrinsics, top-level bindings, modules),
@@ -914,6 +916,10 @@ pub struct Context {
     /// while typing a foreign closure's body, so a lambda that body creates
     /// inherits the provenance and a curried module binding stays anchored.
     foreign: bool,
+    /// The block bindings in scope (ADR 0072): the path a binding names
+    /// (`let g = r.sensor`), so that a spread of `g` is a spread of the
+    /// path, or `None` for a computed value, which no spread can take.
+    aliases: BTreeMap<String, Option<Expr>>,
 }
 
 /// The evidence a scan's demands can be discharged against.
@@ -978,6 +984,7 @@ impl Context {
             fn_depth: 0,
             fiber_facts: None,
             foreign: false,
+            aliases: BTreeMap::new(),
         }
     }
 
@@ -1003,6 +1010,7 @@ impl Context {
                     || table.qualifiers.completeness == Completeness::Complete,
             }),
             foreign: false,
+            aliases: BTreeMap::new(),
         }
     }
 
@@ -1015,11 +1023,37 @@ impl Context {
             fn_depth: 0,
             fiber_facts: None,
             foreign: false,
+            aliases: BTreeMap::new(),
         }
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Ty> {
         self.names.get(name)
+    }
+
+    /// The path `e` names, with a block binding at its head replaced by the
+    /// path it names: `g.name` under `let g = r.sensor` is `r.sensor.name`.
+    /// `None` when `e` is not a path, or its head is a computed binding.
+    pub fn follow(&self, e: &Expr) -> Option<Expr> {
+        match &e.kind {
+            ExprKind::Name(n) => match self.aliases.get(n) {
+                Some(path) => path.clone(),
+                None => Some(e.clone()),
+            },
+            ExprKind::Member(base, field) => Some(Expr {
+                kind: ExprKind::Member(Box::new(self.follow(base)?), field.clone()),
+                span: e.span,
+            }),
+            _ => None,
+        }
+    }
+
+    /// This context with one block binding added.
+    fn bind_local(&self, name: &str, ty: Ty, value: &Expr) -> Context {
+        let mut out = self.clone();
+        out.names.insert(name.to_string(), ty);
+        out.aliases.insert(name.to_string(), self.follow(value));
+        out
     }
 
     /// The context a branch guarded by `cond` types in: where `cond` is
@@ -1046,6 +1080,7 @@ impl Context {
             fn_depth: self.fn_depth,
             fiber_facts: self.fiber_facts.clone(),
             foreign: self.foreign,
+            aliases: self.aliases.clone(),
         })
     }
 
@@ -1074,8 +1109,169 @@ impl Context {
             fiber_facts: self.fiber_facts.clone(),
             // A module's body stays foreign however deeply it curries.
             foreign: self.foreign || closure.foreign,
+            // A closure body is its own scope: the caller's bindings are
+            // not visible in it.
+            aliases: BTreeMap::new(),
         }
     }
+}
+
+/// A block's bindings typed into `ctx`, and its result expression
+/// (ADR 0072): a block stands wherever its result may, with the bindings
+/// in scope.  Nested blocks are peeled too, so the expression returned is
+/// never a block.
+pub fn peel_block<'e>(
+    ctx: &Context,
+    expr: &'e Expr,
+) -> Result<(Option<Context>, &'e Expr), Vec<TypeError>> {
+    let mut cur: Option<Context> = None;
+    let mut e = expr;
+    while let ExprKind::Block(block) = &e.kind {
+        let (next, tail) = bind_block(cur.as_ref().unwrap_or(ctx), block)?;
+        cur = Some(next);
+        e = tail;
+    }
+    Ok((cur, e))
+}
+
+/// Type a value block's statements: each `let` extends the context in turn,
+/// and the final expression is the result.
+fn bind_block<'e>(ctx: &Context, block: &'e Block) -> Result<(Context, &'e Expr), Vec<TypeError>> {
+    let err = |msg: &str, at: Span| Err(vec![TypeError::new(msg, at)]);
+    let Some((Stmt::Expr(tail), lets)) = block.stmts.split_last() else {
+        return err("a block ends in its result expression", block.span);
+    };
+    let mut ctx = ctx.clone();
+    let mut errs = Vec::new();
+    for stmt in lets {
+        match stmt {
+            Stmt::Let { name, ty, value } => match type_binding(&ctx, ty.as_ref(), value) {
+                Ok(t) => ctx = ctx.bind_local(&name.name, t, value),
+                Err(e) => errs.extend(e),
+            },
+            Stmt::LetPair { span, .. } => errs.push(TypeError::new(
+                "`let (a, b)` destructures a `split`'s pair, which only a view body has",
+                *span,
+            )),
+            Stmt::Assert(e) => errs.push(TypeError::new(
+                "an `assert` is not allowed inside an expression",
+                e.span,
+            )),
+            Stmt::Expr(e) => errs.push(TypeError::new(
+                "only the final expression of a block is its result; bind this \
+                 one with `let`, or remove it",
+                e.span,
+            )),
+        }
+    }
+    if errs.is_empty() {
+        Ok((ctx, tail))
+    } else {
+        Err(errs)
+    }
+}
+
+/// The type a block `let` binds: any value the checker types, but not a
+/// record literal, a collection, or a function (ADR 0072 decision 3).
+fn type_binding(
+    ctx: &Context,
+    ascription: Option<&TypeExpr>,
+    value: &Expr,
+) -> Result<Ty, Vec<TypeError>> {
+    let err = |msg: &str| Err(vec![TypeError::new(msg, value.span)]);
+    let mut shape = value;
+    while let ExprKind::Block(b) = &shape.kind {
+        match b.stmts.last() {
+            Some(Stmt::Expr(e)) => shape = e,
+            _ => break,
+        }
+    }
+    match &shape.kind {
+        ExprKind::Record(_) => {
+            return err(
+                "a record is built only where a row or a key is expected; bind \
+                 its fields with separate `let`s",
+            );
+        }
+        ExprKind::Tuple(_) => {
+            return err(
+                "a collection is built only where a `flat_map` body yields rows; \
+                 bind its items with separate `let`s",
+            );
+        }
+        ExprKind::Lambda { .. } => {
+            return err("a function is named only at the top level, as in `let f { |x| ... }`");
+        }
+        _ => {}
+    }
+    let ty = type_expr(ctx, value)?;
+    if matches!(ty, Ty::Fn(_) | Ty::Builtin(_)) {
+        return err("a function is named only at the top level, as in `let f { |x| ... }`");
+    }
+    match ascription {
+        None => Ok(ty),
+        Some(declared) => ascribe(ctx, declared, ty),
+    }
+}
+
+/// Check a block binding's `: T` against its value's type.  The declared
+/// markers may widen the value's (`real` into `real?`), never narrow them.
+fn ascribe(ctx: &Context, declared: &TypeExpr, ty: Ty) -> Result<Ty, Vec<TypeError>> {
+    use mensura_syntax::TypeKind;
+    let err = |msg: String| Err(vec![TypeError::new(msg, declared.span)]);
+    let TypeKind::Named(tname) = &declared.kind else {
+        return err(
+            "a `let` inside an expression is ascribed a scalar type or an enum".to_string(),
+        );
+    };
+    let domain = match tname.name.as_str() {
+        "int" => ColumnType::Int,
+        "real" => ColumnType::Real,
+        "bool" => ColumnType::Bool,
+        "date" => ColumnType::Date,
+        "instant" => ColumnType::Instant,
+        "text" => ColumnType::Text,
+        other => match ctx.ambient.get(&enum_entry(other)) {
+            Some(Ty::Value { domain, .. }) => domain.clone(),
+            _ => {
+                return err(format!(
+                    "a `let` inside an expression is ascribed a scalar type or an \
+                     enum, and `{other}` is neither"
+                ));
+            }
+        },
+    };
+    let opt = Optionality::new(declared.optional.is_some(), declared.failing.is_some());
+    match ty {
+        Ty::Value {
+            domain: d,
+            opt: o,
+            facts,
+        } if d == domain
+            && (!o.may_be_missing() || opt.may_be_missing())
+            && (!o.may_fail() || opt.may_fail()) =>
+        {
+            Ok(Ty::Value {
+                domain: d,
+                opt,
+                facts,
+            })
+        }
+        other => err(format!(
+            "this `let` is declared `{}` but its value is {}",
+            type_expr_text(declared, &tname.name),
+            describe_ty(&other)
+        )),
+    }
+}
+
+/// The text of a named type with its markers, for a diagnostic.
+fn type_expr_text(t: &TypeExpr, name: &str) -> String {
+    format!(
+        "{name}{}{}",
+        if t.optional.is_some() { "?" } else { "" },
+        if t.failing.is_some() { "!" } else { "" }
+    )
 }
 
 /// A path a state test narrows: a name, or member access on one
@@ -1353,11 +1549,15 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         }
         // A bracketed head written without its operand (ADR 0053).
         ExprKind::TypeApp { head, args } => apply_type_app(ctx, head, args, &[], expr.span),
-        ExprKind::Tuple(..) | ExprKind::Record(..) | ExprKind::Block(..) => {
+        // A block is its result with the bindings in scope (ADR 0072).
+        ExprKind::Block(block) => {
+            let (inner, tail) = bind_block(ctx, block)?;
+            type_expr(&inner, tail)
+        }
+        ExprKind::Tuple(..) | ExprKind::Record(..) => {
             let what = match expr.kind {
                 ExprKind::Tuple(..) => "a tuple",
-                ExprKind::Record(..) => "a record",
-                _ => "a `{ ... }` block",
+                _ => "a record",
             };
             Err(vec![TypeError::new(
                 format!("{what} is not a single value, so it cannot appear inside an expression"),
@@ -6972,6 +7172,68 @@ mod tests {
             ("row_count 1 2", "unknown function `row_count`"),
             ("r.size 1", "only a function named by `let` or a module"),
             ("(1, 2) == 1", "a tuple is not a single value"),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
+    // ADR 0072: a block is its result, with bindings that hold values only.
+    #[test]
+    fn a_value_block_types_as_its_result() {
+        let row = row_ctx();
+        assert_eq!(
+            ty_of(&row, "{ let t = r.temperature; let u = t * 2.0; u + 1.0 }"),
+            ty_of(&row, "r.temperature * 2.0 + 1.0")
+        );
+        // A binding is a path, so a state test on it narrows its branch.
+        assert_eq!(
+            ty_of(&row, "{ let p = r.peak; if p is missing then 0.0 else p }"),
+            ty_of(&row, "r.temperature")
+        );
+        // An ascription may widen the markers.
+        assert!(ty_of(&row, "{ let t: real? = r.temperature; t ?? 0.0 }").is_ok());
+    }
+
+    #[test]
+    fn a_value_block_rejects_what_it_cannot_bind() {
+        let row = row_ctx();
+        for (src, needle) in [
+            (
+                "{ let c = r.size }",
+                "a block ends in its result expression",
+            ),
+            ("{ r.size; r.size }", "only the final expression of a block"),
+            ("{ let p = (.a = 1); p.a }", "a record is built only where"),
+            (
+                "{ let q = (1, 2); r.size }",
+                "a collection is built only where",
+            ),
+            (
+                "{ let f = |x| x; f 1 }",
+                "a function is named only at the top level",
+            ),
+            (
+                "{ let s = bag.sum; r.size }",
+                "a function is named only at the top level",
+            ),
+            ("{ let (a, b) = r.size; a }", "`let (a, b)` destructures"),
+            (
+                "{ assert r.size > 0; r.size }",
+                "an `assert` is not allowed",
+            ),
+            ("{ let a = c; let c = 1; a }", "unknown name `c`"),
+            (
+                "{ let t: int = r.temperature; t }",
+                "declared `int` but its value is",
+            ),
+            (
+                "{ let t: real = r.peak; t }",
+                "declared `real` but its value is",
+            ),
         ] {
             let errs = ty_of(&row, src).expect_err(src);
             assert!(

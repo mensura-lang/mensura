@@ -142,10 +142,19 @@ See [Views](../transforming/views.md),
 | value from a text | `parse[int!] "{}" s`, `parse[date!] "{:%d/%m/%Y}" s`, `s \|> parse[real!] "{:,}"` |
 | record from a text | `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as `(parse[...] t s).a` |
 | missing or invalid value | `missing`, `invalid` |
-| block | `{ let a = x; expression }` |
+| block, anywhere its result may stand | `{ let a = x; let b = a * 2.0; (.a = a, .b = b) }` |
 
 The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 `round_even`.
+
+A block names a value once.  It may stand anywhere its last expression
+may, so a lambda body that returns a record or rows can be a block:
+`|_, b| { let n = #b; (.n = n, .twice = n * 2) }`.  Each `let` sees the
+lambda's parameters and the bindings before it.  A `let` holds a value,
+never a record literal, a collection, or a function, and inside a lambda
+it may not reuse a name already bound there.  Every `let`, in a block, a
+view body, or a constant, must be read; discard an unused side of a
+split with `_`.
 
 A `format` template is a text literal with one placeholder, `{}` for
 the plain text of the value or `{:spec}`, or with only named ones,

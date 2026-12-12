@@ -24,6 +24,7 @@ use mensura_syntax::{
     UnitDecl, ViewDecl,
 };
 
+use crate::blocks::Item as BlockItem;
 use crate::consts::{ConstDecl, ConstValue, eval_const_bindings};
 use crate::model::{ColumnType, ResolvedProgram};
 use crate::modules::ModuleEnv;
@@ -195,6 +196,9 @@ fn collect_declarations<'a>(
             }
             Item::View(v) => {
                 check_case(&v.name.name, v.name.span, Case::Snake, "view", errors);
+                for (message, span) in crate::blocks::binding_errors(&v.body, BlockItem::View) {
+                    errors.push(ResolveError::new(message, span));
+                }
                 views.push(v);
             }
             Item::Partition(p) => {
@@ -214,6 +218,9 @@ fn collect_declarations<'a>(
                 }
                 LetKind::Value { ty, value } => {
                     check_case(&l.name.name, l.name.span, Case::Snake, "let", errors);
+                    for (message, span) in crate::blocks::binding_errors(value, BlockItem::Const) {
+                        errors.push(ResolveError::new(message, span));
+                    }
                     const_decls.push(ConstDecl {
                         name: &l.name,
                         ty: ty.as_ref(),
@@ -2370,6 +2377,55 @@ mod tests {
         );
     }
 
+    // ADR 0072: every `let` is read, and inside a lambda none rebinds a
+    // name already bound there.
+    #[test]
+    fn every_binding_is_read_and_none_rebinds_inside_a_lambda() {
+        let stores = "unit Sensor { id: text }
+            store readings { unit { Sensor } attr { celsius: real } }\n";
+        let unread = "is bound but never read";
+        let rebound = "is already bound in this lambda";
+        for (src, needle) in [
+            ("let a { let b = 1; 2 }", unread),
+            ("view v { let t = readings; readings }", unread),
+            (
+                "view v { let (hot, cold) = readings |> split |k| k.id == \"a\"; hot }",
+                unread,
+            ),
+            (
+                "view v { readings |> flat_map |k, r| { let c = r.celsius; (.f = 1.0) } }",
+                unread,
+            ),
+            (
+                "view v { readings |> flat_map |k, r| { let r = r.celsius; (.f = r) } }",
+                rebound,
+            ),
+            (
+                "view v { readings |> flat_map |k, r| \
+                 { let c = r.celsius; let c = c * 2.0; (.f = c) } }",
+                rebound,
+            ),
+            (
+                "view v { readings |> flat_map |k, r| { let c = r.celsius; \
+                 (.f = { let c = 2.0; c }) } }",
+                rebound,
+            ),
+            ("let f { |x| { let x = 1; x } }", rebound),
+        ] {
+            let errs = errors(&format!("{stores}{src}"));
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+        // A discarded side is `_`, and a later `let` may read an earlier one.
+        resolve_program(&format!(
+            "{stores}view v {{ let (hot, _) = readings |> split |k| k.id == \"a\"; \
+             let warm = hot; warm }}"
+        ))
+        .expect("every binding read");
+    }
+
     #[test]
     fn closures_capture_by_value_and_shadow_lexically() {
         // A closure escaping its block keeps the block's locals.
@@ -2390,7 +2446,7 @@ mod tests {
         .expect("capture by value");
         assert_eq!(filter_condition(&program, 0), "(r.size > 3)");
         // A parameter shadows a captured local of the same name...
-        resolve_program("let f { let x = 10; |x| x }\nlet v { f 2 }")
+        resolve_program("let f { let x = 10; let g = |x| x; g x }\nlet v { f }")
             .expect("parameter shadows a captured local");
         // ...and a top-level binding; the body still reaches unshadowed
         // top-level names on demand.
@@ -3105,7 +3161,7 @@ mod tests {
             two_parts("train -> test")
                 + "view v { "
                 + split
-                + "let (x, y) = "
+                + "let (x, _) = "
                 + pair
                 + " |> assume { confined }; x }"
         };

@@ -73,6 +73,30 @@ raises the per-key cardinality to `bag`: the key no longer identifies a single
 row, which is exactly the fact the type carries forward.  That distinction is
 what a later `pivot` consults, since [pivoting](pivot.md) demands `singletons`.
 
+## Naming a value inside the body
+
+When the body needs one computed value in several places, name it once
+with a block, `{ let name = expression; ... }`, whose last expression is
+what the body returns:
+
+```mensura
+{{#include ../examples/flat-map-block.mensura}}
+```
+
+`gross` is computed once per order and read three times, and `net` is
+built from it.  A block stands anywhere its last expression may, so the
+last expression here is an ordinary `flat_map` body: an `if` that keeps
+the row or drops it.  The same holds for a record returned by `map_bags`
+and for the key record of a `lookup`, and a block can also be a single
+field's value.
+
+Each `let` sees the lambda's parameters and the bindings before it.  A
+binding holds a value, such as a number, a row, or the record a `parse`
+returns; a record you build yourself is written where the row is
+returned, not bound to a name.  Inside a lambda a binding takes a fresh
+name, never one already bound there, such as `r`.  And every `let` must
+be read: a binding nothing uses is an error.
+
 ## Why one primitive
 
 Collapsing rewrite, filter, and expand into `flat_map` keeps the algebra small

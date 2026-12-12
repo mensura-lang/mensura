@@ -47,7 +47,8 @@ To work with one side on its own, name the sides as you bind the pair:
 
 `let (_, rest)` binds each side of the split to a name: the first is the side
 where the predicate holds, the second the side where it does not, and `_`
-discards a side you do not need.  Each name is an ordinary table, so `rest`
+discards a side you do not need; a named side nothing reads is an error,
+as is any `let` nothing reads.  Each name is an ordinary table, so `rest`
 carries on into a `flat_map`, and a view may end in either side.  The sides
 keep what the split established: they share no machine.
 

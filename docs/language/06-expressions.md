@@ -66,10 +66,12 @@ Each bracket has exactly one role:
   (`docs/decisions/0043-record-spread.md`).  A `( )` is *either* a
   positional collection or all record items, never mixed.  A
   heterogeneous sequence `([ ... ])` is reserved for the future (ADR 0015).
-- **`{ }`** is for blocks and declaration bodies, never a value.  In
-  expression position it is a statement block (`let` / `assert` statements and
-  an optional result), which is why `assume { complete }` is just
-  `assume` applied to a block.
+- **`{ }`** is for blocks and declaration bodies.  In expression
+  position it is a block, `{ let a = x; result }`, a value wherever its
+  result may stand ("Blocks" below,
+  `docs/decisions/0072-value-blocks.md`).  An operation's block argument
+  keeps its own meaning by position, which is why `assume { complete }`
+  is just `assume` applied to a block.
 - **`[ ]`** is a parameter list at a declaration site, such as
   `Tabular[Person]` or `FeatureWindow[U]`.  It does not appear in
   expressions.
@@ -162,6 +164,42 @@ lambda's bars are `|` immediately followed by a parameter list, never by
 with no space (`|x|>0`), which a maximal-munch lexer would read as
 `|x` then `|>`; writing the comparison with a space (`|x| > 0`)
 resolves it, and the formatter enforces that spacing.
+
+### Blocks
+
+A block names a value once and reads it as often as needed:
+`{ let a = x; let b = f a; result }`.  It is admitted exactly where its
+result expression is, and its value is the result's, with the bindings
+in scope (`docs/decisions/0072-value-blocks.md`).  That includes the
+places a stage reads a record: a `map_bags` body, a `flat_map` row,
+collection, or `if` over rows, and a lookup's key record.  There the
+stage reads the block's result, and every record rule applies to it
+unchanged.
+
+```mensura
+readings
+|> flat_map |_, r| {
+     let gross = r.price * cast[real] r.quantity;
+     if gross <= 0.0 then () else (.gross = gross, .net = gross - r.discount)
+   }
+```
+
+Bindings are sequential: each sees the lambda's parameters, the earlier
+bindings, enclosing blocks, and the top-level names.  A binding may hold
+any value, including a row, a unit-reference group, the fiber, or the
+record a record `parse` returns, and may carry an ascription
+`let a: real? = ...` that widens its markers.  A binding may not bind a
+record literal or a collection (only a stage builds those), a function
+(only a top-level `let` creates one), or a `let (a, b)` pair (only a view
+body has one), and an `assert` is not admitted.  Inside a lambda, a
+binding may not reuse a name already bound there, by a parameter or by
+another binding.  A bound name is a path, so a state test on it narrows
+the branch it guards.
+
+Every `let` is read: a binding whose name nothing reads is an error, in
+a value block, a top-level const block, and a view body alike.  A block
+means its result with each binding substituted, so naming a value
+changes no result; the evaluator computes each binding once.
 
 ### Conditionals
 

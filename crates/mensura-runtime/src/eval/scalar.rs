@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mensura_syntax::{BinOp, Expr, ExprKind, Marker, Presence, UnOp, flatten_app};
+use mensura_syntax::{BinOp, Expr, ExprKind, Marker, Presence, Stmt, UnOp, flatten_app};
 use mensura_types::ColumnType;
 
 use crate::temporal;
@@ -84,8 +84,37 @@ pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError
             let (head, args) = flatten_app(expr);
             apply_value_fn(scope, head, &args)
         }
+        ExprKind::Block(_) => {
+            let (inner, tail) = bind_block(scope, expr)?;
+            eval_scalar(&inner, tail)
+        }
         _ => internal("expression form the checker should have rejected"),
     }
+}
+
+/// A block's bindings evaluated into a copy of `scope`, each once, in
+/// order, and its result expression (ADR 0072).  Nested blocks are peeled
+/// too; anything else comes back unchanged with the scope as it was.
+pub(super) fn bind_block<'e>(
+    scope: &Scope,
+    expr: &'e Expr,
+) -> Result<(Scope, &'e Expr), EvalError> {
+    let mut inner = scope.clone();
+    let mut e = expr;
+    while let ExprKind::Block(block) = &e.kind {
+        let Some((Stmt::Expr(tail), lets)) = block.stmts.split_last() else {
+            return internal("a block with no result (the checker rejects this)");
+        };
+        for stmt in lets {
+            let Stmt::Let { name, value, .. } = stmt else {
+                return internal("a block statement the checker should have rejected");
+            };
+            let v = eval_scalar(&inner, value)?;
+            inner.insert(name.name.clone(), v);
+        }
+        e = tail;
+    }
+    Ok((inner, e))
 }
 
 /// The elements a mapper is applied over, one binding per element.

@@ -1278,6 +1278,13 @@ impl<'a> Parser<'a> {
                 if s == "if" {
                     return self.parse_if();
                 }
+                // Bindings inside an expression live in a block (ADR 0072).
+                if s == "let" {
+                    return Err(self.error(
+                        "a `let` inside an expression needs a block: write \
+                         `{ let x = ...; result }`",
+                    ));
+                }
                 if is_expr_reserved(&s) {
                     return Err(self.error(format!("`{s}` is a reserved operator, not a value")));
                 }
@@ -2739,6 +2746,18 @@ mod tests {
             "(app (app parse[.a:int! .b:text!] \"{.a} {.b}\") s)"
         );
         assert_eq!(sexpr(&expr("f[int, .a: real] x")), "(app f[int .a:real] x)");
+    }
+
+    #[test]
+    fn a_let_in_an_expression_needs_a_block() {
+        // ADR 0072: the braces delimit the bindings.
+        for (src, needle) in [
+            ("|r| let c = r.x; c", "needs a block"),
+            ("1 + let", "needs a block"),
+        ] {
+            assert!(expr_err(src).message.contains(needle), "{src}");
+        }
+        assert!(parse_expr(&tokenize("|r| { let c = r.x; c }").unwrap()).is_ok());
     }
 
     #[test]

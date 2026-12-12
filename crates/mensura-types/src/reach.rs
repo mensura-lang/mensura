@@ -498,6 +498,22 @@ pub fn key_reads(param: &str, body: &Expr, key: &[String]) -> BTreeSet<String> {
 /// A label computed from the key, renamed (`.g = k.f`), or read from the
 /// row carries nothing, and a record with a spread is not looked into.
 pub fn carried_fields(param: &str, body: &Expr, key: &[String]) -> BTreeSet<String> {
+    // A block is read through to its record, and a field naming a binding
+    // is read as the binding's value (ADR 0072): `let s = k.f; (.f = s)`
+    // carries `f`.  No binding can rebind `param`, so following is safe.
+    let mut bindings: BTreeMap<&str, &Expr> = BTreeMap::new();
+    let mut body = body;
+    while let ExprKind::Block(block) = &body.kind {
+        let Some(Stmt::Expr(tail)) = block.stmts.last() else {
+            return BTreeSet::new();
+        };
+        for stmt in &block.stmts {
+            if let Stmt::Let { name, value, .. } = stmt {
+                bindings.insert(&name.name, value);
+            }
+        }
+        body = tail;
+    }
     let ExprKind::Record(items) = &body.kind else {
         return BTreeSet::new();
     };
@@ -506,11 +522,28 @@ pub fn carried_fields(param: &str, body: &Expr, key: &[String]) -> BTreeSet<Stri
         let RecordItem::Field(f) = item else {
             return BTreeSet::new();
         };
-        if member_path(param, &f.value).is_some_and(|p| p == f.name.name && key.contains(&p)) {
+        let value = followed(&f.value, &bindings);
+        if member_path(param, &value).is_some_and(|p| p == f.name.name && key.contains(&p)) {
             carried.insert(f.name.name.clone());
         }
     }
     carried
+}
+
+/// `e` with a binding at its head replaced by the binding's value, through
+/// any chain of bindings: `s.a` under `let s = k.g` is `k.g.a`.
+fn followed(e: &Expr, bindings: &BTreeMap<&str, &Expr>) -> Expr {
+    match &e.kind {
+        ExprKind::Name(n) => match bindings.get(n.as_str()) {
+            Some(v) => followed(v, bindings),
+            None => e.clone(),
+        },
+        ExprKind::Member(base, field) => Expr {
+            kind: ExprKind::Member(Box::new(followed(base, bindings)), field.clone()),
+            span: e.span,
+        },
+        _ => e.clone(),
+    }
 }
 
 /// The dotted path of a member chain rooted at `param`: `k.a.b` is `a.b`.
@@ -650,6 +683,15 @@ mod tests {
         assert_eq!(carried("|k, r| (.cohort = f k.cohort)"), set(&[]));
         assert_eq!(carried("|k, r| (...r, .cohort = k.cohort)"), set(&[]));
         assert_eq!(carried("|k, r| k"), set(&[]));
+        // Through a block, a binding is read as its value (ADR 0072).
+        assert_eq!(
+            carried("|k, r| { let c = k.cohort; let d = c; (.cohort = d) }"),
+            set(&["cohort"])
+        );
+        assert_eq!(
+            carried("|k, r| { let c = f k.cohort; (.cohort = c) }"),
+            set(&[])
+        );
     }
 
     #[test]

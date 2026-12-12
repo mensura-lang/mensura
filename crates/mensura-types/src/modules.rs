@@ -121,11 +121,18 @@ fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
     for item in &program.items {
         match item {
             Item::Let(l) => match &l.kind {
-                LetKind::Value { ty, value } => decls.push(ConstDecl {
-                    name: &l.name,
-                    ty: ty.as_ref(),
-                    value,
-                }),
+                LetKind::Value { ty, value } => {
+                    for (message, _) in
+                        crate::blocks::binding_errors(value, crate::blocks::Item::Const)
+                    {
+                        errors.push(prefixed(&message));
+                    }
+                    decls.push(ConstDecl {
+                        name: &l.name,
+                        ty: ty.as_ref(),
+                        value,
+                    })
+                }
                 LetKind::DimAlias { .. } => errors.push(prefixed(
                     "module type-level exports (dimension aliases) are not yet supported",
                 )),

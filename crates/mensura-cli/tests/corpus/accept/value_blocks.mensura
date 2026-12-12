@@ -1,0 +1,84 @@
+// Accepted: a `{ let ...; e }` block stands wherever `e` may (ADR 0072):
+// as a `map_bags` record, a `flat_map` row, collection, or `if` over rows,
+// a lookup key record, a field value, a fold mapper, and a const
+// function's body applied in a view.  A binding may hold a `parse`
+// result, and a state test on a binding narrows its branch.
+import stats
+
+unit Site {
+  code: text
+}
+unit Sensor {
+  id: text
+}
+unit Reading {
+  sensor: Sensor
+  seq: int
+}
+
+store sites {
+  unit { Site }
+  attr { region: text }
+}
+store sensors {
+  unit { Sensor }
+  attr {
+    site: text
+    label: text
+  }
+}
+store readings {
+  unit { Reading }
+  attr {
+    raw: text
+    celsius: real
+    offset: real?
+  }
+  domain { sensor: sensors }
+}
+
+let fahrenheit { |c| { let scaled = c * 1.8; scaled + 32.0 } }
+
+view summary {
+  readings
+  |> demote seq
+  |> assume { complete }
+  |> map_bags |_, b| {
+       let n = #b;
+       let mean = stats.mean b.celsius;
+       (
+         .count = n,
+         .mean = mean,
+         .spread = fold `+` (|x| { let d = x - mean; d * d }) b.celsius
+       )
+     }
+}
+
+view corrected {
+  readings
+  |> flat_map |_, r| {
+       let off = r.offset;
+       if off is missing then () else (.celsius = r.celsius + off)
+     }
+}
+
+view doubled {
+  readings
+  |> flat_map |_, r| {
+       let c = r.celsius;
+       ((.v = c), (.v = { let twice = c * 2.0; twice }))
+     }
+}
+
+view parsed {
+  readings
+  |> flat_map |_, r| {
+       let p = parse[.value: real!, .bay: int!] "{.value} at bay {.bay}" r.raw;
+       (.value = p.value !! missing, .bay = p.bay !! missing,
+        .warm = fahrenheit r.celsius)
+     }
+}
+
+view located {
+  sensors |> lookup sites |_, r| { let code = r.site; (.code = code) }
+}
