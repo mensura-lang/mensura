@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Amends `0057-format-and-parse.md`: decision 4 (the real
+Accepted and implemented.  Amends `0057-format-and-parse.md`: decision 4 (the real
 language gains a leading and a trailing dot), decision 5 (the reading
 language of each spec, and one new spec, `{:,}`), and decision 1 (a
 few templates `format` accepts are rejected by `parse`).  Implements

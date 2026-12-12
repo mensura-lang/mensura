@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): the result type of `parse` takes no `?`;
+// a missing text gives a missing value by lifting (ADR 0057, decision 2).
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr { count: text? }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = parse[int?!] "{}" r.count !! missing)
+}

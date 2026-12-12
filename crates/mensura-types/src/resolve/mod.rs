@@ -315,9 +315,9 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // `to_real` (an ordinary name again, like the aggregates) and adds
         // `cast`, whose bracketed head is never looked up but must not be
         // shadowed by a binding a reader would mistake for it.  ADR 0060
-        // adds `try`.
-        const EXPR_BUILTINS: [&str; 8] = [
-            "cast", "format", "fold", "map", "scan", "prescan", "desc", "try",
+        // adds `try`, and ADR 0057 `format` and `parse`.
+        const EXPR_BUILTINS: [&str; 9] = [
+            "cast", "format", "parse", "fold", "map", "scan", "prescan", "desc", "try",
         ];
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
@@ -430,7 +430,27 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
             .collect();
         ambient.insert(name.clone(), crate::expr_check::Ty::Record(members));
     }
-    let subst = crate::lower::Subst::new(&const_values, &modules);
+    // The enums, under names no program can write, so that a bracket naming
+    // one types (`parse[Status!]`, ADR 0068) and its lowering can carry the
+    // variants to the evaluator.
+    let mut enum_types = BTreeMap::new();
+    for e in enums.values() {
+        let domain = ColumnType::Enum {
+            name: e.name.name.clone(),
+            variants: e.variants.iter().map(|v| v.value.clone()).collect(),
+            ordered: e.ordered,
+        };
+        ambient.insert(
+            crate::expr_check::enum_entry(&e.name.name),
+            crate::expr_check::Ty::Value {
+                domain: domain.clone(),
+                opt: crate::expr_check::Optionality::Total,
+                facts: crate::expr_check::Facts::NONE,
+            },
+        );
+        enum_types.insert(e.name.name.clone(), domain);
+    }
+    let subst = crate::lower::Subst::new(&const_values, &modules, enum_types);
     ValueEnv {
         modules,
         const_values,
@@ -2592,7 +2612,7 @@ mod tests {
         // an error (ADR 0027, Decision 3).  The protection covers exactly
         // what is still ambient, which after ADR 0031 Decision 8 and
         // ADR 0053 is the primitives and `cast`, and `try` (ADR 0060).
-        for name in ["cast", "format", "fold", "map", "try"] {
+        for name in ["cast", "format", "parse", "fold", "map", "try"] {
             let errs = errors(&format!("let {name} {{ |x| x }}"));
             assert!(
                 errs.iter().any(|e| e

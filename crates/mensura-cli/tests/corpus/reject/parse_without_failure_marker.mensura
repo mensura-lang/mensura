@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): `parse` fails on a text outside its
+// template, so its bracket must say `int!` (ADR 0057, decision 2).
+unit Reading {
+  id: text
+}
+
+store readings {
+  unit { Reading }
+  attr { count: text }
+}
+
+view bad {
+  readings |> flat_map |k, r| (.n = parse[int] "{}" r.count)
+}

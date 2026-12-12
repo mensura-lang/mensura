@@ -1340,6 +1340,7 @@ fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>
     match ctx.lookup(name) {
         Some(ty) => Ok(ty.clone()),
         None if name == "format" => type_format(ctx, &[], span),
+        None if name == "parse" => Err(vec![parse_needs_bracket(span)]),
         None => Err(vec![TypeError::new(format!("unknown name `{name}`"), span)]),
     }
 }
@@ -1423,6 +1424,9 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
     // is typed on its own, like `desc`.  A local of that name shadows it.
     if name == "format" && ctx.lookup(name).is_none() {
         return type_format(ctx, &args, head.span);
+    }
+    if name == "parse" && ctx.lookup(name).is_none() {
+        return Err(vec![parse_needs_bracket(head.span)]);
     }
     let [arg] = args[..] else {
         return Err(not_applicable(ctx, head));
@@ -2656,6 +2660,158 @@ fn type_format(ctx: &Context, args: &[&Expr], head_span: Span) -> Result<Ty, Vec
     })
 }
 
+/// The ambient entry under which the resolver records an enum declaration,
+/// so that a bracket naming it (`parse[Status!]`) types.  The space makes
+/// it a name no program can write, so it never collides with a binding.
+pub fn enum_entry(name: &str) -> String {
+    format!("__enum {name}")
+}
+
+/// The template's placeholder kind for a domain `format` and `parse`
+/// handle, or `None` for a quantity.
+fn template_kind(domain: &ColumnType) -> Option<mensura_syntax::formatting::Kind> {
+    use mensura_syntax::formatting::Kind;
+    Some(match domain {
+        ColumnType::Int => Kind::Int,
+        ColumnType::Real => Kind::Real,
+        ColumnType::Bool => Kind::Bool,
+        ColumnType::Date => Kind::Date,
+        ColumnType::Instant => Kind::Instant,
+        ColumnType::Text => Kind::Text,
+        ColumnType::Enum { .. } => Kind::Enum,
+        ColumnType::Quantity(_) => return None,
+    })
+}
+
+/// `parse` written without its bracket: the bracket names the result type,
+/// which the text cannot.
+fn parse_needs_bracket(span: Span) -> TypeError {
+    TypeError::new(
+        "`parse` names the type it reads in brackets, with its `!`, as in \
+         `parse[int!] \"{}\" s`",
+        span,
+    )
+}
+
+/// `parse[T!] t s` (ADR 0057 decision 2, ADR 0068): the value of type `T`
+/// that text `s` holds in template `t`, failed when `s` is outside the
+/// template's language.  The bracket is the result type and must carry its
+/// `!`; the input's `?` and `!` lift, so a `text?` gives a `T?!`.
+fn type_parse(
+    ctx: &Context,
+    targs: &[mensura_syntax::TypeExpr],
+    args: &[&Expr],
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
+    use mensura_syntax::TypeKind;
+    use mensura_syntax::formatting::{Spec, Template};
+    let err = |msg: String, at: Span| Err(vec![TypeError::new(msg, at)]);
+    let [target] = targs else {
+        return err(
+            "`parse` takes one result type, as in `parse[int!] \"{}\" s`".to_string(),
+            span,
+        );
+    };
+    let TypeKind::Named(tname) = &target.kind else {
+        return err(
+            "`parse` does not read a quantity: read a `real` and multiply it \
+             by its unit, as in `parse[real!] \"{} km\" s * si.km`"
+                .to_string(),
+            target.span,
+        );
+    };
+    if let Some(q) = target.optional {
+        return err(
+            "the result type of `parse` takes no `?`: a missing text gives a \
+             missing value without it"
+                .to_string(),
+            q,
+        );
+    }
+    let domain = match tname.name.as_str() {
+        "int" => ColumnType::Int,
+        "real" => ColumnType::Real,
+        "bool" => ColumnType::Bool,
+        "date" => ColumnType::Date,
+        "instant" => ColumnType::Instant,
+        "text" => ColumnType::Text,
+        "string" => return err(crate::model::RETIRED_STRING.to_string(), tname.span),
+        other => match ctx.ambient.get(&enum_entry(other)) {
+            Some(Ty::Value { domain, .. }) => domain.clone(),
+            _ => {
+                return err(
+                    format!(
+                        "`parse` reads `int`, `real`, `bool`, `date`, `instant`, \
+                         `text`, or an enum, and `{other}` is none of them"
+                    ),
+                    tname.span,
+                );
+            }
+        },
+    };
+    if target.failing.is_none() {
+        return err(
+            format!(
+                "`parse` fails on a text outside its template, so its result \
+                 type says so: write `parse[{}!]`",
+                tname.name
+            ),
+            target.span,
+        );
+    }
+    let (template, text) = match args {
+        [template, text] => (template, text),
+        [] | [_] => {
+            return err(
+                "`parse[...]` needs a template and the text to read, as in \
+                 `parse[int!] \"{}\" s`"
+                    .to_string(),
+                span,
+            );
+        }
+        [_, _, extra, ..] => {
+            return err(
+                "the template has one placeholder, so `parse` reads one text \
+                 after it"
+                    .to_string(),
+                extra.span,
+            );
+        }
+    };
+    let ExprKind::Str(src) = &template.kind else {
+        return err(
+            "the template of `parse` is a string literal, so that it is \
+             checked with the program"
+                .to_string(),
+            template.span,
+        );
+    };
+    let t = Template::parse(src).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    let kind = template_kind(&domain).expect("a named scalar type is no quantity");
+    let spec =
+        Spec::parse(t.spec.as_deref(), kind).map_err(|e| vec![TypeError::new(e, template.span)])?;
+    t.check_parse(&spec, kind)
+        .map_err(|e| vec![TypeError::new(e, template.span)])?;
+    let opt = match type_expr(ctx, text)? {
+        Ty::Value {
+            domain: ColumnType::Text,
+            opt,
+            ..
+        } => opt,
+        other => {
+            return err(
+                format!("`parse` reads a `text`, found {}", describe_ty(&other)),
+                text.span,
+            );
+        }
+    };
+    Ok(Ty::Value {
+        domain,
+        opt: opt.join(Optionality::Failing),
+        facts: Facts::NONE,
+    })
+}
+
 /// The rounding modes of a `real` to `int` cast (ADR 0053, Decision 3), in
 /// the order a diagnostic lists them.  `exact` is the fallible sibling and
 /// is listed separately, since it needs an `int?` target.
@@ -2671,10 +2827,8 @@ fn valid_int_modes() -> String {
     )
 }
 
-/// A bracketed head applied to `args` (ADR 0053, Decision 7).  Only `cast`
-/// accepts brackets today; `parse` is reserved for the text conversions and
-/// does not exist yet, so it is reported as unknown rather than as a name
-/// that never takes brackets.
+/// A bracketed head applied to `args` (ADR 0053, Decision 7).  `cast` and
+/// `parse` (ADR 0057) accept brackets; any other head does not.
 fn apply_type_app(
     ctx: &Context,
     head: &Ident,
@@ -2695,14 +2849,12 @@ fn apply_type_app(
                 span,
             )]),
         },
-        "parse" => Err(vec![TypeError::new(
-            "unknown name `parse`".to_string(),
-            head.span,
-        )]),
+        "parse" => type_parse(ctx, targs, args, span),
         other => Err(vec![TypeError::new(
             format!(
                 "`{other}` does not take bracketed type arguments; only `cast` \
-                 does (apply `{other}` to its arguments by juxtaposition)"
+                 and `parse` do (apply `{other}` to its arguments by \
+                 juxtaposition)"
             ),
             span,
         )]),
@@ -2806,8 +2958,9 @@ fn type_cast(
     }
     let text = |at: Span| {
         err(
-            "text is not converted by `cast`; formatting and parsing text are \
-             not available yet"
+            "text is not converted by `cast`: write a value as text with \
+             `format`, and read one from text with `parse`, as in \
+             `parse[real!] \"{}\" s`"
                 .to_string(),
             at,
         )
@@ -4272,6 +4425,19 @@ mod tests {
                 .collect();
             ambient.insert(name.to_string(), Ty::Record(members));
         }
+        // The declaration of `r.status`'s enum, as the resolver records it.
+        ambient.insert(
+            enum_entry("Status"),
+            Ty::Value {
+                domain: ColumnType::Enum {
+                    name: "Status".to_string(),
+                    variants: vec!["active".to_string(), "closed".to_string()],
+                    ordered: false,
+                },
+                opt: Optionality::Total,
+                facts: Facts::NONE,
+            },
+        );
         ambient
     }
 
@@ -5444,8 +5610,8 @@ mod tests {
                 .contains("multiplying by its unit")
         );
         // Text is format and parse, not a cast.
-        assert!(cast_error(&row, "cast[real] r.note").contains("parsing text"));
-        assert!(cast_error(&row, "cast[text] r.size").contains("parsing text"));
+        assert!(cast_error(&row, "cast[real] r.note").contains("with `parse`"));
+        assert!(cast_error(&row, "cast[text] r.size").contains("with `format`"));
         assert!(cast_error(&row, "cast[string] r.size").contains("renamed"));
         // Counting true values has its own names.
         assert!(cast_error(&row, "cast[int] r.flag").contains("`bag.count_true`"));
@@ -5455,14 +5621,12 @@ mod tests {
     }
 
     #[test]
-    fn brackets_are_accepted_only_on_cast() {
+    fn brackets_are_accepted_only_on_cast_and_parse() {
         let row = row_ctx();
         assert!(
             cast_error(&row, "desc[int] r.size")
                 .contains("`desc` does not take bracketed type arguments")
         );
-        // `parse` is reserved for text conversion and does not exist yet.
-        assert!(cast_error(&row, "parse[int] r.note").contains("unknown name `parse`"));
         // A cast needs its operand.
         assert!(cast_error(&row, "cast[real]").contains("needs the value to convert"));
     }
@@ -5955,6 +6119,91 @@ mod tests {
                 "divide it by a unit",
             ),
             (&bag, "format \"{}\" b.size", "a single value"),
+        ] {
+            let errs = ty_of(ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {errs:?}"
+            );
+        }
+    }
+
+    // ADR 0068: `parse[T!]` with one anonymous placeholder.  The reading
+    // languages and the templates `parse` rejects are pinned in
+    // `mensura_syntax::formatting`.
+
+    #[test]
+    fn parse_is_its_bracket_type_failed_and_lifts_the_input_markers() {
+        use ColumnType::{Bool, Date, Instant, Int, Real, Text};
+        let ctx = row_ctx();
+        let status = markers(&ctx, "r.status").0;
+        for (src, want) in [
+            ("parse[int!] \"{}\" k.machine", (Int, "!")),
+            ("parse[int!] \"{:,}\" k.machine", (Int, "!")),
+            ("parse[real!] \"{:.2f} USD\" k.machine", (Real, "!")),
+            ("parse[bool!] \"{}\" k.machine", (Bool, "!")),
+            ("parse[date!] \"{:%d/%m/%Y}\" k.machine", (Date, "!")),
+            (
+                "parse[instant!] \"{:%Y-%m-%d %H:%M%z}\" k.machine",
+                (Instant, "!"),
+            ),
+            ("parse[text!] \"id-{}\" k.machine", (Text, "!")),
+            ("parse[int!] \"{}\" r.note", (Int, "?!")),
+            ("parse[int!] \"{}\" (format \"{}\" r.size)", (Int, "!")),
+        ] {
+            assert_eq!(markers(&ctx, src), want, "{src}");
+        }
+        assert_eq!(
+            markers(&ctx, "parse[Status!] \"[{}]\" k.machine"),
+            (status, "!")
+        );
+        assert_eq!(
+            ty_of(&ctx, "parse[int!] \"{}\" k.machine"),
+            ty_of(&ctx, "k.machine |> parse[int!] \"{}\"")
+        );
+    }
+
+    #[test]
+    fn parse_rejects_what_its_bracket_or_template_does_not_fit() {
+        let row = row_ctx();
+        let bag = bag_ctx();
+        for (ctx, src, needle) in [
+            (&row, "parse \"{}\" k.machine", "in brackets"),
+            (&row, "parse[int] \"{}\" k.machine", "write `parse[int!]`"),
+            (&row, "parse[int?!] \"{}\" k.machine", "takes no `?`"),
+            (
+                &row,
+                "parse[int!, exact] \"{}\" k.machine",
+                "one result type",
+            ),
+            (&row, "parse[length[real]!] \"{}\" k.machine", "multiply it"),
+            (
+                &row,
+                "parse[Nope!] \"{}\" k.machine",
+                "`Nope` is none of them",
+            ),
+            (&row, "parse[int!] \"{}\"", "a template and the text"),
+            (
+                &row,
+                "parse[int!] \"{}\" k.machine k.machine",
+                "reads one text",
+            ),
+            (&row, "parse[int!] r.note k.machine", "a string literal"),
+            (&row, "parse[int!] \"{} {}\" k.machine", "2 placeholders"),
+            (&row, "parse[int!] \"{:.2f}\" k.machine", "`cast[real]`"),
+            (&row, "parse[Status!] \"{:5}\" k.machine", "takes no spec"),
+            (&row, "parse[int!] \"{}\" r.size", "reads a `text`"),
+            (
+                &row,
+                "parse[real!] \"{}.\" k.machine",
+                "cannot read this template back",
+            ),
+            (
+                &row,
+                "parse[instant!] \"{:%H:%M%z}\" k.machine",
+                "which instant",
+            ),
+            (&bag, "parse[int!] \"{}\" b.note", "reads a `text`"),
         ] {
             let errs = ty_of(ctx, src).expect_err(src);
             assert!(

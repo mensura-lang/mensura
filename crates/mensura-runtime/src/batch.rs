@@ -512,6 +512,18 @@ file = "depts.csv"
     }
 
     #[test]
+    fn a_real_cell_may_start_or_end_with_its_dot() {
+        // ADR 0068 decision 1: `.5` and `120.` are `0.5` and `120`.
+        let edge = "code,name,floor_area [meter]\nmath,Mathematics,.5\ncs,Computing,120.\n";
+        let plain = "code,name,floor_area [meter]\nmath,Mathematics,0.5\ncs,Computing,120\n";
+        let expected = run(None, &[("depts.csv", plain)]);
+        assert!(expected.is_ok());
+        assert_eq!(run(None, &[("depts.csv", edge)]), expected);
+        let lone = "code,name,floor_area [meter]\nmath,Mathematics,.\ncs,Computing,\n";
+        assert_rejected("a lone dot", run(None, &[("depts.csv", lone)]), &["`.`"]);
+    }
+
+    #[test]
     fn a_quantity_is_read_in_its_stated_unit() {
         let plain = run(None, &[]).expect("should run");
         let bound = |unit: &str| {

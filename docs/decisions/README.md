@@ -79,4 +79,4 @@ both rows.
 | 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
-| 0068 | Reals may start or end with their dot; `parse[T!]` reads exactly what each `format` spec writes, plus `{:,}` | Proposed; amends 0057 |
+| 0068 | Reals may start or end with their dot; `parse[T!]` reads exactly what each `format` spec writes, plus `{:,}` | Accepted; amends 0057 |

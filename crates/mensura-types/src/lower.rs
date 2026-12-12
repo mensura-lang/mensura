@@ -24,6 +24,7 @@ use std::sync::Arc;
 use mensura_syntax::{BinOp, Block, Expr, ExprKind, Stmt};
 
 use crate::consts::{Closure, ConstValue};
+use crate::model::ColumnType;
 use crate::modules::ModuleEnv;
 
 /// The substitution: const names and module members to literal nodes, and
@@ -40,12 +41,15 @@ pub(crate) struct Subst {
     consts: BTreeMap<String, ExprKind>,
     modules: BTreeMap<String, BTreeMap<String, ExprKind>>,
     closures: BTreeMap<String, Arc<Closure>>,
+    /// The program's enums by name, for `parse[E!]` ([`carry_enum_variants`]).
+    enums: BTreeMap<String, ColumnType>,
 }
 
 impl Subst {
     pub(crate) fn new(
         consts: &BTreeMap<String, ConstValue>,
         modules: &BTreeMap<String, &'static ModuleEnv>,
+        enums: BTreeMap<String, ColumnType>,
     ) -> Subst {
         let mut all_consts: BTreeMap<String, ExprKind> = crate::units::BASE_UNITS
             .iter()
@@ -90,6 +94,7 @@ impl Subst {
             consts: all_consts,
             modules: module_scalars,
             closures,
+            enums,
         }
     }
 }
@@ -416,6 +421,14 @@ fn reduce_spine(
     if let Some(input) = piped {
         args.push(input); // already reduced by the caller
     }
+    if let ExprKind::TypeApp {
+        head: h,
+        args: targs,
+    } = &mut head.kind
+        && h.name == "parse"
+    {
+        carry_enum_variants(targs, s);
+    }
     // A head bound to a non-lambda payload is an alpha-renamed parameter
     // (`x` to `__1_x`, by `shadow_params`): rename the head too, or the
     // application keeps a name nothing binds any more.  This arises when a
@@ -457,6 +470,34 @@ fn reduce_spine(
         }
         _ => *e = rebuild_app(head, args),
     }
+}
+
+/// `parse[E!]` into an enum: the evaluator has no declarations, so the
+/// bracket gains `ordered` or `unordered` and then one entry per variant,
+/// in declaration order, each spelled as a name.  The checker has already
+/// typed the one-entry bracket; this only lowers it (ADR 0068).
+fn carry_enum_variants(targs: &mut Vec<mensura_syntax::TypeExpr>, s: &Subst) {
+    let [target] = targs.as_slice() else {
+        return;
+    };
+    let Some(ColumnType::Enum {
+        variants, ordered, ..
+    }) = target.named().and_then(|n| s.enums.get(&n.name))
+    else {
+        return;
+    };
+    let entry = |name: &str| mensura_syntax::TypeExpr {
+        kind: mensura_syntax::TypeKind::Named(mensura_syntax::Ident {
+            name: name.to_string(),
+            span: target.span,
+        }),
+        optional: None,
+        failing: None,
+        span: target.span,
+    };
+    let mut extra = vec![entry(if *ordered { "ordered" } else { "unordered" })];
+    extra.extend(variants.iter().map(|v| entry(v)));
+    targs.extend(extra);
 }
 
 /// Apply a lambda expression to already-reduced arguments, one saturated

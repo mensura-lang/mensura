@@ -6,9 +6,11 @@
 //! the one entry point.  A `text` is any NFC text ([`crate::unicode`]), and
 //! an enum needs its declaration, which the runtime's reader supplies.
 //!
-//! Unsigned, a number is `(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`; it
-//! is a `real` when it has a fraction or an exponent.  A program writes the
-//! sign as negation, so only the whole-text readers accept a leading `-`.
+//! Unsigned, with `I = 0|[1-9][0-9]*` and `E = [eE][+-]?[0-9]+`, a number
+//! is `I E?`, `I.[0-9]* E?`, or `.[0-9]+ E?`; it is a `real` when it has a
+//! dot or an exponent, so `.5` and `5.` are reals (ADR 0068 decision 1).
+//! A program writes the sign as negation, so only the whole-text readers
+//! accept a leading `-`.
 
 pub use crate::temporal::{normalize_instant, validate_date};
 
@@ -29,7 +31,8 @@ pub enum NumberError {
 }
 
 /// The longest prefix of `s` that is an unsigned number, as its byte
-/// length and kind.  `None` when `s` does not start with a digit.
+/// length and kind.  `None` when `s` starts with neither a digit nor a dot
+/// and a digit.
 pub fn scan_number(s: &str) -> Option<(usize, NumberKind)> {
     let b = s.as_bytes();
     let digits = |from: usize| {
@@ -37,21 +40,23 @@ pub fn scan_number(s: &str) -> Option<(usize, NumberKind)> {
             rest.iter().take_while(|c| c.is_ascii_digit()).count()
         })
     };
+    let mut kind = NumberKind::Int;
     let mut end = match b.first() {
         // A leading zero stands alone: `007` is `0` followed by more text.
         Some(b'0') => 1,
         Some(c) if c.is_ascii_digit() => digits(0),
+        // A leading dot needs a digit after it: `.5`, never `.` or `.e3`.
+        Some(b'.') if digits(1) > 0 => {
+            kind = NumberKind::Real;
+            1 + digits(1)
+        }
         _ => return None,
     };
-    let mut kind = NumberKind::Int;
-    // A fraction or an exponent counts only when its digits follow, so the
-    // dot of `1.id` and the `e` of `1em` are left to the caller.
-    if b.get(end) == Some(&b'.') {
-        let n = digits(end + 1);
-        if n > 0 {
-            end += 1 + n;
-            kind = NumberKind::Real;
-        }
+    // After an integer part a dot is the number's, digits or not (`5.`).
+    // The lexer gives a trailing dot back when a name follows it.
+    if kind == NumberKind::Int && b.get(end) == Some(&b'.') {
+        end += 1 + digits(end + 1);
+        kind = NumberKind::Real;
     }
     if matches!(b.get(end), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
@@ -90,6 +95,7 @@ pub fn parse_real(s: &str) -> Result<f64, NumberError> {
     if whole(s).is_none() {
         return Err(NumberError::Malformed);
     }
+    // The standard library reads `.5`, `5.`, and `5.e3` as the grammar does.
     match s.parse::<f64>() {
         Ok(x) if x.is_finite() => Ok(x),
         _ => Err(NumberError::OutOfRange),
@@ -149,13 +155,22 @@ mod tests {
             // A leading zero stands alone.
             ("007", Some((1, Int))),
             ("0.5", Some((3, Real))),
-            // A dot or an `e` without digits is not part of the number.
-            ("1.id", Some((1, Int))),
-            ("1.", Some((1, Int))),
+            // A dot may start or end a real; an `e` without digits is not
+            // part of the number.
+            ("1.", Some((2, Real))),
+            ("1.id", Some((2, Real))),
+            ("1.e3", Some((4, Real))),
+            ("1.em", Some((2, Real))),
+            (".5", Some((2, Real))),
+            (".5e-3x", Some((5, Real))),
+            ("0.", Some((2, Real))),
+            ("1.5.5", Some((3, Real))),
             ("1em", Some((1, Int))),
             ("1e+", Some((1, Int))),
             ("1.5e", Some((3, Real))),
-            (".5", None),
+            (".", None),
+            (".e3", None),
+            ("..5", None),
             ("-1", None),
             ("x", None),
             ("", None),
@@ -177,6 +192,8 @@ mod tests {
             ("007", Err(Malformed)),
             ("+7", Err(Malformed)),
             ("3.0", Err(Malformed)),
+            ("3.", Err(Malformed)),
+            (".3", Err(Malformed)),
             ("3e2", Err(Malformed)),
             (" 3", Err(Malformed)),
             ("3 ", Err(Malformed)),
@@ -227,10 +244,23 @@ mod tests {
             ("1e-400", Ok(0.0)),
             ("1e400", Err(OutOfRange)),
             ("-1e400", Err(OutOfRange)),
+            // The dot may start or end the number.
+            (".5", Ok(0.5)),
+            ("-.5", Ok(-0.5)),
+            ("5.", Ok(5.0)),
+            ("-5.", Ok(-5.0)),
+            ("5.e3", Ok(5000.0)),
+            (".5E-1", Ok(0.05)),
+            ("0.", Ok(0.0)),
+            (".", Err(Malformed)),
+            ("-.", Err(Malformed)),
+            (".e3", Err(Malformed)),
+            ("+.5", Err(Malformed)),
+            ("5..", Err(Malformed)),
+            ("1.5.", Err(Malformed)),
+            ("05.", Err(Malformed)),
             ("NaN", Err(Malformed)),
             ("inf", Err(Malformed)),
-            ("1.", Err(Malformed)),
-            (".5", Err(Malformed)),
             ("01.5", Err(Malformed)),
             ("1e", Err(Malformed)),
             (" 1.5", Err(Malformed)),
