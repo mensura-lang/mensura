@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Extends decisions 2 and 3 of
+Accepted and implemented.  Extends decisions 2 and 3 of
 `0058-batch-load-and-export.md` (two file options, one column option,
 and a narrower rule for repeated headers).  Touches the bindings
 reader and the loader in `mensura-runtime` (`batch/file.rs`,
