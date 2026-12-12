@@ -33,6 +33,8 @@ pub(super) enum JoinKind {
 /// `lookup_total` fails the view on an unmatched row rather than dropping
 /// it (ADR 0065), but its facts stay those of the filter the formal model
 /// proves (`lookupTotal_*`): conservative, and `exhaustive` is not carried.
+/// A keyless right table takes no key function (ADR 0067 decision 4):
+/// every left row matches its one fiber, under the same rules.
 pub(super) fn op_join(
     sources: &Sources,
     input: PipeTy,
@@ -41,8 +43,15 @@ pub(super) fn op_join(
     kind: JoinKind,
 ) -> Result<PipeTy, Vec<TypeError>> {
     let left = expect_table(input, span)?;
-    let [right_arg, key_arg] = args else {
-        return Err(error("a join expects a right table and a key lambda", span));
+    let (right_arg, key_arg) = match args {
+        [right] => (right, None),
+        [right, key] => (right, Some(key)),
+        _ => {
+            return Err(error(
+                "a join expects a right table, and a key lambda when that table has a key",
+                span,
+            ));
+        }
     };
     let Some(right_name) = table_name(right_arg) else {
         return Err(error(
@@ -69,10 +78,40 @@ pub(super) fn op_join(
             return Err(error(message, right_arg.span));
         }
     };
-    let (params, body) = lambda_params(&[key_arg], "join", 2, key_arg.span)?;
-    let ctx = Context::row(&sources.ambient, params[0], params[1], &left);
-    let key_ty = type_key(&ctx, body)?;
-    check_join_key(&key_ty, right_name, right, body.span)?;
+    // The arity rule (ADR 0067 decision 4): a keyless table has no key to
+    // compute, so a lookup into it takes the table alone.
+    match key_arg {
+        Some(key_arg) if right.content.key.is_empty() => {
+            return Err(error(
+                format!(
+                    "`{right_name}` has no key, so a lookup into it takes no key \
+                     function: drop it and write `lookup {right_name}`"
+                ),
+                key_arg.span,
+            ));
+        }
+        Some(key_arg) => {
+            let (params, body) = lambda_params(&[key_arg], "join", 2, key_arg.span)?;
+            let ctx = Context::row(&sources.ambient, params[0], params[1], &left);
+            let key_ty = type_key(&ctx, body)?;
+            check_join_key(&key_ty, right_name, right, body.span)?;
+        }
+        None if !right.content.key.is_empty() => {
+            let record = key_heads(right)
+                .iter()
+                .map(|f| format!(".{f} = ..."))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(error(
+                format!(
+                    "a lookup into `{right_name}` needs a key function giving \
+                     the key record of `{right_name}`: write `|k, r| ({record})`"
+                ),
+                span,
+            ));
+        }
+        None => {}
+    }
 
     let mut columns = left.content.columns.clone();
     let mut totality = left.qualifiers.totality.clone();
@@ -156,13 +195,7 @@ fn check_join_key(
     right: &TableType,
     span: Span,
 ) -> Result<(), Vec<TypeError>> {
-    let mut fields: Vec<&str> = Vec::new();
-    for c in &right.content.key {
-        let head = c.name.split('.').next().unwrap_or(&c.name);
-        if !fields.contains(&head) {
-            fields.push(head);
-        }
-    }
+    let fields = key_heads(right);
     let listed = fields
         .iter()
         .map(|f| format!("`{f}`"))
@@ -263,6 +296,19 @@ fn check_join_key(
         errs.push(te(message, span));
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// The key record's field names: each key column, a unit reference's
+/// dotted columns named once by their group.
+fn key_heads(right: &TableType) -> Vec<&str> {
+    let mut fields: Vec<&str> = Vec::new();
+    for c in &right.content.key {
+        let head = c.name.split('.').next().unwrap_or(&c.name);
+        if !fields.contains(&head) {
+            fields.push(head);
+        }
+    }
+    fields
 }
 
 /// Type a lookup key: a record literal field by field (its spreads

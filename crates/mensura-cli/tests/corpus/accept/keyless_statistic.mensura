@@ -1,0 +1,40 @@
+// Accepted: whole-table statistics at the empty key (ADR 0067).  `demote`
+// of every key column leaves a keyless bag, reduced to at most one row
+// after `assume { complete }`; every row looks the statistic up with no key
+// function; `unpivot` writes the answers as `name, value` rows, and `pivot`
+// spreads them back to the one keyless row.
+import bag
+import stats
+
+unit Passenger {
+  id: int
+}
+
+store passengers {
+  unit { Passenger }
+  attr { fare: real }
+}
+
+view fare_stats {
+  passengers |> demote id
+             |> assume { complete }
+             |> map_bags |_, b| (.mean_fare = stats.mean b.fare, .top_fare = bag.max b.fare)
+}
+
+view fare_gaps {
+  passengers |> lookup_total fare_stats
+             |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+}
+
+view maybe_gaps {
+  passengers |> lookup fare_stats
+             |> flat_map |_, r| (.gap = r.fare - r.mean_fare ?? 0.0)
+}
+
+view answers {
+  fare_stats |> unpivot name value
+}
+
+view wide_again {
+  answers |> pivot name value
+}

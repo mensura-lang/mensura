@@ -171,10 +171,8 @@ pub(super) fn op_demote(
         return Err(errs);
     }
     let was_complete = table.qualifiers.completeness == Completeness::Complete;
-    // `to_drop` is now distinct, so this counts distinct dropped key columns.
-    if to_drop.len() == table.content.key.len() {
-        return Err(error("`demote` must leave at least one key column", span));
-    }
+    // Demoting every key column leaves the empty key, one fiber (ADR 0067
+    // decision 2): the coarsest demotion, under the same rules.
     // Move each dropped key column into the non-key part.
     let (dropped, kept): (Vec<Column>, Vec<Column>) = table
         .content
@@ -419,12 +417,8 @@ pub(super) fn op_pivot(
             name_arg.span,
         ));
     };
-    if table.content.key.len() == 1 {
-        return Err(error(
-            "`pivot` must leave at least one key column",
-            name_arg.span,
-        ));
-    }
+    // A table keyed by `name` alone spreads to a keyless one: one wide row,
+    // or none (ADR 0067 decision 3).
     if table.qualifiers.cardinality != Cardinality::Singletons {
         return Err(error(
             "`pivot` requires a singletons input: each (key, name) cell must hold \

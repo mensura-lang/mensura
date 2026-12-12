@@ -1,0 +1,47 @@
+// Accepted: a store and a registry of a unit with no fields (ADR 0067
+// decision 9).  The `singletons` store holds at most one row, read by every
+// reading with a lookup that names no key; the `attr*` registry is complete
+// by mechanism at the empty key, so a reducer over it needs no `assume`; a
+// partition of the single-row store has a constant predicate.
+unit Fleet {}
+
+unit Reading {
+  ts: int
+}
+
+store settings {
+  unit { Fleet }
+  attr { max_temperature: real }
+}
+
+registry fleet_log {
+  unit { Fleet }
+  attr* { note: text }
+}
+
+store readings {
+  unit { Reading }
+  attr { temperature: real }
+}
+
+view over {
+  readings |> lookup_total settings
+           |> flat_map |_, r| (.over = r.temperature > r.max_temperature)
+}
+
+view log_size {
+  fleet_log |> map_bags |_, b| (.notes = #b)
+}
+
+partition by_nothing {
+  source { settings }
+  parts {
+    first { |_| true }
+    rest { otherwise }
+  }
+  flow { first -> rest }
+}
+
+view first_settings in by_nothing.first {
+  by_nothing.first
+}

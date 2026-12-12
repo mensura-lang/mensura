@@ -809,7 +809,6 @@ mod tests {
                 "unknown column `machine`",
             ),
             ("readings |> union", "expects a pair"),
-            ("readings |> demote ts", "at least one key"),
             ("readings |> demote bogus", "not an key column `bogus`"),
             (
                 "readings |> promote machine |> demote machine machine",
@@ -1504,8 +1503,10 @@ mod tests {
     }
 
     #[test]
-    fn pivot_must_leave_an_index_column() {
-        // A long table keyed by the name axis alone cannot pivot.
+    fn pivot_by_the_whole_key_is_keyless_and_unpivot_inverts_it() {
+        // ADR 0067 decision 3: a long table keyed by the name axis alone
+        // pivots to one wide row at the empty key, and `unpivot` of that
+        // keyless table is keyed by the name column alone.
         let long = from_cols(
             "long",
             "Slot",
@@ -1526,8 +1527,99 @@ mod tests {
         let s = Sources::new()
             .with("long", long)
             .with_ambient(ambient_with_bag());
-        let errs = pipe_ty(&s, "long |> pivot metric reading").expect_err("empty key");
-        assert!(errs[0].message.contains("at least one key"));
+        let wide = table_of(pipe_ty(&s, "long |> pivot metric reading").expect("keyless"));
+        assert!(wide.content.key.is_empty());
+        assert_eq!(wide.qualifiers.cardinality, Cardinality::Singletons);
+        assert_eq!(wide.content.columns.len(), 2);
+        let back = table_of(
+            pipe_ty(&s, "long |> pivot metric reading |> unpivot metric reading").expect("back"),
+        );
+        assert_eq!(back.key_names(), ["metric".to_string()].into());
+        assert_eq!(back.qualifiers.cardinality, Cardinality::Singletons);
+    }
+
+    #[test]
+    fn demote_of_the_whole_key_is_a_keyless_bag() {
+        // ADR 0067 decisions 2 and 6: the coarsest `demote` rises to a bag at
+        // the empty key and clears completeness, so a reducer needs
+        // `assume { complete }` after it; the reduced table is one row at
+        // most, complete as every `singletons` table is.
+        let s = sample_sources();
+        let bag = table_of(pipe_ty(&s, "readings |> demote ts").expect("keyless"));
+        assert!(bag.content.key.is_empty());
+        assert_eq!(bag.qualifiers.cardinality, Cardinality::Bag);
+        assert_eq!(bag.qualifiers.completeness, Completeness::Incomplete);
+        assert_rejects(
+            &s,
+            "readings |> demote ts |> map_bags |_, b| (.n = #b)",
+            "needs completeness",
+        );
+        let stat = table_of(
+            pipe_ty(
+                &s,
+                "readings |> demote ts |> assume { complete } \
+                 |> map_bags |_, b| (.mean = bag.sum b.temperature / cast[real] #b)",
+            )
+            .expect("statistic"),
+        );
+        assert!(stat.content.key.is_empty());
+        assert_eq!(stat.qualifiers.cardinality, Cardinality::Singletons);
+        assert_eq!(stat.qualifiers.completeness, Completeness::Complete);
+    }
+
+    /// `readings` beside two keyless tables: a one-row statistic and a bag.
+    fn keyless_sources() -> Sources {
+        let s = sample_sources();
+        let stat = table_of(
+            pipe_ty(
+                &s,
+                "readings |> demote ts |> assume { complete } \
+                 |> map_bags |_, b| (.mean = bag.sum b.temperature / cast[real] #b)",
+            )
+            .expect("statistic"),
+        );
+        let bag = table_of(
+            pipe_ty(
+                &s,
+                "machines |> demote machine |> flat_map |_, r| (.other = r.vendor)",
+            )
+            .expect("bag"),
+        );
+        s.with("stat", stat).with("vendors", bag)
+    }
+
+    #[test]
+    fn a_keyless_lookup_takes_the_table_alone() {
+        // ADR 0067 decision 4: every left row gets the one row's columns;
+        // `lookup` makes them optional, `lookup_total` keeps them total, and
+        // a keyless bag raises the bound to `bag`.
+        let s = keyless_sources();
+        let left = table_of(pipe_ty(&s, "readings |> lookup stat").expect("lookup"));
+        assert!(left.qualifiers.totality.is_optional("mean"));
+        assert_eq!(left.qualifiers.cardinality, Cardinality::Singletons);
+        let total = table_of(pipe_ty(&s, "readings |> lookup_total stat").expect("total"));
+        assert!(total.qualifiers.totality.is_total("mean"));
+        let bare = table_of(pipe_ty(&s, "lookup_total stat readings").expect("bare"));
+        assert!(bare.qualifiers.totality.is_total("mean"));
+        let many = table_of(pipe_ty(&s, "readings |> lookup vendors").expect("bag"));
+        assert_eq!(many.qualifiers.cardinality, Cardinality::Bag);
+    }
+
+    #[test]
+    fn lookup_arity_follows_the_right_key() {
+        let s = keyless_sources();
+        for (src, needle) in [
+            (
+                "readings |> lookup machines",
+                "write `|k, r| (.machine = ...)`",
+            ),
+            (
+                "readings |> lookup_total stat |_, r| (.machine = r.machine)",
+                "`stat` has no key",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
     }
 
     #[test]
