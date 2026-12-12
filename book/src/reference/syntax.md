@@ -20,7 +20,7 @@ to the end of the line.
 | Declaration | Form |
 |---|---|
 | import | `import name` |
-| unit | `unit Name { field: type ... }` |
+| unit | `unit Name { field: type ... }`, or `unit Name {}` for a store of one row |
 | enum | `enum Name { "a" "b" ... }`, or `enum Name ordered { ... }` |
 | store | `store name { unit { Name } attr { field: type ... } }` |
 | registry | `registry name { ... }`, with a store's body |
@@ -94,6 +94,7 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 | move columns out of the key | `demote column ...` |
 | read another table at a key | `lookup table \|k, r\| key_record` |
 | the same, where every row must find one | `lookup_total table \|k, r\| key_record` |
+| read a table that has no key | `lookup table`, `lookup_total table` |
 | divide into two tables | `split \|k\| condition` |
 | put two tables back together | `(left, right) \|> union` |
 | spread an enum column into columns | `pivot name value` |
@@ -106,6 +107,15 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 
 A `flat_map` body returns one record, an `if` whose branches are a record
 and `()` to filter, or a collection `(record, record)` to expand.
+
+A table may have no key.  `demote` of every key column gives one bag of
+all the rows, and a reducer over it gives one row.  A lookup into a
+table with no key takes no key function: every row reads that one row.
+
+```mensura,ignore
+view whole { t |> demote k1 k2 |> assume { complete } |> map_bags |_, b| (.m = stats.mean b.x) }
+view v { t |> lookup_total whole }
+```
 
 See [Views](../transforming/views.md),
 [Reshaping rows with flat_map](../transforming/flat-map.md),
