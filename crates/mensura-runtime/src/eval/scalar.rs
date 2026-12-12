@@ -10,7 +10,7 @@ use crate::temporal;
 use crate::value::Value;
 
 use super::cast::{cast_spec, cast_value};
-use super::fold::{eval_fold, eval_scan, hoist_invariants, restore};
+use super::fold::{eval_fold, eval_fold_by, eval_scan, hoist_invariants, restore};
 use super::{EvalError, RtVal, Scope, err, internal, unattributable};
 
 /// Evaluate a scalar expression to a single [`Value`].
@@ -345,6 +345,12 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             };
             return eval_scan(scope, name, combiner, mapper, key, bag);
         }
+        "fold_by" => {
+            let [combiner, mapper, key, bag] = args else {
+                return internal("`fold_by` expects a combiner, a mapper, a key, and a bag");
+            };
+            return eval_fold_by(scope, combiner, mapper, key, bag);
+        }
         "map" => {
             let [mapper, bag] = args else {
                 return internal("`map` expects a mapper and a bag");
@@ -438,6 +444,9 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         ("__ends_with", [Value::Text(n), Value::Text(x)]) => Value::Bool(text::ends_with(n, x)),
         ("__byte_length", [Value::Text(x)]) => Value::Int(text::byte_length(x)),
         ("__code_points", [Value::Text(x)]) => Value::Int(text::code_points(x)),
+        ("__join", [Value::Text(s), Value::Text(a), Value::Text(b)]) => {
+            Value::Text(text::join(s, a, b))
+        }
         _ => return internal(format!("`{name}` applied to values the checker rejects")),
     })
 }

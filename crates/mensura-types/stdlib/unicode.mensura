@@ -16,8 +16,10 @@
 //   at the Unicode version the toolchain pins.
 // - **A count names its unit.**  There is no `length`: bytes, code points,
 //   and user-perceived characters all differ.
-// - **No concatenation here and no regular expressions**: joining texts
-//   is `format`'s (ADR 0057).
+// - **One concatenation, `join`, and no regular expressions**: a fixed
+//   number of texts is `format`'s (ADR 0057); `join` puts a separator
+//   between two, and `fold_by` with it lists a group's (ADR 0069).  There
+//   is no `++` operator.
 
 // The default full case mappings: `upper "straße"` is `"STRASSE"`.
 let lower { __lower }
@@ -37,3 +39,8 @@ let ends_with { __ends_with }
 // The length in UTF-8 bytes, and in code points.
 let byte_length { __byte_length }
 let code_points { __code_points }
+
+// `join s a b` is `a`, then `s`, then `b`, as NFC: `join ", " "a" "b"` is
+// `"a, b"`.  The separator comes first, so `join ", "` is a combiner, and
+// `fold_by (join ", ") f key b` lists a group in the key's order.
+let join { __join }

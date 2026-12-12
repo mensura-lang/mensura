@@ -2492,6 +2492,72 @@ mod tests {
         assert_eq!(m2[2], Value::Real(310.0));
     }
 
+    /// `fold_by` folds each fiber left to right in the key's order, the first
+    /// value starting the fold, at a function or at a table operator: the
+    /// order is the key's, not insertion's, so `9` precedes `10` and the
+    /// descending key reverses the list.
+    #[test]
+    fn fold_by_folds_each_fiber_in_the_keys_order() {
+        const LINES: &str = r#"
+            import unicode
+            unit Line { order_id: text  line: int }
+            registry lines {
+              unit { Line }
+              attr { sku: text  qty: real }
+            }
+        "#;
+        let line = |o: &str, n: i64, sku: &str, qty: f64| -> Row {
+            vec![
+                Value::Text(o.into()),
+                Value::Int(n),
+                Value::Text(sku.into()),
+                Value::Real(qty),
+            ]
+        };
+        let rows = eval_over(
+            LINES,
+            r#"view summary {
+                 lines |> demote line
+                       |> assume { complete }
+                       |> map_bags |k, b| (
+                         .listed = fold_by (unicode.join ", ")
+                                           (|r| format "{}" r.line) (|r| r.line) b,
+                         .reversed = fold_by (unicode.join "/") (|r| r.sku) (|r| desc r.line) b,
+                         .smoothed = fold_by (|acc| |x| 0.5 * acc + 0.5 * x)
+                                             (|r| r.qty) (|r| r.line) b,
+                         .final_qty = fold_by `:>` (|r| r.qty) (|r| r.line) b
+                       )
+               }"#,
+            &[(
+                "lines",
+                vec![
+                    line("a", 10, "bolt", 1.0),
+                    line("b", 1, "nut", 5.0),
+                    line("a", 9, "gear", 2.0),
+                    line("a", 1041, "pin", 4.0),
+                ],
+            )],
+        );
+        assert_eq!(rows.len(), 2);
+        // By name after the key: final_qty, listed, reversed, smoothed.
+        let a = rows
+            .iter()
+            .find(|r| r[0] == Value::Text("a".into()))
+            .expect("order a");
+        assert_eq!(a[1], Value::Real(4.0));
+        assert_eq!(a[2], Value::Text("9, 10, 1041".into()));
+        assert_eq!(a[3], Value::Text("pin/bolt/gear".into()));
+        // ((2 + 1) / 2 + 4) / 2: the order decides the value.
+        assert_eq!(a[4], Value::Real(2.75));
+        // A one-row fiber is its value; the combiner is never called.
+        let b = rows
+            .iter()
+            .find(|r| r[0] == Value::Text("b".into()))
+            .expect("order b");
+        assert_eq!(b[2], Value::Text("1".into()));
+        assert_eq!(b[4], Value::Real(5.0));
+    }
+
     /// Pre-epoch points are the reason the grid uses euclidean division: a
     /// truncating `/` rounds toward zero, which would shift every negative
     /// point's window by a whole stride.

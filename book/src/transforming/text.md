@@ -1,7 +1,8 @@
 # Functions on text
 
-Case mapping, trimming, substring tests, and lengths live in the bundled
-`unicode` module, so a program that uses them says `import unicode`.
+Case mapping, trimming, substring tests, lengths, and joining live in the
+bundled `unicode` module, so a program that uses them says
+`import unicode`.
 
 ```mensura
 {{#include ../examples/text-functions.mensura}}
@@ -15,6 +16,17 @@ Case mapping, trimming, substring tests, and lengths live in the bundled
 | `unicode.starts_with prefix s`, `unicode.ends_with suffix s` | two `text`s | a `bool` |
 | `unicode.byte_length s` | a `text` | an `int`, its size in UTF-8 bytes |
 | `unicode.code_points s` | a `text` | an `int`, its number of code points |
+| `unicode.join sep a b` | three `text`s | `a`, then `sep`, then `b` |
+
+## Joining texts
+
+`unicode.join ":" r.sensor r.label` is `"s1:inlet"` for a sensor `s1` and a
+label `inlet`.  The separator comes first, so `unicode.join ", "` is a
+function of two texts, which is what `fold_by` folds with to list a whole
+bag in an order: see
+[Folding in order](views.md#folding-in-order-fold_by).  A fixed number of
+values of other types is easier with
+[`format`](format.md).  There is no `++` operator.
 
 ## The same answer everywhere
 

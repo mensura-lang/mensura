@@ -478,6 +478,7 @@ primitives** that consume one, plus two spellings of language around them:
 fold    : combiner -> (element -> value) -> bag -> value
 scan    : combiner -> (row -> value) -> (row -> key) -> rows -> bag
 prescan : combiner -> (row -> value) -> (row -> key) -> rows -> bag
+fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T
 map     : (element -> value) -> bag -> bag
 desc    : orderable -> orderable
 ```
@@ -613,11 +614,11 @@ merely a type check.  The table:
 
 | combiner | folds | identity | admitted under |
 | --- | --- | --- | --- |
-| `` `+` `` | a numeric domain, dimension included | `0` | `fold`, `scan` |
-| `` `*` `` | a **dimensionless** numeric domain | `1` | `fold`, `scan` |
-| `` `<<` ``, `` `>>` `` | an orderable domain, dimension included | none | `fold`, `scan` |
-| `` `or` ``, `` `and` `` | `bool` | `false`, `true` | `fold`, `scan` |
-| `` `<:` ``, `` `:>` `` | any one domain | none | `scan` only |
+| `` `+` `` | a numeric domain, dimension included | `0` | `fold`, `scan`, `fold_by` |
+| `` `*` `` | a **dimensionless** numeric domain | `1` | `fold`, `scan`, `fold_by` |
+| `` `<<` ``, `` `>>` `` | an orderable domain, dimension included | none | `fold`, `scan`, `fold_by` |
+| `` `or` ``, `` `and` `` | `bool` | `false`, `true` | `fold`, `scan`, `fold_by` |
+| `` `<:` ``, `` `:>` `` | any one domain | none | `scan`, `fold_by` |
 
 Three rows carry a restriction worth stating outright.  `` `*` `` is
 dimensionless-only because a fold's accumulator type must be invariant, while
@@ -630,6 +631,26 @@ keeps their result total (`Mensura.foldBagOpt_isSome_of_ne_zero`).  The tacks
 are associative but not commutative, so they are admitted only where a key
 supplies the order a bag lacks.  An unknown combiner is an error naming the
 table, and the table extends by decision record, never by a call site.
+
+**`fold_by` is the ordered fold, and its combiner is open** (ADR 0069).  It
+takes `scan`'s arguments and returns one value, the scan's last entry
+(`Mensura.foldByList_eq_getLast_scanl`): the fiber is arranged by the key
+and folded left to right, the first element starting the fold.  Because the
+key fixes the order, no law on the combiner is needed, so besides any table
+row it takes a curried function value (a lambda `|acc| |x| e`, a const
+binding, a partial application such as `unicode.join ", "`), checked by
+substitution to return exactly the folded type `T`, dimension included.  A
+pair lambda `|acc, x|` is rejected with a hint to curry it, and `fold`,
+`scan`, and `prescan` keep the closed table.  The mapper must be total and
+valid (`??` or `!!` upstream).  The obligations are a reducer's and a
+scan's together: completeness (section 6.2), demanded at every combiner,
+and a tie-free key, discharged as above (determinism:
+`Mensura.foldByFiber_eq_of_isArrangement`).  The result is total, since a
+fiber is never empty (`Mensura.foldByList_isSome`), and optional after
+`dense`, which fills only a single `fold` from its identity.  At a
+commutative, associative combiner it agrees with `fold`
+(`Mensura.foldByList_arrange_eq_foldBagOpt`), and it is split-safe for any
+combiner (`Mensura.foldByFiber_splitSafe`).
 
 **The derived vocabulary is a library, not language.**  `bag.sum`, `bag.prod`,
 `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.count_known`, and
@@ -826,6 +847,7 @@ fixed domains and with no dimension:
 | `unicode.lower`, `.upper`, `.trim` | `text` | `text` | never | none |
 | `unicode.contains`, `.starts_with`, `.ends_with` | `text`, `text` | `bool` | never | none |
 | `unicode.byte_length`, `.code_points` | `text` | `int` | never | non-negative |
+| `unicode.join` | `text`, `text`, `text` | `text` | never | none |
 
 A date leaving years 0001-9999 is unrepresentable.  The facts are the
 ranges of the date domain and of a count, so they need no lemma.

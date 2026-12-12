@@ -191,6 +191,47 @@ ordinary definitions in the bundled `series` module, each one a `scan` or a
 `prescan` at a chosen combiner.  You can read them, and the reason `lag`'s first row is missing is
 visible in its definition rather than buried in the compiler.
 
+## Folding in order: `fold_by`
+
+Some reductions depend on order but still give one value per bag: the
+labels of a sensor's tags listed in sequence, a smoothed level, the level
+of the last tag.  `fold_by` is that reduction.  It takes `scan`'s
+arguments, a combiner, the value to fold, and the key to order by, and
+keeps only the end: the bag is sorted by the key, and the values are
+combined left to right, the first one starting the fold.
+
+```mensura
+{{#include ../examples/fold-by.mensura}}
+```
+
+**The combiner can be any function**, written `|acc| |x| ...`: the value
+so far, then the next value.  `fold` needs a combiner from its short list
+because a bag has no order, so only a combiner that ignores the order gives
+one answer.  `fold_by` fixes the order with the key, so the answer is
+determined whatever the function does.  The function must return the type
+it folds, so `|acc| |x| 0.8 * acc + 0.2 * x` over a `real` is fine and one
+that returns an `int` is an error.  Write the two arguments one at a time:
+`|acc, x| ...` takes a single pair.  The operators in backticks work too,
+so `` fold_by `:>` `` keeps the last value.
+
+**Joining texts is the same reduction.**  `unicode.join ", "` puts `", "`
+between two texts, so folding with it lists the bag.  The order comes from
+the key, never from the text: text has no order in Mensura.  To list
+numbers in numeric order, order by the number and write it in the value
+function, as `.seqs` does, so `9` comes before `10`.
+
+**Its demands are a reducer's and a scan's.**  The result speaks for the
+whole bag, so it needs completeness, like any reduction.  And the order must
+be unambiguous, like any scan: here `seq` came out of the key, so no two
+rows of a sensor share it.  When the order can tie, claim it with
+`assume { arranged }`, or the compiler reports it.
+
+Missing values do not enter the fold: give a default with `??` in the
+value function, or filter the rows first.  A bag is never empty, so the
+result always has a value; after `dense`
+([Finality and the grid](../windows/finality.md)), a filled row has none,
+and the column is optional.
+
 ## Coarsening a composite key
 
 Time sometimes belongs in the key: keying a history by `(machine, ts)` is

@@ -1,0 +1,32 @@
+import unicode
+
+// A tag is identified by its sensor and a sequence number, so at most one
+// row exists per `(sensor, seq)`.  That is what makes the order below
+// provable.
+unit Tag {
+  sensor: text
+  seq: int
+}
+
+store tags {
+  unit { Tag }
+  attr {
+    label: text
+    level: real
+  }
+}
+
+view tag_summary {
+  tags |> demote seq
+       |> assume { complete }
+       |> map_bags |k, b| (
+    // "9, 10, 11": ordered by the number, written afterwards.
+    .seqs     = fold_by (unicode.join ", ") (|r| format "{}" r.seq) (|r| r.seq) b,
+    // The labels, newest first.
+    .labels   = fold_by (unicode.join " / ") (|r| r.label) (|r| desc r.seq) b,
+    // Each level moves the average a fifth of the way towards it.
+    .smoothed = fold_by (|acc| |x| 0.8 * acc + 0.2 * x) (|r| r.level) (|r| r.seq) b,
+    // The level of the last tag.
+    .latest   = fold_by `:>` (|r| r.level) (|r| r.seq) b
+  )
+}
