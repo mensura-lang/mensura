@@ -47,8 +47,8 @@ the clock skips or shows twice at a change: one has no moment and the
 other two, and picking one would be a guess.
 
 ```mensura
-.at = calendar.instant_in "Europe/Berlin" r.logged
-      !! calendar.instant_in "UTC" r.logged
+// A skipped or repeated local hour is invalid; keep the row, mark it missing.
+.at = calendar.instant_in "Europe/Berlin" r.logged !! missing
 ```
 
 A zone that is a const expression is checked with the program: an
