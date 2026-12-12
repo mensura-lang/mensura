@@ -250,8 +250,11 @@ view test_features in by_id.test {
 }
 ```
 
-  The same `test_features` over a `mean_fare` computed from
-  `passengers` is rejected: its statistic reads the test passengers.
+  A view in `train` that looks up a `mean_fare` computed from
+  `passengers` is rejected: its statistic reads the test passengers,
+  and `test` does not flow into `train`.  The same lookup from
+  `test_features` is admitted, since `test` reads itself and `train`
+  flows into it; with `flow { }` it is rejected too.
 
 **Proof obligations.**  ADR 0021 requires propagation rules to be
 proved or to stay conservative, and the rules above make the checker
