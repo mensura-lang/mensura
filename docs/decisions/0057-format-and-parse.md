@@ -3,7 +3,14 @@
 ## Status
 
 Accepted.  Implemented so far: the scalar grammar shared by the lexer,
-the decoder, and command-line arguments (the first half of step 1).
+the decoder, and command-line arguments (the first half of step 1), and
+`format` with the anonymous placeholder; `parse` and the named form
+remain.  The implementation settles points this ADR leaves open: a
+template needs a placeholder; specs do not combine (`{:+.2f}` is
+rejected); `N` has at most three digits; `{:0N}` and `{:N}` write every
+digit of a value wider than `N`, so `format` never fails; a `.Nf` or
+`.Ne` text that rounds to zero has no sign, like the canonical text of
+negative zero; and `format` is not evaluated in a const expression.
 Touches `06-expressions.md`, `09-typing-reference.md`,
 `04-grammar.md` (exponents in real literals, field entries in a
 bracket), the lexer and parser (`mensura-syntax`), `expr_check`, the

@@ -67,6 +67,35 @@ pub fn format_scalar(value: &Value) -> Option<String> {
     })
 }
 
+/// `format template value` (ADR 0057): the value's text in the template.
+/// A missing, failed, or unrepresentable value passes through as it is.
+/// `{}` writes [`format_scalar`]'s canonical text; the other specs are
+/// `mensura_syntax::formatting`'s.  `Err` only for a template the checker
+/// should have rejected.
+pub fn format_value(template: &str, value: Value) -> Result<Value, String> {
+    use mensura_syntax::formatting::{Kind, Spec, Template};
+    let kind = match &value {
+        Value::Missing | Value::Invalid | Value::Unrepresentable(_) => return Ok(value),
+        Value::Int(_) => Kind::Int,
+        Value::Real(_) => Kind::Real,
+        Value::Bool(_) => Kind::Bool,
+        Value::Date(_) => Kind::Date,
+        Value::Instant(_) => Kind::Instant,
+        Value::Text(_) => Kind::Text,
+        Value::Enum(_) | Value::OrderedEnum(_) => Kind::Enum,
+    };
+    let t = Template::parse(template)?;
+    let text = match (Spec::parse(t.spec.as_deref(), kind)?, &value) {
+        (Spec::Canonical, _) => format_scalar(&value).expect("a present value has a text"),
+        (spec, Value::Int(n)) => spec.write_int(*n),
+        (spec, Value::Real(x)) => spec.write_real(*x),
+        (spec, Value::Date(d)) => spec.write_date(d),
+        (spec, Value::Instant(i)) => spec.write_instant(i),
+        _ => return Err("`format` with a spec its value's type takes none of".into()),
+    };
+    Ok(Value::Text(t.fill(&text)))
+}
+
 /// A text as the language holds it: free of code points unassigned in the
 /// pinned Unicode version, and in NFC (ADR 0054).  Normalizing is not an
 /// error: texts that differ only in normalization read as the same value.
@@ -115,6 +144,56 @@ mod tests {
             (ColumnType::Text, " kept ", Value::Text(" kept ".into())),
         ] {
             assert_eq!(parse_scalar(&ty, text), Ok(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn format_writes_each_value_in_its_template() {
+        let t = |s: &str| Value::Text(s.into());
+        for (template, value, expected) in [
+            // `{}` is the canonical text that `parse_scalar` reads back.
+            ("{}", Value::Int(-7), t("-7")),
+            ("{}", Value::Real(1.5e-7), t("1.5e-7")),
+            ("{}", Value::Real(-0.0), t("0")),
+            ("{}", Value::Bool(false), t("false")),
+            ("{}", Value::Date("2026-07-31".into()), t("2026-07-31")),
+            (
+                "at {}",
+                Value::Instant("2026-07-31T08:07:31.221Z".into()),
+                t("at 2026-07-31T08:07:31.221Z"),
+            ),
+            ("[{}]", Value::Enum("ok".into()), t("[ok]")),
+            ("{} items", t("five"), t("five items")),
+            // Each spec.
+            ("{:+}", Value::Int(3), t("+3")),
+            ("{:5}", Value::Int(3), t("    3")),
+            ("#{:03}", Value::Int(3), t("#003")),
+            ("{:+}", Value::Real(0.5), t("+0.5")),
+            ("{:6}", Value::Real(0.5), t("   0.5")),
+            ("{:.2f} USD", Value::Real(12.345), t("12.35 USD")),
+            ("{:.2e}", Value::Real(12345.678), t("1.23e+4")),
+            (
+                "{:%-d %B %Y}",
+                Value::Date("2026-03-07".into()),
+                t("7 March 2026"),
+            ),
+            (
+                "{:%d/%m/%Y %H:%M:%S.%L%z}",
+                Value::Instant("2026-07-31T08:07:31.221Z".into()),
+                t("31/07/2026 08:07:31.221Z"),
+            ),
+            // Braces, and a joint renormalized to NFC.
+            ("{{{}}}", Value::Int(1), t("{1}")),
+            ("cafe{}", t("\u{301}!"), t("caf\u{e9}!")),
+            // The markers pass through.
+            ("{:.2f}", Value::Missing, Value::Missing),
+            ("{}", Value::Invalid, Value::Invalid),
+        ] {
+            assert_eq!(
+                format_value(template, value.clone()),
+                Ok(expected),
+                "{template} {value:?}"
+            );
         }
     }
 

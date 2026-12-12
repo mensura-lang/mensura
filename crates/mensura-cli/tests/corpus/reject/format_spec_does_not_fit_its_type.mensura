@@ -1,0 +1,19 @@
+// Rejected at resolve (typing): `.2f` formats a `real`, and the value is
+// an `int` (ADR 0057, decisions 1 and 5).
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    seats: int
+    started: instant
+    distance: length[real]
+  }
+}
+
+view bad {
+  trips |> flat_map |k, r| (.t = format "{:.2f}" r.seats)
+}

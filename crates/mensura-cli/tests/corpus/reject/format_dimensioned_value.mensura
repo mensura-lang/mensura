@@ -1,0 +1,19 @@
+// Rejected at resolve (typing): a quantity is never formatted; divide it
+// by a unit and write the unit in the template (ADR 0057, decision 7).
+unit Trip {
+  id: text
+}
+
+store trips {
+  unit { Trip }
+  attr {
+    fare: real
+    seats: int
+    started: instant
+    distance: length[real]
+  }
+}
+
+view bad {
+  trips |> flat_map |k, r| (.t = format "{}" r.distance)
+}

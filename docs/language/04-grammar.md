@@ -535,6 +535,11 @@ grammar either: it is an ambient builtin of one argument, applied by
 juxtaposition like `cast`, so `try a * b` is `(try a) * b` and the
 expression it covers is written in parentheses, `try (a * b)`.
 
+`format` (`docs/decisions/0057-format-and-parse.md`) adds none: it is an
+ambient builtin applied by juxtaposition, `format "{:.2f}" x`.  Its
+template is an ordinary string literal; the placeholders and specs inside
+it are read by the checker, never by the lexer or the parser.
+
 Punctuation (`== != < <= > >= + - * / ^ . | ( ) { } [ ] : ; ,`) the lexer
 already emits, so the records, blocks, and ascriptions here need no new
 tokens.  ADR 0031 adds five: `#` (free, since comments are `//`) plus

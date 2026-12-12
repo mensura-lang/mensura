@@ -231,6 +231,16 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
                 _ => internal("`try` applied to a bag or a record"),
             };
         }
+        "format" => {
+            let [template, value] = args else {
+                return internal("`format` expects a template and a value");
+            };
+            let ExprKind::Str(template) = &template.kind else {
+                return internal("`format` with a template that is not a literal");
+            };
+            let value = eval_value(scope, value)?;
+            return Ok(RtVal::V(crate::scalar::format_value(template, value)?));
+        }
         "fold" => {
             let [combiner, mapper, bag] = args else {
                 return internal("`fold` expects a combiner, a mapper, and a bag");

@@ -127,11 +127,21 @@ See [Views](../transforming/views.md),
 | application | `f x y` |
 | rows in a bag | `#b` |
 | conversion | `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x` |
+| text of a value | `format "{:.2f}" x`, `format "{}" d`, `x \|> format "{:+}"` |
 | missing or invalid value | `missing`, `invalid` |
 | block | `{ let a = x; expression }` |
 
 The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 `round_even`.
+
+A `format` template is a text literal with one placeholder, `{}` for
+the plain text of the value or `{:spec}`, and `{{` and `}}` for braces.
+The specs are `{:+}` (always a sign), `{:N}` (padded to `N` characters),
+and `{:0N}` (zeros up to `N` digits, `int` only) for numbers; `{:.Nf}`
+and `{:.Ne}` (`N` decimals, fixed or scientific) for `real`; and a
+pattern of `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B`
+(and `%-m`, `%-d`, `%-H` without a leading zero) for `date` and
+`instant`, as in `{:%d/%m/%Y}`.
 
 Operators, from the loosest to the tightest:
 
@@ -230,7 +240,8 @@ scan `>>` (|r| r.x) (|r| r.at) b
 See [Descriptive statistics](../transforming/statistics.md),
 [Functions on numbers](../transforming/math.md),
 [Functions on dates](../transforming/calendar.md),
-[Functions on text](../transforming/text.md), and
+[Functions on text](../transforming/text.md),
+[Writing values as text](../transforming/format.md), and
 [Views](../transforming/views.md).
 
 ## Running a program

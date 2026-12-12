@@ -358,15 +358,33 @@ Three things are never a cast:
 
 - **Dimensions.**  A quantity is made with `x * si.km` and read as a
   number with `d / si.km` (`11-physical-units.md`).
-- **Text.**  Converting to or from `text` is the job of a
-  format-and-parse pair, not yet specified.  The name `parse` is kept
-  for it; today it is unknown.
+- **Text.**  Converting to or from `text` is the job of `format` and
+  `parse` (ADR 0057).  `format` is implemented with one anonymous
+  placeholder (below); `parse` is not yet, and the name is unknown.
 - **`bool` to `int`.**  Counting true values is `bag.count_true` and
   `bag.count_if`.
 
 Only `cast` takes bracketed arguments; any other head is applied by
 juxtaposition.  The former `to_real` is retired: `cast[real]` replaces
 it, and the old spelling is rejected with a hint naming the new one.
+
+### Text from values: `format` (ADR 0057)
+
+`format t x` writes `x` as text in the template `t`, a string literal
+checked with the program.  `format` is ambient, like `cast`, and cannot
+be redeclared.  Implemented so far is the anonymous form: the template
+holds exactly one placeholder, `{}` or `{:spec}`, and `{{` and `}}` are
+literal braces.  `{}` writes the canonical text of decision 4 of the
+ADR, the scalar grammar's.  The specs are `{:+}` and `{:N}` on `int`
+and `real`, `{:0N}` on `int`, `{:.Nf}` and `{:.Ne}` on `real`, and a
+pattern of `%` directives on `date` and `instant`, an `instant` pattern
+needing `%z`; `text`, enums, and `bool` take none.  A spec that does not
+fit the value's type is a type error, and so is a quantity: divide by a
+unit and write the unit in the template (`format "{} km" (d / si.km)`).
+`.Nf` and `.Ne` round the binary value correctly, ties to even.  The
+result is `text`, carrying the value's `?` and `!`: `format` itself
+never fails.  No result depends on a locale, and every result is NFC.
+The named form, `parse`, and a const `format` are not yet implemented.
 
 ## Cardinality and missing values
 

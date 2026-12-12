@@ -316,7 +316,9 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
         // `cast`, whose bracketed head is never looked up but must not be
         // shadowed by a binding a reader would mistake for it.  ADR 0060
         // adds `try`.
-        const EXPR_BUILTINS: [&str; 7] = ["cast", "fold", "map", "scan", "prescan", "desc", "try"];
+        const EXPR_BUILTINS: [&str; 8] = [
+            "cast", "format", "fold", "map", "scan", "prescan", "desc", "try",
+        ];
         if EXPR_BUILTINS.contains(&name.name.as_str()) {
             errors.push(ResolveError::new(
                 format!(
@@ -2565,7 +2567,7 @@ mod tests {
         // an error (ADR 0027, Decision 3).  The protection covers exactly
         // what is still ambient, which after ADR 0031 Decision 8 and
         // ADR 0053 is the primitives and `cast`, and `try` (ADR 0060).
-        for name in ["cast", "fold", "map", "try"] {
+        for name in ["cast", "format", "fold", "map", "try"] {
             let errs = errors(&format!("let {name} {{ |x| x }}"));
             assert!(
                 errs.iter().any(|e| e
