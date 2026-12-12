@@ -8,8 +8,10 @@ where the value goes:
 {{#include ../examples/format-text.mensura}}
 ```
 
-`format "{} items" n` is `"5 items"` when `n` is `5`.  The template holds
-exactly one placeholder, and `{{` and `}}` write a literal brace:
+`format "{} items" n` is `"5 items"` when `n` is `5`.  A `{}` placeholder
+stands alone in its template (to write several values, name them, as
+[below](#several-values-named-placeholders)), and `{{` and `}}` write a
+literal brace:
 `format "{{{}}}" 5` is `"{5}"`.  The compiler reads the template when it
 checks the program, so a template that does not fit its value is an
 error before any data is read.  The value can also be piped in:
@@ -77,6 +79,30 @@ is a little below `2.675`.  A result that rounds to zero has no sign:
 A `date` pattern needs a year, a month, and a day, and takes no time of
 day.  An `instant` pattern needs `%z`: a time without its offset does not
 say which moment it is, and an instant is written in UTC.
+
+## Several values: named placeholders
+
+A template can write several values when it names each one: `{.f}`, or
+`{.f:spec}` with a spec.  `format` then takes a record and writes each
+named field in its place:
+
+```mensura
+{{#include ../examples/format-named.mensura}}
+```
+
+Each placeholder has its own spec, from the same table as above.  The
+record may have fields the template does not name, so a whole row `r` is
+the usual argument, and only the named fields are read.  Each named field
+must be a single value of the record.
+
+A template has either one `{}` or only named placeholders, never both, and
+names each field at most once.  Two placeholders are never side by side:
+`"{.a}{.b}"` is an error, because a reader could not tell where the first
+value ends.  Put text between them, even a single space.
+
+The result is missing when a named field is missing, as `.noted` shows,
+and invalid when a named field is invalid; an invalid field wins over a
+missing one.
 
 ## The same text everywhere
 
