@@ -147,10 +147,6 @@ See [Views](../transforming/views.md),
 The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 `round_even`.
 
-A block's value is one value, never a record, and today only a top-level
-`let` evaluates a block: a view, and a function a view applies, cannot
-contain one, so a lambda that returns a record cannot end in a block.
-
 A `format` template is a text literal with one placeholder, `{}` for
 the plain text of the value or `{:spec}`, or with only named ones,
 `{.f}` or `{.f:spec}`, which write a record's fields; `{{` and `}}`
