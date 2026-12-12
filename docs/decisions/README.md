@@ -68,7 +68,7 @@ both rows.
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
-| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted; dot-edge reals and `parse`'s first set per 0068 |
+| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068 |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |

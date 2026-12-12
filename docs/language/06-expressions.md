@@ -359,8 +359,7 @@ Three things are never a cast:
 - **Dimensions.**  A quantity is made with `x * si.km` and read as a
   number with `d / si.km` (`11-physical-units.md`).
 - **Text.**  Converting to or from `text` is the job of `format` and
-  `parse` (ADR 0057), both implemented with one anonymous placeholder
-  (below).
+  `parse` (ADR 0057, below).
 - **`bool` to `int`.**  Counting true values is `bag.count_true` and
   `bag.count_if`.
 
@@ -372,9 +371,9 @@ it, and the old spelling is rejected with a hint naming the new one.
 
 `format t x` writes `x` as text in the template `t`, a string literal
 checked with the program.  `format` is ambient, like `cast`, and cannot
-be redeclared.  Implemented so far is the anonymous form: the template
-holds exactly one placeholder, `{}` or `{:spec}`, and `{{` and `}}` are
-literal braces.  `{}` writes the canonical text of decision 4 of the
+be redeclared.  The template holds one anonymous placeholder, `{}` or
+`{:spec}`, or only named ones, `{.f}` or `{.f:spec}`, never both; `{{`
+and `}}` are literal braces.  `{}` writes the canonical text of decision 4 of the
 ADR, the scalar grammar's.  The specs are `{:+}`, `{:N}`, and `{:,}`
 (comma groups of three, ADR 0068) on `int` and `real`, `{:0N}` on
 `int`, `{:.Nf}` and `{:.Ne}` on `real`, and a pattern of `%`
@@ -385,7 +384,16 @@ and write the unit in the template (`format "{} km" (d / si.km)`).
 `.Nf` and `.Ne` round the binary value correctly, ties to even.  The
 result is `text`, carrying the value's `?` and `!`: `format` itself
 never fails.  No result depends on a locale, and every result is NFC.
-The named form and a const `format` are not yet implemented.
+A const `format` is not yet implemented.
+
+With named placeholders, `format t r` writes each named field of the
+record `r` in its placeholder, with that placeholder's spec:
+`format "{.qty} x {.price:.2f}" r`.  The record may carry fields the
+template does not name, so `r` is often a whole row; each named field
+must be a single value.  The text is failed if any named field is,
+otherwise missing if any is.  Two placeholders are never adjacent (a
+reader could not tell where one value ends), and a field occurs at
+most once.
 
 ### Values from text: `parse` (ADR 0057, ADR 0068)
 
@@ -406,8 +414,22 @@ So `parse` rejects a template whose literal after the placeholder could
 continue the value (`"{}5"`, or `"{}."` for a `real`, which reads
 `5.`), and an `instant` pattern without a year, month, day, hour, and
 `%M`; absent seconds and milliseconds read as zero.  `parse` cannot be
-redeclared, is not evaluated in a const expression, and has no named
-form yet.
+redeclared and is not evaluated in a const expression.
+
+The record form `parse[.f: F!, ...] t s` reads a template with named
+placeholders.  The bracket holds one field entry per placeholder, in any
+order, each type with its `!`; a field entry is decided by its leading
+`.`, and only `parse` accepts one.  The result is a record whose every
+field is `F!`, with no marker on the record itself, so it is read by
+member access: `(parse[.qty: int!, .price: real!] "{.qty} x {.price}"
+r.label).qty !! 0`.  The input must be a total `text`.  The one pass
+stops at its first mismatch, and a field is valid exactly when the pass
+got through the literal text after its placeholder, and through the end
+of the text for the last one: the failed fields are a suffix in template
+order, and the last field tests the whole text.  The read-back rules
+above hold for each placeholder; a one-character literal between two
+placeholders counts as followed by a digit, since the next value may
+start with one (`"{.a}e{.b}"` is rejected for a `real` `a`).
 
 ## Cardinality and missing values
 

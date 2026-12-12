@@ -407,8 +407,8 @@ the `int` range is unrepresentable (section 5.6); `exact` yields the failed valu
 for any value that is not a whole, representable `int`.
 
 Text is written with `format` (ADR 0057), whose template `t` is a string
-literal with one anonymous placeholder (`06-expressions.md`, "Text from
-values"):
+literal with one anonymous placeholder or only named ones
+(`06-expressions.md`, "Text from values"):
 
 ```
 Gamma |- e : T[m, f]    spec(t) fits T    T not dimensioned
@@ -419,6 +419,19 @@ Gamma |- format t e : text[m, f]
 `T` is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.  A
 bag, a row, a quantity, a template that is not a literal, and a spec that
 does not fit `T` are type errors.
+
+With named placeholders `f_1 ... f_n` the operand is a record, which may
+carry other fields:
+
+```
+Gamma |- r : (.f_i : T_i[m_i, g_i], ...)    spec_i(t) fits T_i
+---------------------------------------------------------------- (FormatNamed)
+Gamma |- format t r : text[m_1 or ... or m_n, g_1 or ... or g_n]
+```
+
+Each `T_i` ranges as `T` does.  A template that mixes `{}` with named
+placeholders, has two adjacent placeholders, or names a field twice,
+and a record without one of the named fields, are type errors.
 
 Text is read with `parse` (ADR 0057 decision 2, ADR 0068), whose
 bracket names the result type with its `!` (`06-expressions.md`,
@@ -437,6 +450,24 @@ no literal after the placeholder that its value could continue, and an
 a template that is not a literal, and an `s` that is not a single
 `text` are type errors.  The result's `!` holds whatever `f` was: a
 text outside the template's language is the failed value.
+
+The record form (ADR 0057 decisions 2 and 3) has one field entry per
+named placeholder of `t`, in any order, and reads a total text:
+
+```
+Gamma |- s : text    spec_i(t) fits F_i    t readable as F_1 ... F_n
+-------------------------------------------------------------------- (ParseRecord)
+Gamma |- parse[.f_1: F_1!, ..., .f_n: F_n!] t s : (.f_1 : F_1!, ..., .f_n : F_n!)
+```
+
+`t readable` holds for each placeholder against the literal after it,
+and a one-character literal between two placeholders counts as followed
+by a digit.  A bracket mixing a type with field entries, a field listed
+twice, a field missing from either the bracket or the template, an
+anonymous template, and an `s` that may be missing or failed are type
+errors; a field entry in any other bracket is one too.  The record has
+no marker of its own: each field fails from the first mismatch of the
+one pass on.
 
 ### 5.4  Bag reduction: many to one
 
