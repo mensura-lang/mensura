@@ -68,7 +68,7 @@ both rows.
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
-| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted |
+| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted; dot-edge reals and `parse`'s first set per 0068 |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
@@ -79,3 +79,4 @@ both rows.
 | 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
+| 0068 | Reals may start or end with their dot; `parse[T!]` reads exactly what each `format` spec writes, plus `{:,}` | Proposed; amends 0057 |
