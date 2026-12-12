@@ -39,6 +39,13 @@ view peaks {
            |> assume { complete }
            |> map_bags |k, b| (.peak = bag.max b.temperature)
 }
+
+unit Fleet {}
+
+store settings {
+  unit { Fleet }
+  attr { cap: temperature[real] }
+}
 "#;
 
 const WRITER: &str = "writer-token";
@@ -60,7 +67,7 @@ min_position_wait = "150ms"
 [[principal]]
 id           = "spiffe://local/device/sensor/1"
 token_sha256 = "{}"
-scopes       = ["write:readings", "write:machines"]
+scopes       = ["write:readings", "write:machines", "write:settings"]
 
 [[principal]]
 id           = "spiffe://local/service/dashboard"
@@ -315,6 +322,35 @@ async fn refusals_carry_their_status_by_cause() {
     // The rejected batches took no position.
     let (_, _, body) = call(&app, request("GET", "/_mensura/health", None, "")).await;
     assert_eq!(body["position"], 2);
+}
+
+#[tokio::test]
+async fn a_single_row_store_takes_one_row() {
+    // ADR 0067 decision 9: `append` into a store of a unit with no fields
+    // follows the keyed rule at the empty key.
+    let app = router(state());
+    let post = |body: &'static str| request("POST", "/settings", Some(WRITER), body);
+    let (status, _, body) = call(&app, post("{\"cap\":80.0}\n{\"cap\":90.0}\n")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("has no key"),
+        "{body}"
+    );
+    let (status, _, body) = call(&app, post("{\"cap\":80.0}\n")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["appended"], 1);
+    let (status, _, body) = call(&app, post("{\"cap\":80.0}\n")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skipped"], 1);
+    let (status, _, body) = call(&app, post("{\"cap\":85.0}\n")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("already holds a different row"),
+        "{body}"
+    );
 }
 
 #[tokio::test]

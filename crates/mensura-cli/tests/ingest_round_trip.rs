@@ -199,3 +199,58 @@ fn a_store_accepts_late_rows() {
     }
     assert_eq!(db.scan(&observations.shape()).expect("scan").len(), 2);
 }
+
+#[test]
+fn a_single_row_store_takes_one_row_and_feeds_its_lookups() {
+    // ADR 0067 decision 9: ingestion into a store of a unit with no fields
+    // follows the keyed rule at the empty key, and a keyless lookup reads
+    // the one row; the keyless statistic materializes as one row.
+    let src = r#"
+        import bag
+        unit Fleet {}
+        unit Reading { ts: int }
+        store settings { unit { Fleet } attr { cap: real } }
+        store readings { unit { Reading } attr { temperature: real } }
+        view over {
+          readings |> lookup_total settings
+                   |> flat_map |_, r| if r.temperature > r.cap then r else ()
+        }
+        view hottest {
+          readings |> demote ts |> assume { complete }
+                   |> map_bags |_, b| (.top = bag.max b.temperature)
+        }
+    "#;
+    let program = resolve(src);
+    let mut db = seeded(&program);
+    let settings = table(&program, "settings");
+    let append = |db: &mut SqliteBackend, payload: &str| {
+        let rows = decode_jsonl(settings, payload).expect("decodes");
+        db.apply(&settings.shape(), &Delta::appending(rows))
+    };
+    append(&mut db, "{\"cap\":80.0}\n{\"cap\":90.0}\n").expect_err("two rows");
+    append(&mut db, "{\"cap\":80.0}\n").expect("one row");
+    let again = append(&mut db, "{\"cap\":80.0}\n").expect("the same row");
+    assert_eq!((again.inserted, again.skipped), (0, 1));
+    append(&mut db, "{\"cap\":85.0}\n").expect_err("a different row");
+
+    let readings = table(&program, "readings");
+    let rows = decode_jsonl(
+        readings,
+        "{\"ts\":1,\"temperature\":70.0}\n{\"ts\":2,\"temperature\":95.0}\n",
+    )
+    .expect("decodes");
+    db.apply(&readings.shape(), &Delta::appending(rows))
+        .expect("append readings");
+    let materialized = materialize_views(&mut db, &program)
+        .expect("materialize")
+        .views;
+    let count = |name: &str| {
+        materialized
+            .iter()
+            .find(|(n, _)| n == name)
+            .expect("view")
+            .1
+    };
+    assert_eq!(count("over"), 1);
+    assert_eq!(count("hottest"), 1);
+}

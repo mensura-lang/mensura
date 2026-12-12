@@ -459,6 +459,39 @@ file = "depts.csv"
     }
 
     #[test]
+    fn a_single_row_store_loads_from_its_value_columns() {
+        // ADR 0067 decision 8: a keyless store's file holds its value
+        // columns, a second row is refused, and a keyless view is written
+        // with its value columns only.
+        let src = "import bag
+            unit Fleet {}
+            unit Slot { n: int }
+            store settings { unit { Fleet } attr { cap: int } }
+            store slots { unit { Slot } attr { v: int } }
+            view total {
+              slots |> demote n |> assume { complete } |> map_bags |_, b| (.v = bag.sum b.v)
+            }
+            view capped { slots |> lookup_total settings }";
+        let program = resolve(src);
+        let bindings = Bindings::default_for(&program);
+        let files = |settings: &str| -> BTreeMap<String, Vec<u8>> {
+            [("settings.csv", settings), ("slots.csv", "n,v\n1,3\n2,4\n")]
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.as_bytes().to_vec()))
+                .collect()
+        };
+        let out = batch(&program, &bindings, &files("cap\n5\n"), OnDrop::Stop).expect("runs");
+        assert_eq!(text(&out.views["total"]), "v\n7\n");
+        assert_eq!(text(&out.stores["settings"]), "cap\n5\n");
+        assert_eq!(text(&out.views["capped"]), "n,cap,v\n1,5,3\n2,5,4\n");
+        assert_rejected(
+            "two rows",
+            batch(&program, &bindings, &files("cap\n5\n6\n"), OnDrop::Stop),
+            &["record 2", "`settings` has no key"],
+        );
+    }
+
+    #[test]
     fn a_cell_is_read_as_the_file_is_written() {
         let plain = run(None, &[]).expect("should run");
         // A byte order mark, `\r\n` records, padded cells and headers.

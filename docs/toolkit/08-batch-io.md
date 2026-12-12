@@ -156,6 +156,7 @@ Stores load in `domain` order, a referenced store first.
 | `attr` store with `collapse`, a key repeats with identical attributes | one row |
 | `attr` store with `collapse`, a key repeats with different attributes | error |
 | `attr*` store, a key repeats | every row is kept |
+| `attr` store of a unit with no fields, a second row | error |
 | a unit reference has no row in its `domain` target | error |
 
 `collapse` is what lets one wide file feed several stores: the
@@ -164,6 +165,11 @@ as one row per department.  Without it a repeated line is a fault in the
 file, and the service's rule that an identical re-sent row is a no-op
 (`06-serving.md`) does not apply: that rule is about retried delivery,
 not about a file's content.
+
+A store of a unit with no fields
+(`docs/decisions/0067-keyless-tables.md`) has the empty key, so its
+file holds its value columns and at most one record: a second is a
+repeated key.
 
 Every error is collected, each naming the file, the record number and
 line, and the header.  A reference into a store that itself failed to
@@ -179,7 +185,9 @@ data.
 
 Every table exports the same way:
 
-- **Columns.**  Key columns first, dotted, then the attributes.
+- **Columns.**  Key columns first, dotted, then the attributes.  A
+  keyless table has no key column and is written with its value
+  columns only: one row or none for a `singletons` table.
 - **Header.**  The column name; for a quantity, the name and its base
   unit in brackets, `power [meter^2 * kilogram / second^3]`.
 - **Rows.**  Sorted by each column in turn.  Numbers, dates, and

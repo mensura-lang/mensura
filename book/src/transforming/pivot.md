@@ -84,3 +84,24 @@ makes it total again.
 So the pair is a true inverse precisely because value-missing in the wide table
 and row-absent in the long table carry the same information.  A sparse long
 table round-trips as it is, with no completeness discharge and no `assume`.
+
+## One row in long form
+
+A [statistic of the whole table](views.md#a-statistic-of-the-whole-table)
+is one keyless row, one column per statistic.  `unpivot` turns it into
+`name, value` rows, keyed by `name` alone:
+
+```mensura
+{{#include ../examples/unpivot-summary.mensura}}
+```
+
+| `summary_long`: name | value |
+| --- | --- |
+| mean_amount | 33.2 |
+| median_amount | 14.5 |
+| top_amount | 512.3 |
+
+The columns folded must share one domain, as always; columns that mix
+numbers and text are first written as `text`.  `pivot name value` goes
+back: over a table keyed by `name` alone it gives the one keyless row,
+or none when the input is empty.

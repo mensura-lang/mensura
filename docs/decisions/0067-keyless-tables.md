@@ -2,20 +2,24 @@
 
 ## Status
 
-Proposed.  Issue #169.  Amends decision 1 of
+Accepted and implemented.  Issue #169.  Amends decision 1 of
 `0051-lookup-keys-are-labelled-records.md` (a lookup into a keyless
-table takes no key function).  Extends, without changing their rules,
-`0020-reshape-as-a-true-inverse-pair.md` (the inverse pair with the
+table takes no key function) and the diagnostic of decision 3 of
+`0066-aligned-lookup-key-records.md` (decision 5).  Extends, without
+changing their rules, `0020-reshape-as-a-true-inverse-pair.md` (the
+inverse pair with the
 empty key on the wide side), `0024-key-moves-as-a-true-inverse-pair.md`
 and `0035-completeness-cleared-by-demote.md` (the coarsest
 `demote`), and the reach rules of
 `0048-reach-and-self-derived-lookups.md`,
 `0050-partitions-and-required-flow.md`, and
 `0066-aligned-lookup-key-records.md`.  The reach and partition rules
-of decision 5 are to be proved in `formal/` before they are
-implemented.  Gives a unit with no fields, which the grammar and the
-resolver already admit, a meaning (decision 9).  The implementation
-will touch `crates/mensura-types/src/pipe_check/keys.rs` (`demote`,
+of decision 5 are proved in `formal/Mensura/Keyless.lean`
+(`Pipe.reach_sound_keylessLookup`, `Pipe.gatheredAlong_keyless`,
+`Pipe.keylessLookup_reads_root`, `Pipe.side_keyless`, and
+`Pipe.stat_in_part`).  Gives a unit with no fields, which the grammar
+and the resolver already admit, a meaning (decision 9).  The
+implementation touches `crates/mensura-types/src/pipe_check/keys.rs` (`demote`,
 `pivot`), `pipe_check/join.rs` (the arity rule), the resolver in
 `crates/mensura-types` (stores and registries of a unit with no
 fields, and the references decision 9 defers), `crates/mensura-runtime`
@@ -246,8 +250,11 @@ view test_features in by_id.test {
 }
 ```
 
-  The same `test_features` over a `mean_fare` computed from
-  `passengers` is rejected: its statistic reads the test passengers.
+  A view in `train` that looks up a `mean_fare` computed from
+  `passengers` is rejected: its statistic reads the test passengers,
+  and `test` does not flow into `train`.  The same lookup from
+  `test_features` is admitted, since `test` reads itself and `train`
+  flows into it; with `flow { }` it is rejected too.
 
 **Proof obligations.**  ADR 0021 requires propagation rules to be
 proved or to stay conservative, and the rules above make the checker
@@ -272,6 +279,16 @@ The leak itself needs no new theorem: `joinMean_not_splitInvariant` in
 has one row, where decision 7 gives none on an empty input; the
 obligations are stated over `demote` and `map_bags`, which have the
 language's semantics.
+
+The confinement diagnostic (decision 3 of
+`0066-aligned-lookup-key-records.md`) changes with it.  Its first fix
+names the part to compute the statistic from, as `P.p`.  Its second,
+one statistic per field the predicate reads, carried in the lookup key,
+changes what is computed rather than where from, and is offered only
+when those fields are fewer than the source's key fields.  A predicate
+that reads the whole key, as a keyless statistic of a source keyed by
+one field invites, would make that statistic one row per source row.
+The rules are unchanged; only the message is.
 
 ### 6.  Completeness carries over unchanged
 

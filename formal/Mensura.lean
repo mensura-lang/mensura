@@ -53,6 +53,10 @@ Module flatMap (each file imports only what it builds on):
   ReachFields        the field-level part: pipelines as syntax over named
                      fields, the checker's reach mirrored from reach.rs,
                      and its soundness with no field-level hypothesis
+  Keyless            the reach and partition rules at the empty key: a
+                     keyless lookup is unaligned, a split of a keyless
+                     table is constant, and a keyless statistic of a part
+                     stays in it (ADR 0067)
   Units/
     Dimension        physical dimensions as the free abelian group over the
                      seven SI base dimensions, with decidable equality
@@ -105,6 +109,7 @@ public import Mensura.SelfLookup
 public import Mensura.Reach
 public import Mensura.ReachSound
 public import Mensura.ReachFields
+public import Mensura.Keyless
 public import Mensura.Units.Dimension
 public import Mensura.Units.Torsor
 public import Mensura.Expr.Missing

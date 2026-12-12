@@ -1,0 +1,40 @@
+// Accepted: whole-table statistics at the empty key (ADR 0067).  `demote`
+// of every key column leaves a keyless bag, reduced to at most one row
+// after `assume { complete }`; every row looks the statistic up with no key
+// function; `unpivot` writes the answers as `name, value` rows, and `pivot`
+// spreads them back to the one keyless row.
+import bag
+import stats
+
+unit Order {
+  id: int
+}
+
+store orders {
+  unit { Order }
+  attr { amount: real }
+}
+
+view amount_stats {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.mean_amount = stats.mean b.amount, .top_amount = bag.max b.amount)
+}
+
+view amount_gaps {
+  orders |> lookup_total amount_stats
+         |> flat_map |_, r| (.gap = r.amount - r.mean_amount)
+}
+
+view maybe_gaps {
+  orders |> lookup amount_stats
+         |> flat_map |_, r| (.gap = r.amount - r.mean_amount ?? 0.0)
+}
+
+view answers {
+  amount_stats |> unpivot name value
+}
+
+view wide_again {
+  answers |> pivot name value
+}

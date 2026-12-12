@@ -92,6 +92,9 @@ aligned before is aligned now, with the same group.
 
 ### 3.  The diagnostic offers the aligned statistic
 
+(The second fix is offered only when it groups; see
+`0067-keyless-tables.md`, decision 5.)
+
 The confinement error of a view in a part (ADR 0050) no longer tells the
 reader to look a part's statistic up "where it is needed", which led a
 test view to a statistic with none of its keys.  It names both fixes:

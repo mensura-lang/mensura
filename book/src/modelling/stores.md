@@ -55,6 +55,27 @@ machine.  A per-entity constant (a machine's commissioning date) does not
 belong in the bag; it lives in a companion default store of the same unit,
 like `machines` above.
 
+## A single-row store
+
+A unit may have no fields at all.  It tells nothing apart, so it
+identifies exactly one thing, and a store of it holds **at most one
+row**: a configuration value, a constant, a fleet-wide threshold.
+
+```mensura
+{{#include ../examples/store-settings.mensura}}
+```
+
+`settings` has no key columns.  Every reading looks it up with no key
+function, since there is no key to compute, and compares its temperature
+with the one threshold.  Writing a second row is rejected, whether in
+one file, one `mensura ingest` batch, or one request to a running
+service; writing the stored row again changes nothing.  An `attr*` store
+of such a unit holds any number of rows, all in one bag.
+
+A unit with no fields is for stores of it.  An attribute or a key field
+of that type would name the one thing and carry nothing, so it is not
+yet supported and is rejected.
+
 ## Enumerations
 
 A named `enum` is a fixed set of string values, referenced by name as an

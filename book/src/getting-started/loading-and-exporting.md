@@ -136,6 +136,8 @@ file that has any.  A load rejects:
 - a missing key field, or a missing attribute that is not declared with `?`;
 - two rows with the same key, in a store declared with `attr`, even when
   they agree in every column;
+- a second row of a [single-row store](../modelling/stores.md#a-single-row-store),
+  whose file holds its value columns and one record;
 - a reference to a row its `domain` store does not hold;
 - a file without a column for one of the store's fields;
 - a quantity whose unit nothing states.

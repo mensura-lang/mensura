@@ -213,6 +213,30 @@ becomes a hole *inside* the machine's bag.  So the claim is made where
 the fold happens: the `assume` sits after the `demote`, at the key the
 reducer folds.  The obligation is the reducer's, exactly as above.
 
+## A statistic of the whole table
+
+Demote every key field and the whole table becomes one bag.  The result
+has no key at all: it is **keyless**, and a keyless table has a single
+fiber, so a reducer over it gives at most one row.
+
+```mensura
+{{#include ../examples/view-whole-table.mensura}}
+```
+
+`amount_summary` has no key columns and one row, holding the count and the
+mean amount of every order.  The `assume { complete }` is the reducer's
+obligation, as for any coarsened bag: it claims that `orders` holds
+every order the mean is about, which is what a whole-table mean
+silently assumes everywhere else.
+
+Over an empty `orders` there is no bag to reduce, so `amount_summary`
+has **no row**, not a row of missing values: the count of an empty table
+is no row rather than `0`.  A composite key needs each field named, as
+`demote cohort id`.
+
+Every row can read a keyless table with a lookup that names no key; see
+[Looking up a whole-table statistic](../splitting/lookup.md#looking-up-a-whole-table-statistic).
+
 ## What a view tracks
 
 A view carries the same content and qualifiers as any table (see [What the

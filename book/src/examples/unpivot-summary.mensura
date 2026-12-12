@@ -1,0 +1,21 @@
+import bag
+import stats
+
+unit Order {
+  id: int
+}
+store orders {
+  unit { Order }
+  attr { amount: real }
+}
+view summary {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (
+              .mean_amount = stats.mean b.amount,
+              .median_amount = stats.median b.amount,
+              .top_amount = bag.max b.amount)
+}
+view summary_long {
+  summary |> unpivot name value
+}

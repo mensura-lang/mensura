@@ -1821,6 +1821,130 @@ mod tests {
         );
     }
 
+    const KEYLESS: &str = r#"
+        import bag
+        unit Fleet {}
+        unit Machine { id: text }
+        store settings { unit { Fleet } attr { cap: int  low: int } }
+        store notes { unit { Fleet } attr* { note: text } }
+        store machines { unit { Machine } attr { hours: int } }
+    "#;
+
+    fn keyless_rows(settings: Vec<Row>) -> Vec<(&'static str, Vec<Row>)> {
+        vec![
+            ("settings", settings),
+            (
+                "notes",
+                vec![vec![Value::Text("a".into())], vec![Value::Text("b".into())]],
+            ),
+            (
+                "machines",
+                vec![
+                    vec![Value::Text("m1".into()), Value::Int(10)],
+                    vec![Value::Text("m2".into()), Value::Int(30)],
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_reducer_at_the_empty_key_runs_once_or_not_at_all() {
+        // ADR 0067 decision 7: one row over the whole table, and no row
+        // over an empty one (not one row of missing values).
+        let view = "view total {
+            machines |> demote id |> assume { complete }
+                     |> map_bags |_, b| (.n = #b, .hours = bag.sum b.hours)
+        }";
+        let rows = eval_over(KEYLESS, view, &keyless_rows(vec![]));
+        assert_eq!(rows, vec![vec![Value::Int(40), Value::Int(2)]]);
+        let mut empty = keyless_rows(vec![]);
+        empty[2].1.clear();
+        assert!(eval_over(KEYLESS, view, &empty).is_empty());
+    }
+
+    #[test]
+    fn a_keyless_lookup_reads_the_one_fiber() {
+        // ADR 0067 decision 4: every left row gets the one row's columns
+        // (by name: cap, hours, low), or each row of a keyless bag.
+        let one = vec![vec![Value::Int(20), Value::Int(5)]];
+        let rows = eval_over(
+            KEYLESS,
+            "view v { machines |> lookup_total settings }",
+            &keyless_rows(one),
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::Text("m1".into()),
+                    Value::Int(20),
+                    Value::Int(10),
+                    Value::Int(5)
+                ],
+                vec![
+                    Value::Text("m2".into()),
+                    Value::Int(20),
+                    Value::Int(30),
+                    Value::Int(5)
+                ],
+            ]
+        );
+        let rows = eval_over(
+            KEYLESS,
+            "view v { machines |> lookup notes }",
+            &keyless_rows(vec![]),
+        );
+        assert_eq!(rows.len(), 4);
+        // An empty keyless table: `lookup` leaves the columns missing, and
+        // `lookup_total` fails the view.
+        let rows = eval_over(
+            KEYLESS,
+            "view v { machines |> lookup settings }",
+            &keyless_rows(vec![]),
+        );
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r[1] == Value::Missing));
+        let error = try_eval_over(
+            KEYLESS,
+            "view v { machines |> lookup_total settings }",
+            &keyless_rows(vec![]),
+        )
+        .expect_err("settings is empty");
+        assert!(error.drops_output);
+        assert!(error.message.contains("which is empty"), "{error}");
+    }
+
+    #[test]
+    fn unpivot_of_a_keyless_row_is_keyed_by_name() {
+        // ADR 0067 decision 3: one row per folded cell, keyed by `name`
+        // alone; `pivot` spreads them back to the one row.
+        let one = vec![vec![Value::Int(20), Value::Int(5)]];
+        let rows = eval_over(
+            KEYLESS,
+            "view v { settings |> unpivot name value }",
+            &keyless_rows(one.clone()),
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Enum("cap".into()), Value::Int(20)],
+                vec![Value::Enum("low".into()), Value::Int(5)],
+            ]
+        );
+        let rows = eval_over(
+            KEYLESS,
+            "view v { settings |> unpivot name value |> pivot name value }",
+            &keyless_rows(one.clone()),
+        );
+        assert_eq!(rows, one);
+        let rows = eval_over(
+            KEYLESS,
+            "view v { settings |> unpivot name value |> pivot name value }",
+            &keyless_rows(vec![]),
+        );
+        assert!(rows.is_empty());
+    }
+
     #[test]
     fn lookup_total_fails_on_an_unmatched_row() {
         // ADR 0065: an unmatched row is not dropped; it fails the view,

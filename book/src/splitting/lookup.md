@@ -311,6 +311,34 @@ patient's age may then be inside a training row.  The next page,
 [Partitions](partitions.md), shows how splitting such a table
 is checked.
 
+## Looking up a whole-table statistic
+
+A statistic of the whole table is a keyless view (see
+[A statistic of the whole table](../transforming/views.md#a-statistic-of-the-whole-table)).
+There is no key to compute, so a lookup into it takes the table alone,
+with no key function:
+
+```mensura
+{{#include ../examples/lookup-whole-table.mensura}}
+```
+
+Every order matches the one row of `mean_amount`, so every row of
+`amount_gap` carries the mean amount beside its own.  `lookup_total` keeps
+`mean_amount` total, and fails the view if `mean_amount` has no row, which
+happens when `orders` is empty; `lookup` would leave it missing on
+every row instead.  A lookup into a keyless bag pairs each row with every
+row of the bag.
+
+A store can be keyless too: a store of a unit with no fields holds a
+single row, such as a configuration value, and is looked up the same way
+(see [A single-row store](../modelling/stores.md#a-single-row-store)).
+
+The mean amount is computed from every order, so it carries information
+about every row, as the cohort mean above does about its cohort.  Once
+the orders are split, the statistic must come from the part it is
+applied to, or from one that may reach it:
+[A statistic of the whole part](partitions.md#a-statistic-of-the-whole-part).
+
 ## Reading the errors
 
 All but the last are reported by `mensura check` at the expression they
@@ -334,6 +362,12 @@ are about.
   binding with `flat_map` and look into the binding.
 - `a join's right side must be a source name`: the first argument is a
   pipeline written in place.  Bind it with `let` and pass the name.
+- ``a lookup into `sites` needs a key function giving the key record of
+  `sites`: write `|k, r| (.code = ...)` ``: the table has a key, so the
+  lookup must compute it.
+- `` `mean_amount` has no key, so a lookup into it takes no key function ``:
+  the table is keyless; drop the key function and write
+  `lookup mean_amount`.
 - `` `p` is a pair of tables, not a single join target ``: the name is
   bound to the two sides of a `split`.  Name the sides with
   `let (a, b) = ...` and look into the one you mean.

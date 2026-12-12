@@ -1,0 +1,18 @@
+import stats
+
+unit Order {
+  id: int
+}
+store orders {
+  unit { Order }
+  attr { amount: real }
+}
+view mean_amount {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.mean_amount = stats.mean b.amount)
+}
+view amount_gap {
+  orders |> lookup_total mean_amount
+         |> flat_map |_, r| (...r, .gap = r.amount - r.mean_amount)
+}

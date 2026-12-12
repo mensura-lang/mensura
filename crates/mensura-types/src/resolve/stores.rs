@@ -159,6 +159,11 @@ fn flatten_unit<'a>(
                     continue;
                 }
                 let sub = memo[other].as_ref().expect("flattened above");
+                if sub.is_empty() {
+                    errors.push(empty_unit_reference(other, f.span));
+                    ok = false;
+                    continue;
+                }
                 leaves.extend(sub.iter().map(|l| FlatField {
                     path: format!("{fname}.{}", l.path),
                     field: l.field,
@@ -173,6 +178,20 @@ fn flatten_unit<'a>(
     stack.pop();
     memo.insert(name, if ok { Some(leaves) } else { None });
     ok
+}
+
+/// A field typed by a unit with no fields flattens to no columns, so its
+/// `domain` entry would be a foreign key over none: deferred (ADR 0067
+/// decision 9).  A store or registry *of* such a unit is supported.
+fn empty_unit_reference(unit: &str, span: Span) -> ResolveError {
+    ResolveError::new(
+        format!(
+            "a field of type `{unit}`, a unit with no fields, is not yet \
+             supported: it flattens to no columns, and a `domain` entry for it \
+             would have none to constrain; a store of `{unit}` is supported"
+        ),
+        span,
+    )
 }
 
 fn resolve_store(
@@ -709,6 +728,13 @@ pub(super) fn add_column(
         let Some(Some(leaves)) = flat_units.get(id.name.as_str()) else {
             return;
         };
+        if leaves.is_empty() {
+            // A key field's reference was reported at its unit.
+            if !is_key {
+                errors.push(empty_unit_reference(&id.name, field.name.span));
+            }
+            return;
+        }
         for leaf in leaves {
             let full = format!("{name}.{}", leaf.path);
             let ct = match resolve_type(&leaf.field.ty, units, enums, aliases) {

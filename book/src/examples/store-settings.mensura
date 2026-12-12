@@ -1,0 +1,16 @@
+unit Fleet {}
+unit Reading {
+  ts: int
+}
+store settings {
+  unit { Fleet }
+  attr { max_temperature: real }
+}
+store readings {
+  unit { Reading }
+  attr { temperature: real }
+}
+view overheated {
+  readings |> lookup_total settings
+           |> flat_map |_, r| (.over = r.temperature > r.max_temperature)
+}

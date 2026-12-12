@@ -273,7 +273,7 @@ impl StorageBackend for SqliteBackend {
         };
         let sql = format!(
             "SELECT {} FROM {}{}",
-            cols.join(", "),
+            select_list(&cols),
             quote_ident(&table.name),
             order
         );
@@ -338,13 +338,7 @@ impl StorageBackend for SqliteBackend {
         }
         tx.execute(&format!("DELETE FROM {}", quote_ident(&view.name)), [])?;
         let cols: Vec<String> = view.columns.iter().map(|c| quote_ident(&c.name)).collect();
-        let holes: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            quote_ident(&view.name),
-            cols.join(", "),
-            holes.join(", ")
-        );
+        let sql = insert_sql(&view.name, &cols);
         {
             let mut stmt = tx.prepare(&sql)?;
             for row in rows {
@@ -483,13 +477,7 @@ impl StorageBackend for SqliteBackend {
 
         let mut applied = Applied::default();
         if !delta.inserts.is_empty() {
-            let holes: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                quote_ident(&table.name),
-                cols.join(", "),
-                holes.join(", ")
-            );
+            let sql = insert_sql(&table.name, &cols);
             let mut stmt = tx.prepare(&sql)?;
             for row in &delta.inserts {
                 stmt.execute(rusqlite::params_from_iter(row.iter().map(encode)))
@@ -501,11 +489,15 @@ impl StorageBackend for SqliteBackend {
         if !delta.deletes.is_empty() {
             // Delete by whole-row match: the row is the identity on an
             // unkeyed (bag) table, and matches the key on a keyed one.
-            let matches: Vec<String> = cols
+            let mut matches: Vec<String> = cols
                 .iter()
                 .enumerate()
                 .map(|(i, c)| format!("{c} IS ?{}", i + 1))
                 .collect();
+            if matches.is_empty() {
+                // A keyless store with no attribute: its one row.
+                matches.push("1".to_string());
+            }
             let sql = format!(
                 "DELETE FROM {} WHERE {}",
                 quote_ident(&table.name),
@@ -655,19 +647,24 @@ fn skip_stored_rows(
         .filter(|(_, c)| c.role == ColumnRole::Key)
         .map(|(i, c)| (i, c.name.as_str()))
         .collect();
-    if inserts.is_empty() || key.is_empty() {
+    if inserts.is_empty() {
         return Ok((inserts.to_vec(), 0));
     }
     let cols: Vec<String> = table.columns.iter().map(|c| quote_ident(&c.name)).collect();
-    let where_key = key
-        .iter()
-        .enumerate()
-        .map(|(n, (_, name))| format!("{} IS ?{}", quote_ident(name), n + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    // A keyless table's one row sits at the empty key (ADR 0067 decision
+    // 9), so every row of the batch is compared with it.
+    let where_key = if key.is_empty() {
+        "1".to_string()
+    } else {
+        key.iter()
+            .enumerate()
+            .map(|(n, (_, name))| format!("{} IS ?{}", quote_ident(name), n + 1))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
     let sql = format!(
         "SELECT {} FROM {} WHERE {where_key}",
-        cols.join(", "),
+        select_list(&cols),
         quote_ident(&table.name)
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -971,6 +968,7 @@ fn write_error(e: rusqlite::Error, table: &TableShape) -> StorageError {
         {
             StorageError::DuplicateKey {
                 table: table.name.clone(),
+                keyless: !table.columns.iter().any(|c| c.role == ColumnRole::Key),
             }
         }
         _ => StorageError::Sqlite(e),
@@ -1036,10 +1034,15 @@ fn encode(value: &Value) -> rusqlite::types::Value {
     }
 }
 
+/// The hidden primary key of a keyless `singletons` table.  Not a Mensura
+/// identifier, so it cannot collide with a column; never read or written.
+pub const SINGLE_ROW_COLUMN: &str = "#one";
+
 /// Build the `CREATE TABLE IF NOT EXISTS` statement for a table shape.  A
 /// keyed shape (a `singletons` store or view) gets the composite primary
-/// key over its key columns; an unkeyed one (a `bag` store or view,
-/// ADR 0022, `docs/toolkit/04-processing-layer.md`) gets none.
+/// key over its key columns, or the hidden [`SINGLE_ROW_COLUMN`] when it
+/// has none; an unkeyed one (a `bag` store or view, ADR 0022,
+/// `docs/toolkit/04-processing-layer.md`) gets none.
 pub fn create_table_sql(shape: &TableShape) -> String {
     let mut lines: Vec<String> = shape
         .columns
@@ -1066,6 +1069,14 @@ pub fn create_table_sql(shape: &TableShape) -> String {
         .collect();
     if shape.keyed && !key.is_empty() {
         lines.push(format!("  PRIMARY KEY ({})", key.join(", ")));
+    } else if shape.keyed {
+        // A keyless `singletons` table holds at most one row (ADR 0067
+        // decision 8): a hidden one-value column is its primary key.  `INT`,
+        // not `INTEGER`, so it is no rowid alias and takes its default.
+        let one = quote_ident(SINGLE_ROW_COLUMN);
+        lines.push(format!(
+            "  {one} INT NOT NULL DEFAULT 1 CHECK ({one} = 1),\n  PRIMARY KEY ({one})"
+        ));
     }
 
     // One clause per resolved `domain` entry (ADR 0032).  SQLite accepts
@@ -1139,6 +1150,31 @@ fn column_type_sql(ty: &ColumnType, col: &str) -> String {
             format!("TEXT CHECK ({} IN ({}))", quote_ident(col), list)
         }
     }
+}
+
+/// The select list of `cols`: `1` when a keyless store has no attribute,
+/// whose row then reads as the empty row.
+fn select_list(cols: &[String]) -> String {
+    if cols.is_empty() {
+        "1".to_string()
+    } else {
+        cols.join(", ")
+    }
+}
+
+/// The statement inserting one row of `cols` into `table`; a table with no
+/// declared column takes its defaults.
+fn insert_sql(table: &str, cols: &[String]) -> String {
+    if cols.is_empty() {
+        return format!("INSERT INTO {} DEFAULT VALUES", quote_ident(table));
+    }
+    let holes: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
+    format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        quote_ident(table),
+        cols.join(", "),
+        holes.join(", ")
+    )
 }
 
 /// Quote a SQL identifier with double quotes, doubling any embedded quote.
@@ -1592,6 +1628,63 @@ mod tests {
             matches!(err, StorageError::DuplicateKey { .. }),
             "expected a duplicate-key error, got {err:?}"
         );
+    }
+
+    #[test]
+    fn a_keyless_singletons_store_holds_one_row() {
+        // ADR 0067 decisions 8 and 9: a hidden one-value key bounds the
+        // table; the identical row is a no-op, a different one rejects the
+        // batch, two rows in a batch are rejected whole, and the hidden
+        // column is never read.
+        let src = r#"
+            unit Fleet {}
+            store settings { unit { Fleet } attr { cap: real  label: text } }
+            store flag { unit { Fleet } }
+        "#;
+        let (mut db, shapes) = opened(src, &["settings", "flag"]);
+        let (settings, flag) = (&shapes[0], &shapes[1]);
+        assert!(create_table_sql(settings).contains(SINGLE_ROW_COLUMN));
+        let row = vec![Value::Real(80.0), Value::Text("fleet".into())];
+        let other = vec![Value::Real(90.0), Value::Text("fleet".into())];
+        let err = db
+            .apply(
+                settings,
+                &Delta::appending(vec![row.clone(), other.clone()]),
+            )
+            .expect_err("two rows");
+        assert!(
+            matches!(err, StorageError::DuplicateKey { keyless: true, .. }),
+            "{err:?}"
+        );
+        assert!(db.scan(settings).unwrap().is_empty());
+        let applied = db
+            .apply(settings, &Delta::appending(vec![row.clone()]))
+            .unwrap();
+        assert_eq!(applied.inserted, 1);
+        let again = db
+            .apply(settings, &Delta::appending(vec![row.clone()]))
+            .unwrap();
+        assert_eq!((again.inserted, again.skipped), (0, 1));
+        let err = db
+            .apply(settings, &Delta::appending(vec![other]))
+            .expect_err("a different row");
+        assert!(
+            matches!(&err, StorageError::KeyConflict { key, .. } if key.is_empty()),
+            "{err:?}"
+        );
+        assert_eq!(db.scan(settings).unwrap(), vec![row]);
+        // A store with no attribute holds its one empty row, or none.
+        db.apply(flag, &Delta::appending(vec![vec![]])).unwrap();
+        assert_eq!(db.scan(flag).unwrap(), vec![Vec::<Value>::new()]);
+        db.apply(
+            flag,
+            &Delta {
+                inserts: vec![],
+                deletes: vec![vec![]],
+            },
+        )
+        .unwrap();
+        assert!(db.scan(flag).unwrap().is_empty());
     }
 
     #[test]

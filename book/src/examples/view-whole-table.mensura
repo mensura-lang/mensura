@@ -1,0 +1,14 @@
+import stats
+
+unit Order {
+  id: int
+}
+store orders {
+  unit { Order }
+  attr { amount: real }
+}
+view amount_summary {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.orders = #b, .mean_amount = stats.mean b.amount)
+}

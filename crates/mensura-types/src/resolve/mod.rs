@@ -1126,6 +1126,31 @@ mod tests {
                 "unit Person { id: text } store s { unit { Person } domain { x: others } }",
                 &["unknown field `x` in `domain` block"],
             ),
+            // A reference to a unit with no fields is deferred (ADR 0067
+            // decision 9): as an attribute, with or without its `domain`
+            // entry, and as a compound key's component.
+            (
+                "unit Fleet {}
+                 unit Machine { id: text }
+                 store settings { unit { Fleet } attr { cap: real } }
+                 store machines { unit { Machine } attr { fleet: Fleet } }",
+                &["`Fleet`, a unit with no fields, is not yet supported"],
+            ),
+            (
+                "unit Fleet {}
+                 unit Machine { id: text }
+                 store settings { unit { Fleet } attr { cap: real } }
+                 store machines {
+                   unit { Machine } domain { fleet: settings } attr { fleet: Fleet }
+                 }",
+                &["`Fleet`, a unit with no fields, is not yet supported"],
+            ),
+            (
+                "unit Fleet {}
+                 unit Slot { fleet: Fleet  n: int }
+                 store slots { unit { Slot } attr { cap: real } }",
+                &["`Fleet`, a unit with no fields, is not yet supported"],
+            ),
             (
                 "unit Machine { id: text }
                  store machines { unit { Machine } attr { commissioned: date } }
@@ -2855,6 +2880,91 @@ mod tests {
                  (by_patient.train, by_patient.test) |> union
                }";
         resolve_program(&src).expect("no part to be confined to");
+    }
+
+    #[test]
+    fn keyless_tables_keep_the_partition_and_completeness_rules() {
+        // ADR 0067 decisions 5, 6, and 9.
+        let whole_mean = "view whole_mean {
+               patients |> demote cohort id
+                        |> assume { complete }
+                        |> map_bags |_, b| (.mean_age = bag.sum b.age / cast[real] #b)
+             }";
+        let fleet = "unit Fleet {}
+             store settings { unit { Fleet } attr { cap: real } }
+             store log { unit { Fleet } attr* { note: text } }";
+        assert_rejections(&[
+            // A statistic of the whole source reads every part, so a view in
+            // a part the others do not flow into cannot look it up.
+            (
+                &(two_parts("train -> test")
+                    + whole_mean
+                    + "view train_features in by_patient.train {
+                         by_patient.train |> lookup_total whole_mean
+                       }"),
+                &[
+                    "depends on rows of part `test`",
+                    "does not flow into `train`",
+                ],
+            ),
+            (
+                &format!(
+                    "{fleet}
+                     view v {{ log |> map_bags |_, b| (.n = #b) }}"
+                ),
+                &["needs completeness"],
+            ),
+            (
+                &format!(
+                    "{PATIENTS}{fleet}
+                     view v {{ patients |> lookup settings |k, _| (.id = k.id) }}"
+                ),
+                &["`settings` has no key"],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn the_confinement_hint_offers_a_per_field_statistic_only_when_it_groups() {
+        // A predicate over the source's whole key leaves nothing to group:
+        // the hint names only the part to compute the statistic from.
+        let src = "import bag
+             unit Item { id: int }
+             store items { unit { Item } attr { x: real } }
+             partition by_item {
+               source { items }
+               parts { fit { |k| k.id < 500 } rest { otherwise } }
+               flow { fit -> rest }
+             }
+             view whole {
+               items |> demote id
+                     |> assume { complete }
+                     |> map_bags |_, b| (.m = bag.sum b.x)
+             }
+             view features in by_item.fit {
+               by_item.fit |> lookup_total whole
+             }";
+        let ms = messages(src);
+        assert!(
+            ms.iter()
+                .any(|m| m.contains("compute the statistic from `by_item.fit`")),
+            "{ms:?}"
+        );
+        assert!(!ms.iter().any(|m| m.contains("lookup key")), "{ms:?}");
+        // A predicate over part of the key groups several rows per value,
+        // so the per-field statistic is offered.
+        let src = two_parts("train -> test")
+            + "view train_features in by_patient.train {
+                 by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)
+               }";
+        let ms = messages(&src);
+        assert!(
+            ms.iter().any(
+                |m| m.contains("compute the statistic from `by_patient.train`")
+                    && m.contains("one statistic per `id`")
+            ),
+            "{ms:?}"
+        );
     }
 
     #[test]

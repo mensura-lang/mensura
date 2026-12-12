@@ -175,6 +175,19 @@ exists until M5.  The two convert in a few lines (an insert is weight
 instead of replacing the interface, which is the discipline
 `04-processing-layer.md` already committed to.
 
+## A single-row store holds one row
+
+A `singletons` store or registry of a unit with no fields
+(`docs/decisions/0067-keyless-tables.md` decision 9) has the empty key,
+so it holds at most one row, and every write follows the rule a keyed
+`singletons` table follows at a repeated key: a row equal to the stored
+one is a no-op, counted as skipped; a different one rejects the batch
+whole; and a batch of two rows is rejected whole.  The hidden one-value
+primary key of `00-storage-backend.md` is what makes the bound hold in
+the schema; the backend reports its violation as the table having no
+key and so holding one row.  `mensura ingest` and the service's
+`append` share this path.
+
 ## Foreign keys are enforced
 
 `PRAGMA foreign_keys = ON` is set per connection when the backend opens
