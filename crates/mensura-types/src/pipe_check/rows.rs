@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
+use crate::expr_check::{Context, Optionality, Ty, TypeError, peel_block, type_expr};
 use crate::model::ColumnType;
 use crate::record::{Clash, Elaborated, elaborate, spread_path};
 use crate::table::{
@@ -106,6 +106,11 @@ fn row_collection(
     input: &TableType,
 ) -> Result<(Option<RowSchema>, SizeBounds), Vec<TypeError>> {
     match &body.kind {
+        // Read through to the result, with the bindings in scope (ADR 0072).
+        ExprKind::Block(_) => {
+            let (inner, tail) = peel_block(ctx, body)?;
+            row_collection(inner.as_ref().unwrap_or(ctx), tail, input)
+        }
         ExprKind::Tuple(items) => {
             if items.is_empty() {
                 return Ok((None, SizeBounds { min: 0, max: 0 }));
@@ -209,7 +214,8 @@ fn spread_operands(
         let RecordItem::Spread { value, span } = item else {
             continue;
         };
-        if spread_path(value).is_none() {
+        // A binding that names a path spreads as the path (ADR 0072).
+        if ctx.follow(value).is_none_or(|p| spread_path(&p).is_none()) {
             errs.push(te(
                 "a spread takes a path to a record: a lambda parameter (`...r`, \
                  `...b`) or a unit-reference group inside one (`...r.course`)",
@@ -266,6 +272,10 @@ fn single_row_schema(
     input: &TableType,
 ) -> Result<RowSchema, Vec<TypeError>> {
     match &expr.kind {
+        ExprKind::Block(_) => {
+            let (inner, tail) = peel_block(ctx, expr)?;
+            single_row_schema(inner.as_ref().unwrap_or(ctx), tail, input)
+        }
         ExprKind::Record(items) => {
             let fields = elaborate_record(ctx, items)?;
             let mut schema = Vec::new();

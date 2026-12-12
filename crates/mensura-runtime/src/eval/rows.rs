@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use mensura_syntax::{Expr, ExprKind, RecordItem};
+use mensura_syntax::{Expr, ExprKind, RecordItem, Stmt};
 use mensura_types::ColumnType;
 use mensura_types::record::{Elaborated, elaborate, spread_path};
 
 use crate::value::Row;
 
-use super::scalar::{eval_bool, eval_scalar};
+use super::scalar::{bind_block, eval_bool, eval_scalar};
 use super::{
     Col, EvalError, NamedRow, RtVal, Scope, SourceTable, col, flatten_rec, internal, lambda_parts,
     row_scope,
@@ -60,6 +60,7 @@ fn flat_map_row_schema(
     body: &Expr,
 ) -> Result<Option<Vec<Col>>, EvalError> {
     match &body.kind {
+        ExprKind::Block(_) => flat_map_row_schema(input, kname, rname, block_result(body)?),
         ExprKind::Tuple(items) => {
             let mut schema: Option<Vec<Col>> = None;
             for item in items {
@@ -90,6 +91,7 @@ fn flat_map_single_row(
     expr: &Expr,
 ) -> Result<Vec<Col>, EvalError> {
     match &expr.kind {
+        ExprKind::Block(_) => flat_map_single_row(input, kname, rname, block_result(expr)?),
         ExprKind::Record(items) => {
             let roots = [(kname, &input.key[..]), (rname, &input.attrs[..])];
             Ok(static_record(items, &roots)?
@@ -114,6 +116,19 @@ fn flat_map_single_row(
         }
         _ => internal("a `flat_map` row form the checker should have rejected"),
     }
+}
+
+/// The result expression of a block, through nested blocks (ADR 0072): what
+/// a stage reads for its output columns, which the bindings do not change.
+pub(super) fn block_result(expr: &Expr) -> Result<&Expr, EvalError> {
+    let mut e = expr;
+    while let ExprKind::Block(block) = &e.kind {
+        let Some(Stmt::Expr(tail)) = block.stmts.last() else {
+            return internal("a block with no result (the checker rejects this)");
+        };
+        e = tail;
+    }
+    Ok(e)
 }
 
 /// Elaborate a record body without a row (ADR 0043), for the output
@@ -263,6 +278,10 @@ fn static_domain(input: &SourceTable, kname: &str, rname: &str, expr: &Expr) -> 
 /// is a single row.
 fn eval_rows(scope: &Scope, body: &Expr) -> Result<Vec<NamedRow>, EvalError> {
     match &body.kind {
+        ExprKind::Block(_) => {
+            let (inner, tail) = bind_block(scope, body)?;
+            eval_rows(&inner, tail)
+        }
         ExprKind::Tuple(items) => {
             let mut rows = Vec::with_capacity(items.len());
             for item in items {
@@ -286,6 +305,10 @@ fn eval_rows(scope: &Scope, body: &Expr) -> Result<Vec<NamedRow>, EvalError> {
 /// decision 4).
 fn eval_row(scope: &Scope, expr: &Expr) -> Result<NamedRow, EvalError> {
     match &expr.kind {
+        ExprKind::Block(_) => {
+            let (inner, tail) = bind_block(scope, expr)?;
+            eval_row(&inner, tail)
+        }
         ExprKind::Record(items) => {
             let mut row = Vec::new();
             for (name, v) in eval_record(scope, items)? {

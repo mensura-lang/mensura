@@ -41,7 +41,7 @@ both rows.
 | 0027 | Top-level `let`, `import`, bundled modules | Accepted |
 | 0028 | The bundled `si` standard library | Accepted |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
-| 0030 | Lambdas as const values; explicit currying | Accepted |
+| 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072 |
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
@@ -70,7 +70,7 @@ both rows.
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068 |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
-| 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
+| 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted; a block binding narrows per 0072 |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
 | 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted |
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
@@ -83,4 +83,4 @@ both rows.
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
-| 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Proposed |
+| 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |

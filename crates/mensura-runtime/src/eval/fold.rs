@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use mensura_syntax::{BinOp, Expr, ExprKind};
+use mensura_syntax::{BinOp, Expr, ExprKind, Stmt};
 
 use crate::value::Value;
 
@@ -80,6 +80,24 @@ pub(super) fn hoist_invariants(
             lift(then, true, out);
             lift(els, true, out);
         }
+        // A binding's value lifts like any subexpression (ADR 0072).  The
+        // names a block binds exist only inside it, so from each binding
+        // on they count as the element: nothing mentioning one is lifted
+        // out of the block.  A lifted binding is marked conditional, so a
+        // failure to evaluate it once puts it back in place.
+        ExprKind::Block(block) => {
+            let mut inner = bound.clone();
+            for stmt in &mut block.stmts {
+                match stmt {
+                    Stmt::Let { name, value, .. } => {
+                        *value = hoist_invariants(value, &inner, true, out);
+                        inner.insert(name.name.clone());
+                    }
+                    Stmt::Expr(x) => *x = hoist_invariants(x, &inner, conditional, out),
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     }
     e
@@ -101,8 +119,23 @@ pub(super) fn restore(e: &mut Expr, name: &str, expr: &Expr) {
             restore(then, name, expr);
             restore(els, name, expr);
         }
+        ExprKind::Block(block) => {
+            for stmt in &mut block.stmts {
+                if let Stmt::Let { value: x, .. } | Stmt::Expr(x) = stmt {
+                    restore(x, name, expr);
+                }
+            }
+        }
         _ => {}
     }
+}
+
+/// The values and result of a block's statements.
+fn block_exprs(block: &mensura_syntax::Block) -> impl Iterator<Item = &Expr> {
+    block.stmts.iter().filter_map(|stmt| match stmt {
+        Stmt::Let { value: x, .. } | Stmt::Expr(x) => Some(x),
+        _ => None,
+    })
 }
 
 /// Whether an expression applies a function anywhere (`fold`, `map`,
@@ -117,6 +150,7 @@ fn has_application(e: &Expr) -> bool {
         ExprKind::If { cond, then, els } => {
             has_application(cond) || has_application(then) || has_application(els)
         }
+        ExprKind::Block(block) => block_exprs(block).any(has_application),
         _ => false,
     }
 }
@@ -151,6 +185,9 @@ fn mentions_any(e: &Expr, names: &BTreeSet<String>) -> bool {
         }
         ExprKind::Tuple(items) => items.iter().any(|i| mentions_any(i, names)),
         ExprKind::Record(fields) => fields.iter().any(|f| mentions_any(f.value(), names)),
+        // A binding never rebinds a name in scope (ADR 0072), so a block
+        // mentions what its values and result mention.
+        ExprKind::Block(block) => block_exprs(block).any(|x| mentions_any(x, names)),
         // Literals, combiners, and a `cast[T]` head (whose brackets are
         // types) mention nothing; any other form is kept in place, which is
         // always correct.

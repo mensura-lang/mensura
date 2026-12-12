@@ -2,10 +2,26 @@
 
 ## Status
 
-Proposed.  Revises the bracket rule of `06-expressions.md` ("`{ }` is
-for blocks and declaration bodies, never a value") and lifts
-alternative 3 of `0059-narrowing.md` (a value-level `let`).  No grammar
-change.  No `formal/` obligation (see "Formal backing").
+Accepted and implemented.  Revises the bracket rule of
+`06-expressions.md` ("`{ }` is for blocks and declaration bodies, never
+a value") and lifts alternative 3 of `0059-narrowing.md` (a value-level
+`let`).  No grammar change.  No `formal/` obligation (see "Formal
+backing").
+
+Amendments from the implementation:
+
+- The no-rebinding rule of decision 3 covers every name bound inside a
+  lambda's reach, including the parameters and bindings of an enclosing
+  lambda, not only the innermost one.  Following a name to its value is
+  then safe across nested lambdas too.
+- A binding's ascription names a scalar type or an enum; a dimensioned
+  type is not accepted there yet.
+- Each binding is evaluated once, when its block is entered.  A failure
+  is a value, so a binding read only in a branch not taken still
+  changes no result (decision 5).
+- The single-fold recognition that lets `dense` fill a column from a
+  combiner's identity reads the field as written: a fold bound by a
+  `let` and then used as a field is not recognized as one.
 
 ## Context
 

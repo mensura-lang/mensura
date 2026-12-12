@@ -589,8 +589,14 @@ collection *or* all-labeled, never mixed.  A heterogeneous sequence
 a statement block
 (`let`/`assert` statements and an optional trailing result expression),
 separated by `;`.  Records moved into `( )` means a `{ }` in expression
-position is *always* a block, so `assume { complete }` is just `assume`
-applied to a block, with no special grammar.  Field, let,
+position is *always* a block.  What a block means is decided by its
+position, not the grammar: an operation's block argument is the
+operation's (`assume { complete }` is just `assume` applied to a block,
+with no special grammar), a view body is the statement block of tables,
+and anywhere else a block is a value standing where its result may
+(`06-expressions.md`, "Blocks"; `docs/decisions/0072-value-blocks.md`).
+No production changed for it.  A `let` in expression position without
+braces is a parse error that asks for a block.  Field, let,
 and lambda-return ascriptions reuse the declaration grammar's `type`.
 
 ### Why the expression grammar is LL(1)

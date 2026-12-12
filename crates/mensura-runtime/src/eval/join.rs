@@ -151,6 +151,10 @@ pub(super) fn eval_join(
 /// Evaluate a lookup key: a record literal field by field (nested literals
 /// included, spreads by their dotted leaves), anything else as a value.
 fn eval_key(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError> {
+    if let ExprKind::Block(_) = &expr.kind {
+        let (inner, tail) = super::scalar::bind_block(scope, expr)?;
+        return eval_key(&inner, tail);
+    }
     let ExprKind::Record(items) = &expr.kind else {
         return eval_scalar(scope, expr);
     };

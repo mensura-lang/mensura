@@ -9,7 +9,8 @@ use mensura_types::record::Elaborated;
 use crate::value::Value;
 
 use super::cast::{CastTarget, cast_spec};
-use super::rows::{eval_record, static_record};
+use super::rows::{block_result, eval_record, static_record};
+use super::scalar::bind_block;
 use super::{
     Col, EvalError, KeyVal, RtVal, Scope, SourceTable, col, internal, key_of, lambda_parts,
     nest_insert, record,
@@ -19,7 +20,10 @@ use super::{
 /// each group.  All single-valued fields: one aggregate row per key.  All
 /// bag-valued fields: one window row per input row of the group.
 pub(super) fn eval_map_bags(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
-    let (params, body) = lambda_parts(args, 2)?;
+    let (params, block) = lambda_parts(args, 2)?;
+    // A block body is read through to its record (ADR 0072); its bindings
+    // are evaluated once per group, below.
+    let body = block_result(block)?;
     let ExprKind::Record(items) = &body.kind else {
         return internal("`map_bags` body is not a record");
     };
@@ -81,6 +85,7 @@ pub(super) fn eval_map_bags(input: SourceTable, args: &[&Expr]) -> Result<Source
             scope.insert(params[1].to_string(), RtVal::Rec(bags));
         }
 
+        let (scope, _) = bind_block(&scope, block)?;
         let mut aggregates: Vec<Value> = Vec::new();
         let mut windows: Vec<Vec<Value>> = Vec::new();
         for (_, v) in eval_record(&scope, items)? {

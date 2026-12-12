@@ -292,7 +292,25 @@ enum RtVal {
     Rec(BTreeMap<String, RtVal>),
 }
 
-type Scope = BTreeMap<String, RtVal>;
+/// The names a lambda body sees.  Values are shared, so extending a copy
+/// (a block's bindings, a mapper's element) costs one entry per name, not
+/// a copy of the bags the scope holds.
+#[derive(Clone, Debug, Default)]
+struct Scope(BTreeMap<String, std::sync::Arc<RtVal>>);
+
+impl Scope {
+    fn new() -> Scope {
+        Scope::default()
+    }
+
+    fn get(&self, name: &str) -> Option<&RtVal> {
+        self.0.get(name).map(|v| v.as_ref())
+    }
+
+    fn insert(&mut self, name: String, value: RtVal) {
+        self.0.insert(name, std::sync::Arc::new(value));
+    }
+}
 
 /// A grouping/join key value.  Index domains are key-eligible (equatable, so
 /// never `real`) and never missing, which is what makes this total order
@@ -1647,7 +1665,7 @@ mod tests {
         // ADR 0047: the first name is the predicate's side, the second the rest.
         let matching = split_side_ids(
             r#"view matching {
-                 let (hit, miss) = machines |> split |k| k.id == "m1";
+                 let (hit, _) = machines |> split |k| k.id == "m1";
                  hit
                }"#,
         );
@@ -3465,5 +3483,73 @@ mod tests {
             col,
             [Value::Real(1e100), Value::Real(1e100), Value::Real(1.0)]
         );
+    }
+
+    // ADR 0072: a block means its result with the bindings substituted.
+
+    fn counted_rows(n: usize) -> Vec<(&'static str, Vec<Row>)> {
+        let rows: Vec<(&str, f64, i64)> = (0..n).map(|i| ("s", i as f64, 1)).collect();
+        counted(&rows)
+    }
+
+    #[test]
+    fn a_block_evaluates_as_its_substituted_form() {
+        let rows = counted_rows(4);
+        let with_block = eval_over(
+            COUNTED,
+            "view v { readings |> flat_map |_, r| { \
+               let t = r.temperature * 2.0; let u = t + 1.0; \
+               if u > 4.0 then (.a = t, .b = u) else () } }",
+            &rows,
+        );
+        let substituted = eval_over(
+            COUNTED,
+            "view v { readings |> flat_map |_, r| \
+               if r.temperature * 2.0 + 1.0 > 4.0 \
+               then (.a = r.temperature * 2.0, .b = r.temperature * 2.0 + 1.0) else () }",
+            &rows,
+        );
+        assert_eq!(with_block, substituted);
+        assert_eq!(with_block.len(), 2);
+    }
+
+    #[test]
+    fn a_binding_is_evaluated_once_however_often_it_is_read() {
+        let work_of = |view: &str| {
+            work::take();
+            eval_over(COUNTED, view, &counted_rows(100));
+            work::take()
+        };
+        let once = work_of(
+            "view v { readings |> demote seq |> assume { complete } \
+             |> map_bags |_, b| { let m = stats.mean b.temperature; \
+                                  (.a = m, .b = m + 1.0, .c = m * 2.0) } }",
+        );
+        let thrice = work_of(
+            "view v { readings |> demote seq |> assume { complete } \
+             |> map_bags |_, b| (.a = stats.mean b.temperature, \
+                                 .b = stats.mean b.temperature + 1.0, \
+                                 .c = stats.mean b.temperature * 2.0) }",
+        );
+        assert!(3 * once <= thrice + 3, "{once} once, {thrice} thrice");
+    }
+
+    #[test]
+    fn a_binding_that_does_not_read_the_element_is_hoisted() {
+        let work_at = |n: usize| {
+            work::take();
+            eval_over(
+                COUNTED,
+                "view v { readings |> demote seq |> assume { complete } \
+                 |> map_bags |_, b| (.ss = fold `+` (|x| { \
+                      let m = stats.mean b.temperature; (x - m) * (x - m) }) b.temperature) }",
+                &counted_rows(n),
+            );
+            work::take()
+        };
+        let (small, large) = (work_at(500), work_at(1000));
+        // Linear: doubling the bag about doubles the work.  Per element the
+        // mean would make it quadratic.
+        assert!(large < 3 * small, "{small} at 500, {large} at 1000");
     }
 }

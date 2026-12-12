@@ -25,7 +25,8 @@ of two kinds, disambiguated by the token after the name:
   block's local `let`s; and **lambdas and their application**
   (ADR 0030), below.  Anything effectful or table-shaped (pipelines,
   aggregates) is rejected as "not a const expression"; an `assert` in a
-  const block is not yet supported.
+  const block is not yet supported.  Every local `let` must be read, as
+  in every block (`06-expressions.md`, "Blocks").
 
   ```mensura
   let km { 1000.0 * meter }
@@ -246,8 +247,6 @@ five existing declarations; the LL(1) argument is in `04-grammar.md`.
   `si` imports nothing, so module-internal imports are rejected with
   "not yet supported" until a second bundled module needs them.
 - File identities on spans (above).
-- Value-level `let` statements inside view blocks remain table-valued
-  only; scalar block `let`s are a separate follow-up.
 - `assert` statements inside a const block (compile-time checked
   assertions); rejected with "not yet supported".
 - An arrow in the type grammar, so a function binding could be ascribed
