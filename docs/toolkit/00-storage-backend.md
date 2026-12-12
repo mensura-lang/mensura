@@ -101,6 +101,8 @@ A store becomes exactly one table.
 | `real`       | `REAL`             | continuous measurement                 |
 | `bool`       | `INTEGER`          | `0` / `1`                              |
 | `date`       | `TEXT`             | ISO 8601                               |
+| `instant`    | `TEXT`             | fixed-width UTC, `...T08:07:31.221Z`   |
+| `datetime`   | `TEXT`             | fixed-width, `...T10:07:31.221`        |
 | `enum(...)`  | `TEXT`             | `CHECK (col IN ('a', 'b', ...))`       |
 | `D[real]`    | `REAL`             | base-unit magnitude; see below         |
 

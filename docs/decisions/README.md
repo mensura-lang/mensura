@@ -47,7 +47,7 @@ both rows.
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
 | 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0057 |
 | 0035 | A coarsening `demote` clears completeness | Accepted |
-| 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted |
+| 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted; amended by 0073 |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
 | 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
 | 0039 | Operators lift over `T?`; `??` discharges late | Accepted; `!` joins `?` at decision boundaries and `is known` is removed per 0056; narrowing per 0059 |
@@ -68,19 +68,19 @@ both rows.
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
-| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068 |
+| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068; `%y` and partial `format` patterns per 0073 |
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
-| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted |
+| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073 |
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
 | 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
 | 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
-| 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057 |
+| 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057; amended by 0073 |
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
-| 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Proposed; amends 0036, 0057, 0061, 0068 |
+| 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |

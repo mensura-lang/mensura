@@ -28,7 +28,7 @@
 - [Missing and invalid values](transforming/missing-and-invalid.md)
 - [Descriptive statistics](transforming/statistics.md)
 - [Functions on numbers](transforming/math.md)
-- [Functions on dates](transforming/calendar.md)
+- [Dates and times](transforming/calendar.md)
 - [Functions on text](transforming/text.md)
 - [Writing values as text](transforming/format.md)
 - [Reading values from text](transforming/parse.md)

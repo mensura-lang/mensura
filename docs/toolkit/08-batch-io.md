@@ -138,7 +138,10 @@ one is rejected.  Until a second use asks for it
 a column whose cells need a spec, such as grouped digits (`5,350,380`)
 or a day-first date, is declared `text` and read in a view:
 `.amount = parse[int!] "{:,}" r.amount`, discharging the failed value
-with `!!` or testing it with `is invalid`.
+with `!!` or testing it with `is invalid`.  A timestamp with no offset
+(`2026-03-14 09:26:53`) needs no template: it loads into a `datetime`
+column, and the view gives its zone with `calendar.instant_in`
+(`docs/decisions/0073-civil-date-times-and-calendar-gaps.md`).
 
 ### The header
 
@@ -251,8 +254,8 @@ Every table exports the same way:
   columns only: one row or none for a `singletons` table.
 - **Header.**  The column name; for a quantity, the name and its base
   unit in brackets, `power [meter^2 * kilogram / second^3]`.
-- **Rows.**  Sorted by each column in turn.  Numbers, dates, and
-  instants sort by value, `false` before `true`, an ordered enum by
+- **Rows.**  Sorted by each column in turn.  Numbers, dates, wall
+  clocks, and instants sort by value, `false` before `true`, an ordered enum by
   position, text and a plain enum by code point, missing first.
 - **Cells.**  The canonical text of the value, which the scalar grammar
   reads back; missing is an empty cell.  A `real` is written with the

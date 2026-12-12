@@ -333,8 +333,8 @@ an absence, and the same boundaries demand a value free of `!`.
 The scalar domain also gates which operator applies, strictly and without
 coercion (ADR 0014): numeric `number` splits into `int` and `real`; `+ -`
 need matching numeric operands; `< <= > >=` and `min`/`max`
-take the orderable domains (`int`, `real`, `date`, `instant`, and an
-`ordered` enum, section 5.7); and `== !=`
+take the orderable domains (`int`, `real`, `date`, `datetime`,
+`instant`, and an `ordered` enum, section 5.7); and `== !=`
 take the equatable domains, so they are **not** defined on `real` or any
 `real`-backed domain.
 
@@ -349,7 +349,15 @@ decision 4, implemented and gated by `formal/Mensura/Units/Torsor.lean`
 evaluation (the duration must be a whole number of milliseconds, and the
 result must stay within years 0001-9999; `06-expressions.md`, "Temporal
 arithmetic").  Two instants do not add, a point never scales, and `date`
-arithmetic is deferred outright.
+arithmetic is deferred outright (`calendar.days_between` counts days,
+ADR 0073).
+
+`datetime` (ADR 0073) is the second civil domain: a calendar day and a
+time of day with no zone, at millisecond resolution over years 0001 to
+9999.  It is equatable, orderable, and key-eligible, compares only with
+`datetime`, and has no arithmetic and so no difference type; a `window`
+over it is rejected.  It crosses to `instant` only through
+`calendar.instant_in` and a zone (section 5.6).
 
 Dimensions refine the numeric rules (`11-physical-units.md`, ADR 0026).
 A `real`-backed domain carries a dimension exponent vector, with bare
@@ -416,8 +424,8 @@ Gamma |- e : T[m, f]    spec(t) fits T    T not dimensioned
 Gamma |- format t e : text[m, f]
 ```
 
-`T` is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.  A
-bag, a row, a quantity, a template that is not a literal, and a spec that
+`T` is `int`, `real`, `bool`, `date`, `datetime`, `instant`, `text`, or
+an enum.  A bag, a row, a quantity, a template that is not a literal, and a spec that
 does not fit `T` are type errors.
 
 With named placeholders `f_1 ... f_n` the operand is a record, which may
@@ -444,8 +452,10 @@ Gamma |- parse[T!] t s : T[m, failing]
 ```
 
 `T` ranges as for `format`.  `t readable as T` is ADR 0068 decision 3:
-no literal after the placeholder that its value could continue, and an
-`instant` pattern that names the instant.  A bracket without `!`, with
+no literal after the placeholder that its value could continue, and a
+pattern that names the whole value: a year (`%Y` or `%y`), a month, and
+a day for a `date`, and also an hour and `%M` for a `datetime` or an
+`instant` (ADR 0073).  A bracket without `!`, with
 `?`, with more than one entry, or naming a quantity or an unknown type,
 a template that is not a literal, and an `s` that is not a single
 `text` are type errors.  The result's `!` holds whatever `f` was: a
@@ -870,14 +880,26 @@ fixed domains and with no dimension:
 | `calendar.year`, `.month`, `.day` | `date` | `int` | never | positive |
 | `calendar.weekday`, `.day_of_year` | `date` | `int` | never | none |
 | `calendar.add_days`, `.add_months` | `int`, `date` | `date` | never | none |
-| `calendar.date_in` | `text`, `instant` | `date` | always (an unknown zone) | none |
+| `calendar.days_between` | `date`, `date` | `int` | never | none |
+| `calendar.hour`, `.minute`, `.second` | `datetime` | `int` | never | non-negative |
+| `calendar.date_of` | `datetime` | `date` | never | none |
+| `calendar.date_in` | `text`, `instant` | `date` | the zone is a known literal (an unknown zone) | none |
+| `calendar.datetime_in` | `text`, `instant` | `datetime` | the zone is a known literal (an unknown zone) | none |
+| `calendar.instant_in` | `text`, `datetime` | `instant` | the zone is a fixed-offset literal (an unknown zone, a skipped or repeated reading) | none |
 | `unicode.lower`, `.upper`, `.trim` | `text` | `text` | never | none |
 | `unicode.contains`, `.starts_with`, `.ends_with` | `text`, `text` | `bool` | never | none |
 | `unicode.byte_length`, `.code_points` | `text` | `int` | never | non-negative |
 | `unicode.join` | `text`, `text`, `text` | `text` | never | none |
 
-A date leaving years 0001-9999 is unrepresentable.  The facts are the
-ranges of the date domain and of a count, so they need no lemma.
+A date leaving years 0001-9999 is unrepresentable, and so is a wall
+clock or moment past the range the zone database covers.  A zone
+written as a string literal is looked up when the program is checked
+(ADR 0073): an unknown one is a diagnostic naming the nearest known
+zone.  A fixed-offset zone is `UTC`, `GMT`, or one of `Etc/`, whose
+`GMT` signs are inverted (`Etc/GMT+3` is three hours behind UTC); any
+other zone may gain a clock change in a later database, so `instant_in`
+keeps its `!` there.  The facts are the ranges of the date and clock
+domains and of a count, so they need no lemma.
 `weekday` and `day_of_year` are written in Mensura over the primitives;
 the checker infers no fact for them.
 

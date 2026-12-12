@@ -9,6 +9,7 @@ store orders {
     // As exported: grouped digits, the day first, and a word.
     amount: text
     placed: text
+    picked: text
     priority: text?
     weight: text
   }
@@ -19,6 +20,8 @@ view typed_orders {
        // "12,500" and "12500" are 12500; "12,50" or "twelve" fails.
        .amount = parse[int!] "{:,}" r.amount !! missing,
        .placed = parse[date!] "{:%d/%m/%Y}" r.placed !! missing,
+       // A warehouse clock with a two-digit year: "14/03/26 09:26".
+       .picked = parse[datetime!] "{:%d/%m/%y %H:%M}" r.picked !! missing,
        // A missing priority stays missing; an unknown word fails.
        .priority = parse[Priority!] "{}" r.priority !! missing,
        // "2.5 kg" and ".5 kg" both read.

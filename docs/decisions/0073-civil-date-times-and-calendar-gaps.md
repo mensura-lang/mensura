@@ -2,7 +2,9 @@
 
 ## Status
 
-Proposed.  Amends `0036-temporal-domains-and-torsor-arithmetic.md`,
+Accepted and implemented, with a const zone limited to a string literal
+for now (decision 2).  Amends
+`0036-temporal-domains-and-torsor-arithmetic.md`,
 `0057-format-and-parse.md`, `0061-scalar-modules.md`, and
 `0068-dot-edge-reals-and-scalar-parse.md` (see Consequences).
 
@@ -53,6 +55,8 @@ other two, and picking one would be a guess.
 
 A zone that is a const expression is checked with the program: an
 unknown name is a diagnostic, and the result loses the zone's `!`.
+(As implemented, the zone must be written as a string literal at the
+call; a top-level `let` of one still keeps the `!`.)
 For `instant_in` it is plain only for zones with a fixed offset (`UTC`
 and the `Etc/GMT` family, whose sign is inverted: `Etc/GMT+3` is three
 hours behind UTC), since a later zone database may add clock changes to
@@ -155,6 +159,8 @@ rule evaluates a const argument rather than propagating a fact.
 
 ## Open questions
 
+- A zone bound by a top-level `let`: checked at its definition, but its
+  text does not reach the call's type, so the result keeps its `!`.
 - An explicit choice (earlier, later) for a repeated hour in
   `instant_in`.
 - `millisecond`, and a midnight `datetime` of a `date`.

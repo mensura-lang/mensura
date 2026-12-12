@@ -49,8 +49,8 @@ The rules, all derived from the schema:
   table use
   (`docs/decisions/0032-compound-keys-flatten-to-dotted-columns.md`).
 - **Types.**  Each value is decoded per the column's `ColumnType`:
-  `text`, `int`, `real`, `bool`, `date`, `instant`, an `enum`, or a
-  dimensioned `D[real]`.  A value of the wrong shape is an error, not a
+  `text`, `int`, `real`, `bool`, `date`, `datetime`, `instant`, an
+  `enum`, or a dimensioned `D[real]`.  A value of the wrong shape is an error, not a
   coercion.
   A string where a number is declared is rejected, and so is a number
   with a fraction or an exponent for an `int` column.
@@ -60,8 +60,8 @@ The rules, all derived from the schema:
   integer too large to be exact rounds to the nearest real, as `0.1`
   does.  Programs are unaffected: there the spelling decides the type,
   and ADR 0014 still forbids widening.
-- **One scalar grammar.**  A value that travels as text (a `date`, an
-  `instant`, an enum variant, a `text`) is read by the same definition
+- **One scalar grammar.**  A value that travels as text (a `date`, a
+  `datetime`, an `instant`, an enum variant, a `text`) is read by the same definition
   the lexer and command-line arguments use.  The grammar is
   `mensura_syntax::scalar`; `mensura_runtime::scalar::parse_scalar`
   dispatches it by column type, and is also what the batch loader reads
@@ -112,8 +112,16 @@ The rules, all derived from the schema:
   is RFC 3339 with an explicit UTC offset (`Z` or `+HH:MM`/`-HH:MM`),
   normalized to the fixed-width UTC form `YYYY-MM-DDTHH:MM:SS.sssZ` at
   the boundary, so lexicographic order in storage is chronological
-  order.  Zone-naive timestamps, sub-millisecond fractions, leap-second
-  labels (`:60`), and years outside 0001-9999 are rejected, never
+  order.  A `datetime`
+  (`docs/decisions/0073-civil-date-times-and-calendar-gaps.md`) is the
+  same text with no offset, a wall clock, normalized to
+  `YYYY-MM-DDTHH:MM:SS.sss`; a text with an offset names a moment and is
+  rejected there, with a pointer to `instant`.  Both read `T`, `t`, or
+  one space between the date and the time, seconds from `00` to `59`,
+  and at most three fraction digits.  A timestamp without an offset is
+  rejected for an `instant`, with a pointer to `datetime` and
+  `calendar.instant_in`; sub-millisecond fractions, leap-second labels
+  (`:60`), and years outside 0001-9999 are rejected for both, never
   truncated or repaired.  Epoch-encoded intake (`1722420451`) is an
   input encoding and is deferred to M7's payload contract with the
   affine-unit hook (ADR 0034 decision 6); until then an epoch-emitting

@@ -80,9 +80,14 @@ A cell holds a value the way a program writes it, without the quotes:
 | `real` | `0.82`, `.82`, `3`, `3.`, `1.5e-3` |
 | `bool` | `true`, `false` |
 | `date` | `2026-01-05` |
-| `instant` | `2026-01-05T08:30:00Z` |
+| `instant` | `2026-01-05T08:30:00Z`, `2026-01-05 09:30:00+01:00` |
+| `datetime` | `2026-01-05T08:30:00`, `2026-01-05 08:30:00.250` |
 
 Spaces around a cell are ignored, and an empty cell is a missing value.
+A timestamp with no offset is a `datetime`, a clock reading: it does not
+load into an `instant` column, and the view says which zone the clock
+was in with `calendar.instant_in` (see
+[Dates and times](../transforming/calendar.md)).
 
 A cell written another way, such as `12,500` with a thousands separator or
 `05/01/2026` with the day first, does not load into an `int` or a `date`.

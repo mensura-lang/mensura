@@ -288,8 +288,14 @@ operator rules keep them apart.  Three rows, gated by
 Nothing else types.  Two instants do not add (a point is not a
 quantity, ADR 0036 decision 3), a point never scales, `date` has no
 arithmetic at all until `diff(date)` is settled (decision 4), and
-`instant` never mixes with `date`: the two are different temporal
-families, and no conversion relates them without a zone.
+`instant` never mixes with `date` or `datetime`: they are different
+temporal families, and no conversion relates them without a zone.
+`date - date` is rejected with a pointer to `calendar.days_between`,
+which counts the days as an `int` (ADR 0073).  A `datetime`, a wall
+clock with no zone, has no arithmetic either, not even a difference: a
+wall clock is not uniform across a clock change, so a program converts
+both readings with `calendar.instant_in` and a zone and subtracts the
+instants.
 
 **Translation is exact or unrepresentable.**  The duration operand must
 be a whole number of milliseconds, `instant`'s resolution: translating
@@ -317,9 +323,18 @@ criterion, and it has no default tolerance.  `09-typing-reference.md`
 section 5.6 tabulates the rules.
 
 The bundled `calendar` module holds the functions on dates
-(`calendar.year`, `calendar.weekday`, `calendar.add_months`, and
-`calendar.date_in zone t`, the civil date of an instant in an IANA zone,
-which fails on an unknown zone), and `unicode` those on text
+(`calendar.year`, `calendar.weekday`, `calendar.add_months`,
+`calendar.days_between a b`, and `calendar.date_in zone t`, the civil
+date of an instant in an IANA zone, which fails on an unknown zone), on
+wall clocks (`calendar.hour`, `minute`, `second`, and `date_of` of a
+`datetime`), and the two crossings between a wall clock and a moment:
+`calendar.datetime_in zone t` and `calendar.instant_in zone dt`, the
+second failing also on a reading the zone's clock skips or shows twice
+(ADR 0073).  A zone written as a string literal is looked up when the
+program is checked: an unknown one is a diagnostic, and the result
+loses the zone's `!`; for `instant_in` only a fixed-offset zone
+(`"UTC"`, `"Etc/GMT+3"`) removes it, since any real region may gain a
+clock change.  `unicode` holds those on text
 (`unicode.lower`, `unicode.trim`, `unicode.contains needle s`, and the
 two counts `unicode.byte_length` and `unicode.code_points`, and
 `unicode.join sep a b`, which `fold_by` folds with to list a bag in a
@@ -379,8 +394,13 @@ and `}}` are literal braces.  `{}` writes the canonical text of decision 4 of th
 ADR, the scalar grammar's.  The specs are `{:+}`, `{:N}`, and `{:,}`
 (comma groups of three, ADR 0068) on `int` and `real`, `{:0N}` on
 `int`, `{:.Nf}` and `{:.Ne}` on `real`, and a pattern of `%`
-directives on `date` and `instant`, an `instant` pattern needing `%z`;
-`text`, enums, and `bool` take none.  A spec that does not fit the
+directives on `date`, `datetime`, and `instant`; `text`, enums, and
+`bool` take none.  A pattern may write part of the value
+(`format "{:%Y-%m}" r.day` writes `2026-03`), and `%y` writes the last
+two digits of the year.  An `instant` pattern needs `%z`, since a clock
+text without an offset reads as local time; a `datetime` pattern
+rejects `%z`, and a `date` pattern rejects time directives, pointing to
+`calendar.date_of` (ADR 0073).  A spec that does not fit the
 value's type is a type error, and so is a quantity: divide by a unit
 and write the unit in the template (`format "{} km" (d / si.km)`).
 `.Nf` and `.Ne` round the binary value correctly, ties to even.  The
@@ -400,8 +420,8 @@ most once.
 ### Values from text: `parse` (ADR 0057, ADR 0068)
 
 `parse[T!] t s` reads the text `s` in the template `t` as a value of
-type `T`: `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum.
-The bracket is the result type and carries its `!`; a `?` in it is an
+type `T`: `int`, `real`, `bool`, `date`, `datetime`, `instant`, `text`,
+or an enum.  The bracket is the result type and carries its `!`; a `?` in it is an
 error.  The template is the same string literal `format` takes, with
 one placeholder, and each spec reads exactly the texts `format` writes
 with it, widened only where the type's own grammar is (`1.50` and `.5`
@@ -414,9 +434,12 @@ or enum placeholder takes the text up to the literal after it; any
 other takes the longest prefix in its language, without backtracking.
 So `parse` rejects a template whose literal after the placeholder could
 continue the value (`"{}5"`, or `"{}."` for a `real`, which reads
-`5.`), and an `instant` pattern without a year, month, day, hour, and
-`%M`; absent seconds and milliseconds read as zero.  `parse` cannot be
-redeclared and is not evaluated in a const expression.
+`5.`), a `date` pattern without a year, month, and day, and a
+`datetime` or `instant` pattern without a year, month, day, hour, and
+`%M`; absent seconds and milliseconds read as zero.  The year may be
+`%Y` or `%y`, which reads `00` to `68` as 2000 to 2068 and `69` to `99`
+as 1969 to 1999, the POSIX rule; with both, they must agree.  `parse`
+cannot be redeclared and is not evaluated in a const expression.
 
 The record form `parse[.f: F!, ...] t s` reads a template with named
 placeholders.  The bracket holds one field entry per placeholder, in any
@@ -456,7 +479,8 @@ bridges either gap:
   and `real`, and operators are gated by the scalar domain (ADR 0014):
   operands must match with no coercion, `/` is `real`-only, `==`/`!=` is
   not defined on `real`, and ordering (`< <= > >=`) and `min`/`max`
-  apply to the orderable domains (`int`, `real`, `date`, `instant`).
+  apply to the orderable domains (`int`, `real`, `date`, `datetime`,
+  `instant`).
 - **The missing axis lifts** (ADR 0039).  An optional operand is
   accepted, and the result is then optional: absent when any operand is
   absent, the ordinary application otherwise, with the domain and

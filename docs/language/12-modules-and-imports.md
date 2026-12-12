@@ -165,12 +165,15 @@ module source (`crates/mensura-types/stdlib/math.mensura`) states each
 function's rule for markers, failure, and dimensions.
 
 The bundled `calendar` and `unicode` modules follow the same pattern.
-`calendar` holds the functions on civil dates: the primitives `year`,
-`month`, `day`, `add_days`, `add_months`, and `date_in`, and `weekday`
-(ISO 8601, Monday `1`) and `day_of_year` written in Mensura over them.
-`date_in` takes its zone as an argument and reads it from the IANA
-database bundled with the toolchain (`jiff-tzdb`, release 2026f), never
-the machine's.  `unicode` holds the functions on text, all primitives:
+`calendar` holds the functions on civil dates and wall clocks: the
+primitives `year`, `month`, `day`, `add_days`, `add_months`,
+`days_between`, `date_in`, `hour`, `minute`, `second`, `date_of`,
+`datetime_in`, and `instant_in` (ADR 0073), and `weekday` (ISO 8601,
+Monday `1`) and `day_of_year` written in Mensura over them.  The three
+`_in` functions take their zone as an argument and read it from the
+IANA database bundled with the toolchain (`jiff-tzdb`, release 2026f),
+never the machine's; a zone written as a string literal is looked up
+when the program is checked.  `unicode` holds the functions on text, all primitives:
 `lower`, `upper`, `trim`, `contains`, `starts_with`, `ends_with`,
 `byte_length`, `code_points`, and `join` (the separator first, the result
 renormalized to NFC), at the pinned Unicode version

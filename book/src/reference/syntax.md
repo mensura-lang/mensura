@@ -58,7 +58,7 @@ See [Units and keys](../modelling/units.md),
 | Type | Written |
 |---|---|
 | text, whole number, real number, truth value | `text`, `int`, `real`, `bool` |
-| calendar day, moment in time | `date`, `instant` |
+| calendar day, moment in time, clock reading with no zone | `date`, `instant`, `datetime` |
 | enum or unit | its name |
 | quantity with a dimension | `length[real]`, `(length / time)[real]`, `time[real]` |
 | may be missing | `type?` |
@@ -154,13 +154,17 @@ are braces, and two placeholders are never side by side.
 The specs are `{:+}` (always a sign), `{:N}` (padded to `N` characters),
 `{:,}` (digits in comma groups of three), and `{:0N}` (zeros up to `N`
 digits, `int` only) for numbers; `{:.Nf}` and `{:.Ne}` (`N` decimals,
-fixed or scientific) for `real`; and a pattern of `%Y`, `%m`, `%d`,
-`%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B` (and `%-m`, `%-d`, `%-H`
-without a leading zero) for `date` and `instant`, as in `{:%d/%m/%Y}`.
+fixed or scientific) for `real`; and a pattern of `%Y`, `%y` (two
+digits), `%m`, `%d`, `%H`, `%M`, `%S`, `%L`, `%z`, `%b`, `%B` (and
+`%-m`, `%-d`, `%-H` without a leading zero) for `date`, `datetime`, and
+`instant`, as in `{:%d/%m/%Y}`; `%z` is required for `instant`, refused
+for `datetime`, and a `date` takes no time.
 `parse[T!]` takes the same templates and reads what `format` writes with
 each spec (`{:,}` also reads a number with no comma); its bracket names
-the type, `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
-always with `!`, and a text that does not match is an invalid value.
+the type, `int`, `real`, `bool`, `date`, `datetime`, `instant`, `text`,
+or an enum, always with `!`, and a text that does not match is an
+invalid value.  A pattern for `parse` names a whole value, and `%y`
+reads `00` to `68` as 2000 to 2068 and `69` to `99` as 1969 to 1999.
 With named placeholders the bracket lists one `.f: T!` per field, in
 any order, and the result is a record whose fields are invalid from the
 first piece of the text that does not match.
@@ -223,13 +227,16 @@ A module is used after `import`, and its members are written
 | `div`, `mod` | floor division of `int`s and its remainder |
 | `close_abs tol`, `close_rel r` | closeness of two values |
 
-**`calendar`** is functions on dates: `calendar.year d`.
+**`calendar`** is functions on dates and clocks: `calendar.year d`.
 
 | | |
 |---|---|
 | `year`, `month`, `day`, `weekday`, `day_of_year` | parts of a `date`; Monday is `1` |
 | `add_days n`, `add_months n` | move a `date`; months clamp to the last day |
-| `date_in zone` | the `date` of an `instant` in an IANA zone |
+| `days_between a b` | the days from `a` to `b` (dates do not subtract) |
+| `hour`, `minute`, `second`, `date_of` | parts of a `datetime` |
+| `date_in zone`, `datetime_in zone` | the `date` or `datetime` of an `instant` in an IANA zone |
+| `instant_in zone` | the `instant` of a `datetime`; invalid for a skipped or repeated hour |
 
 **`unicode`** is functions on text: `unicode.lower s`.
 
@@ -274,7 +281,7 @@ map_ranked (|_| 1) (|below| |through| |r| below + 1) (|r| r.x) b
 
 See [Descriptive statistics](../transforming/statistics.md),
 [Functions on numbers](../transforming/math.md),
-[Functions on dates](../transforming/calendar.md),
+[Dates and times](../transforming/calendar.md),
 [Functions on text](../transforming/text.md),
 [Writing values as text](../transforming/format.md), and
 [Views](../transforming/views.md).

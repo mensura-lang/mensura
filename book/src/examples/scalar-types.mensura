@@ -12,6 +12,8 @@ store machines {
   unit { Machine }
   attr {
     commissioned: date
+    last_seen: instant
+    shift_start: datetime
     status: MachineStatus
     operating_hours: real
     service_count: int
