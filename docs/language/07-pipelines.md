@@ -244,9 +244,9 @@ it runs not at all and gives **no row**, not a row of missing values (a
 count over an empty table is no row rather than `0`).
 
 ```
-passengers |> demote id
-           |> assume { complete }
-           |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+orders |> demote id
+       |> assume { complete }
+       |> map_bags |_, b| (.mean_amount = stats.mean b.amount)
 ```
 
 ### `lookup` / `lookup_total` - join a fixed table
@@ -284,8 +284,8 @@ fields), a lookup takes the table alone, with no key function: there is
 no key to compute (`docs/decisions/0067-keyless-tables.md` decision 4).
 
 ```
-passengers |> lookup_total mean_fare
-           |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+orders |> lookup_total mean_amount
+       |> flat_map |_, r| (.gap = r.amount - r.mean_amount)
 ```
 
 Every left row matches the one fiber: into a keyless `singletons` table

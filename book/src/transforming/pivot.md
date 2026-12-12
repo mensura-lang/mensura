@@ -85,23 +85,23 @@ So the pair is a true inverse precisely because value-missing in the wide table
 and row-absent in the long table carry the same information.  A sparse long
 table round-trips as it is, with no completeness discharge and no `assume`.
 
-## Named answers from one row
+## One row in long form
 
 A [statistic of the whole table](views.md#a-statistic-of-the-whole-table)
-is one keyless row, one column per answer.  `unpivot` turns it into
+is one keyless row, one column per statistic.  `unpivot` turns it into
 `name, value` rows, keyed by `name` alone:
 
 ```mensura
-{{#include ../examples/unpivot-answers.mensura}}
+{{#include ../examples/unpivot-summary.mensura}}
 ```
 
-| `answers`: name | value |
+| `summary_long`: name | value |
 | --- | --- |
-| mean_fare | 33.2 |
-| median_fare | 14.5 |
-| top_fare | 512.3 |
+| mean_amount | 33.2 |
+| median_amount | 14.5 |
+| top_amount | 512.3 |
 
-The columns folded must share one domain, as always; answers that mix
+The columns folded must share one domain, as always; columns that mix
 numbers and text are first written as `text`.  `pivot name value` goes
 back: over a table keyed by `name` alone it gives the one keyless row,
 or none when the input is empty.

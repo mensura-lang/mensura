@@ -145,17 +145,21 @@ view train_features in by_patient.train {
 ```text
 error: this view is in part `train`, and it depends on rows of part `test`
 of `by_patient`, which does not flow into `train`; compute the statistic
-from part `train`, or key it by `id`, which the partition's predicate
-reads, and carry that field in the lookup key (`.id = k.id`)
+from `by_patient.train` instead, or compute one statistic per `id`, which
+the partition's predicate reads, and carry that field in the lookup key
+(`.id = k.id`)
 error: this stage made the table depend on part `test`
 ```
 
 The first points at the `in` clause, the second at the `lookup_total`, the
-stage that brought test rows in.  Here the fix is the first one the
-message names: compute the mean from `by_patient.train`, as `train_mean`
-does above.  A per-cohort mean keyed by `id` as well would be a mean of
-one patient, so the second fix does not help this program; the next
-section shows where it does.
+stage that brought test rows in.  The first fix keeps the statistic and
+changes the rows it is computed from, as `train_mean` does above.  The
+second changes the statistic itself: it groups by the predicate's fields
+as well, which the next section shows.  Whether that grouping is the
+statistic the program means is for its author to judge.  The message
+offers it only when the predicate's fields leave other key fields to
+group over; a predicate that reads the whole key would make each such
+statistic a single row.
 Without the `in`, the view is still rejected, since its rows come from
 `train`; the first message then points at the view's name and begins
 "this view's rows come from part `train`".
@@ -214,28 +218,31 @@ key, so they copy no field of the predicate: a keyless statistic serves
 a part only if it comes from that part or from one that flows into it.
 Here `train -> test` lets the test features read it.
 
-The same `train_features` over a mean computed from every passenger is
-rejected: that mean reads the test passengers, and `test` does not flow
+The same `train_features` over a mean computed from every order is
+rejected: that mean reads the test orders, and `test` does not flow
 into `train`.
 
 ```mensura,ignore
-view mean_fare {
-  passengers |> demote id
-             |> assume { complete }
-             |> map_bags |_, b| (.mean_fare = stats.mean b.fare)
+view mean_amount {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.mean_amount = stats.mean b.amount)
 }
 view train_features in by_id.train {
-  by_id.train |> lookup_total mean_fare
-              |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+  by_id.train |> lookup_total mean_amount
+              |> flat_map |_, r| (.gap = r.amount - r.mean_amount)
 }
 ```
 
 ```text
 error: this view is in part `train`, and it depends on rows of part `test`
 of `by_id`, which does not flow into `train`; compute the statistic from
-part `train`, ...
+`by_id.train` instead
 error: this stage made the table depend on part `test`
 ```
+
+The predicate reads `id`, the whole key, so no per-field statistic is
+offered.
 
 A view in `test` may read that mean, since `test` reads itself and
 `train` flows into it.

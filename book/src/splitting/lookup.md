@@ -322,10 +322,10 @@ with no key function:
 {{#include ../examples/lookup-whole-table.mensura}}
 ```
 
-Every passenger matches the one row of `mean_fare`, so every row of
-`fare_gap` carries the mean fare beside its own.  `lookup_total` keeps
-`mean_fare` total, and fails the view if `mean_fare` has no row, which
-happens when `passengers` is empty; `lookup` would leave it missing on
+Every order matches the one row of `mean_amount`, so every row of
+`amount_gap` carries the mean amount beside its own.  `lookup_total` keeps
+`mean_amount` total, and fails the view if `mean_amount` has no row, which
+happens when `orders` is empty; `lookup` would leave it missing on
 every row instead.  A lookup into a keyless bag pairs each row with every
 row of the bag.
 
@@ -333,9 +333,9 @@ A store can be keyless too: a store of a unit with no fields holds a
 single row, such as a configuration value, and is looked up the same way
 (see [A single-row store](../modelling/stores.md#a-single-row-store)).
 
-The mean fare is computed from every passenger, so it carries information
+The mean amount is computed from every order, so it carries information
 about every row, as the cohort mean above does about its cohort.  Once
-the passengers are split, the statistic must come from the part it is
+the orders are split, the statistic must come from the part it is
 applied to, or from one that may reach it:
 [A statistic of the whole part](partitions.md#a-statistic-of-the-whole-part).
 
@@ -365,9 +365,9 @@ are about.
 - ``a lookup into `sites` needs a key function giving the key record of
   `sites`: write `|k, r| (.code = ...)` ``: the table has a key, so the
   lookup must compute it.
-- `` `mean_fare` has no key, so a lookup into it takes no key function ``:
+- `` `mean_amount` has no key, so a lookup into it takes no key function ``:
   the table is keyless; drop the key function and write
-  `lookup mean_fare`.
+  `lookup mean_amount`.
 - `` `p` is a pair of tables, not a single join target ``: the name is
   bound to the two sides of a `split`.  Name the sides with
   `let (a, b) = ...` and look into the one you mean.

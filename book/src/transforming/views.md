@@ -223,13 +223,13 @@ fiber, so a reducer over it gives at most one row.
 {{#include ../examples/view-whole-table.mensura}}
 ```
 
-`fare_summary` has no key columns and one row, holding the count and the
-mean fare of every passenger.  The `assume { complete }` is the reducer's
-obligation, as for any coarsened bag: it claims that `passengers` holds
-every passenger the mean is about, which is what a whole-table mean
+`amount_summary` has no key columns and one row, holding the count and the
+mean amount of every order.  The `assume { complete }` is the reducer's
+obligation, as for any coarsened bag: it claims that `orders` holds
+every order the mean is about, which is what a whole-table mean
 silently assumes everywhere else.
 
-Over an empty `passengers` there is no bag to reduce, so `fare_summary`
+Over an empty `orders` there is no bag to reduce, so `amount_summary`
 has **no row**, not a row of missing values: the count of an empty table
 is no row rather than `0`.  A composite key needs each field named, as
 `demote cohort id`.

@@ -6,33 +6,33 @@
 import bag
 import stats
 
-unit Passenger {
+unit Order {
   id: int
 }
 
-store passengers {
-  unit { Passenger }
-  attr { fare: real }
+store orders {
+  unit { Order }
+  attr { amount: real }
 }
 
-view fare_stats {
-  passengers |> demote id
-             |> assume { complete }
-             |> map_bags |_, b| (.mean_fare = stats.mean b.fare, .top_fare = bag.max b.fare)
+view amount_stats {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.mean_amount = stats.mean b.amount, .top_amount = bag.max b.amount)
 }
 
-view fare_gaps {
-  passengers |> lookup_total fare_stats
-             |> flat_map |_, r| (.gap = r.fare - r.mean_fare)
+view amount_gaps {
+  orders |> lookup_total amount_stats
+         |> flat_map |_, r| (.gap = r.amount - r.mean_amount)
 }
 
 view maybe_gaps {
-  passengers |> lookup fare_stats
-             |> flat_map |_, r| (.gap = r.fare - r.mean_fare ?? 0.0)
+  orders |> lookup amount_stats
+         |> flat_map |_, r| (.gap = r.amount - r.mean_amount ?? 0.0)
 }
 
 view answers {
-  fare_stats |> unpivot name value
+  amount_stats |> unpivot name value
 }
 
 view wide_again {

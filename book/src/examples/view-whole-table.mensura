@@ -1,14 +1,14 @@
 import stats
 
-unit Passenger {
+unit Order {
   id: int
 }
-store passengers {
-  unit { Passenger }
-  attr { fare: real }
+store orders {
+  unit { Order }
+  attr { amount: real }
 }
-view fare_summary {
-  passengers |> demote id
-             |> assume { complete }
-             |> map_bags |_, b| (.passengers = #b, .mean_fare = stats.mean b.fare)
+view amount_summary {
+  orders |> demote id
+         |> assume { complete }
+         |> map_bags |_, b| (.orders = #b, .mean_amount = stats.mean b.amount)
 }
