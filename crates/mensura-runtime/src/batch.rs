@@ -33,6 +33,10 @@ pub struct Options {
     pub missing: Vec<String>,
     /// Whether each cell is trimmed of `White_Space` at both ends first.
     pub trim: bool,
+    /// The lines discarded, unparsed, before the table (ADR 0070).
+    pub skip_lines: usize,
+    /// Whether the table's first record is its header (ADR 0070).
+    pub has_header: bool,
 }
 
 impl Default for Options {
@@ -41,6 +45,8 @@ impl Default for Options {
             delimiter: b',',
             missing: vec![String::new()],
             trim: true,
+            skip_lines: 0,
+            has_header: true,
         }
     }
 }
@@ -48,8 +54,13 @@ impl Default for Options {
 /// Where a field's values come from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
-    /// The column under this header.
+    /// The column under this header, which must name exactly one column.
     Header(String),
+    /// The column at this 1-based position, for a header that is blank or
+    /// repeated, or a file with none (ADR 0070 decision 3).  Under a
+    /// header, the column must be headed by `header`, or by the field's
+    /// own name when `header` is `None`.
+    Position { at: usize, header: Option<String> },
     /// The record's 1-based position in the file: a row is an entity.
     Index,
 }
@@ -576,6 +587,149 @@ delimiter = ","
         assert_eq!(run(Some(bindings), &[("wide.csv", wide)]), Ok(plain));
     }
 
+    /// A store for the header layout of ADR 0070.
+    const MACHINES: &str = "unit Machine { id: text }\n\
+        store machines { unit { Machine } attr { line: text  output: int } }\n";
+
+    #[test]
+    fn the_bindings_say_where_the_header_is() {
+        let clean = "id,line,output\nM-01,A,412\nM-02,B,388\n";
+        let plain = run_on(MACHINES, None, &[("machines.csv", clean)]).expect("should run");
+        let entry = "[[load]]\nstore = \"machines\"\nfile = \"m.csv\"\n";
+        let loads = |options: &str, columns: &str, content: &str| {
+            let bindings = format!("{entry}[load.options]\n{options}\n[load.columns]\n{columns}\n");
+            run_on(MACHINES, Some(&bindings), &[("m.csv", content)])
+        };
+        // Lines before the header, unparsed (a stray quote, a blank line);
+        // a blank row-label column, a repeated `Output`, and trailing blank
+        // headers, none of them bound by name.
+        let export = "Line export, plant 2\n\
+                      Generated 2026-03-01 \"draft\r\n\
+                      \n\
+                      ,Machine,Line,Output,Shift,Output,,\n\
+                      1,M-01,A,412,day,0.98,,\n\
+                      2,M-02,B,388,day,0.95,,\n";
+        let columns = "id = \"Machine\"\nline = \"Line\"\n\
+                       output = { header = \"Output\", position = 4 }\n";
+        assert_eq!(loads("skip_lines = 3", columns, export), Ok(plain.clone()));
+        // A blank or repeated header that no field reads is ignored.
+        let unbound = "id,line,output,note,note,\nM-01,A,412,x,y,\nM-02,B,388,,,\n";
+        assert_eq!(
+            run_on(MACHINES, None, &[("machines.csv", unbound)]),
+            Ok(plain.clone())
+        );
+        // No header: every field is bound by its position.
+        let dump = "device dump\rM-01,A,412\nM-02,B,388\n";
+        let columns = "id = { position = 1 }\nline = { position = 2 }\n\
+                       output = { position = 3 }\n";
+        assert_eq!(
+            loads("skip_lines = 1\nhas_header = false", columns, dump),
+            Ok(plain)
+        );
+    }
+
+    #[test]
+    fn a_header_layout_the_file_does_not_have_is_rejected() {
+        // (case, options and columns of the one entry, file, needles)
+        let table: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "fewer lines than skipped",
+                "[load.options]\nskip_lines = 5\n",
+                "a\nb\n",
+                &["has 2 lines", "`skip_lines` of 5"],
+            ),
+            (
+                "nothing after the skipped lines",
+                "[load.options]\nskip_lines = 2\n",
+                "a\nb\n",
+                &["no header after its first 2 lines"],
+            ),
+            (
+                "a bound blank header",
+                "[load.columns]\nline = { header = \"\" }\n",
+                "id,,output\n",
+                &[
+                    "a blank header",
+                    "column 2",
+                    "`machines.line`",
+                    "`position`",
+                ],
+            ),
+            (
+                "a header at a position that differs",
+                "[load.columns]\noutput = { position = 2 }\n",
+                "id,line,output,output\n",
+                &[
+                    "column 2",
+                    "the header `line`",
+                    "`machines.output`",
+                    "the header `output`",
+                    "moved",
+                ],
+            ),
+            (
+                "a position for a unique header",
+                "[load.columns]\nline = { position = 2 }\n",
+                "id,line,output\n",
+                &["the header `line` once", "`machines.line`", "by name"],
+            ),
+            (
+                "a position beyond the header",
+                "[load.columns]\noutput = { position = 9 }\n",
+                "id,line,output,output\n",
+                &["`machines.output`", "column 9", "4 columns"],
+            ),
+            (
+                "a cell in a column a repeated header heads",
+                "[load.columns]\noutput = { position = 3 }\n",
+                "id,line,output,output\nM-01,A,many,1\n",
+                &["record 1", "column 3 (`output`)"],
+            ),
+            (
+                "a line number counts the skipped lines",
+                "[load.options]\nskip_lines = 2\n",
+                "title\n\nid,line,output\nM-01,A,many\n",
+                &["record 1", "line 4", "column `output`"],
+            ),
+            (
+                "no header, a field without a position",
+                "[load.options]\nhas_header = false\n\
+                 [load.columns]\nid = { position = 1 }\nline = { position = 2 }\n",
+                "M-01,A,412\n",
+                &["no header", "`machines.output`", "`position`"],
+            ),
+            (
+                "no header, a column with a header",
+                "[load.options]\nhas_header = false\n[load.columns]\n\
+                 id = { position = 1 }\nline = { position = 2 }\n\
+                 output = { header = \"output\", position = 3 }\n",
+                "M-01,A,412\n",
+                &["no header to match", "the header `output`"],
+            ),
+            (
+                "no header, a position beyond the first record",
+                "[load.options]\nhas_header = false\n[load.columns]\n\
+                 id = { position = 7 }\nline = { position = 2 }\n\
+                 output = { position = 3 }\n",
+                "M-01,A,412\n",
+                &["`machines.id`", "column 7", "3 columns"],
+            ),
+            (
+                "no header, a record of another width",
+                "[load.options]\nhas_header = false\n[load.columns]\n\
+                 id = { position = 1 }\nline = { position = 2 }\n\
+                 output = { position = 3 }\n",
+                "M-01,A,412\nM-02,B\n",
+                &["record 2", "2 fields", "the first record has 3"],
+            ),
+        ];
+        for (case, entry, content, needles) in table {
+            let bindings = format!("[[load]]\nstore = \"machines\"\nfile = \"m.csv\"\n{entry}");
+            let outcome = run_on(MACHINES, Some(&bindings), &[("m.csv", content)]);
+            assert_rejected(case, outcome, needles);
+        }
+    }
+
     #[test]
     fn a_floor_is_declared_in_the_bindings() {
         let floored = |point: &str| {
@@ -630,7 +784,7 @@ delimiter = ","
                 "a repeated header",
                 "depts.csv",
                 "code,name,name,floor_area [meter]\n",
-                &["`name`", "twice"],
+                &["the header `name`", "columns 2, 3", "`position`"],
             ),
             (
                 "a short record",

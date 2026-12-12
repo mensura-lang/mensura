@@ -484,7 +484,8 @@ card_expr   = "#" card_expr | postfix ;
 postfix     = primary { "." ident } ;
 primary     = number | string | ident [ "[" type_args "]" ] | combiner
             | lambda | conditional | paren | block ;
-type_args   = type { "," type } ;
+type_args   = type_arg { "," type_arg } ;
+type_arg    = "." ident ":" type | type ;
 combiner    = template ;
 lambda      = "|" [ ident { "," ident } ] "|" [ ":" type ] logic_expr ;
 conditional = "if" logic_expr "then" logic_expr "else" logic_expr ;
@@ -537,7 +538,11 @@ such as `round` (an `ident`); what each element means, and which heads
 accept brackets at all, is the checker's decision, so `f[int] x` parses
 and is rejected as a typing diagnostic.  The node is a `primary`, applied
 to its operand by ordinary juxtaposition, so `x |> cast[real]` is the same
-cast.  Empty brackets are a parse error.
+cast.  Empty brackets are a parse error.  An element may also be a field
+entry `.f: T` (`docs/decisions/0057-format-and-parse.md`, decision 3):
+a leading `.` decides it, since no `type` starts with `.`, so the bracket
+stays LL(1).  Which heads accept field entries is again the checker's
+decision; only the record form of `parse` does.
 
 `try` (`docs/decisions/0060-undefined-and-unrepresentable.md`) adds no
 grammar either: it is an ambient builtin of one argument, applied by
@@ -550,7 +555,8 @@ template is an ordinary string literal; the placeholders and specs inside
 it are read by the checker, never by the lexer or the parser.  `parse`
 adds none either: `parse[int!] "{}" s` is the type application above,
 whose bracket holds the result type, applied to the template and the
-text by juxtaposition.
+text by juxtaposition, and its record form
+`parse[.a: int!, .b: text!] "{.a} {.b}" s` holds field entries.
 
 Punctuation (`== != < <= > >= + - * / ^ . | ( ) { } [ ] : ; ,`) the lexer
 already emits, so the records, blocks, and ascriptions here need no new

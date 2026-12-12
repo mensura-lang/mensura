@@ -1,0 +1,36 @@
+// Accepted: templates with named placeholders (ADR 0057 step 2).  `format`
+// writes the fields of a record, a whole row included, each with its own
+// spec; `parse` lists one field entry per placeholder, in any order, and
+// returns a record whose every field is `F!`.
+enum Grade { "low" "mid" "high" }
+
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr {
+    qty: int
+    price: real
+    placed: date
+    note: text?
+    label: text
+  }
+}
+
+let line { |s| parse[.price: real!, .qty: int!, .grade: Grade!] "{.qty} x {.price} USD [{.grade}]" s }
+
+view labels {
+  orders
+    |> flat_map |k, r| (
+         .summary = format "{.qty:03} x {.price:.2f} on {.placed:%d/%m/%Y}" r,
+         .noted = format "{.qty}: {.note}" r ?? "no note",
+         .qty = (line r.label).qty !! missing,
+         .price = (line r.label).price !! 0.,
+         .grade = (line r.label).grade !! missing,
+         .malformed = (line r.label).grade is invalid,
+         .again = format "{.qty} at {.price}" (line r.label) !! "unreadable",
+         .who = (r.label |> parse[.who: text!, .n: int!] "{.who}: {.n}").who !! missing
+       )
+}

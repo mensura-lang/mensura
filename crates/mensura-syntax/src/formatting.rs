@@ -4,28 +4,38 @@
 //!
 //! A template is checked once, when the program is, and read again by the
 //! evaluator; both use [`Template::parse`] and [`Spec::parse`], and `parse`
-//! adds [`Template::check_parse`].  Only the anonymous form is here: one
-//! `{}` or `{:spec}`.  The canonical text of `{}` is [`crate::scalar`]'s.
+//! adds [`Template::check_parse`].  A template has one anonymous
+//! placeholder, `{}` or `{:spec}`, or only named ones, `{.f}` or
+//! `{.f:spec}`.  The canonical text of `{}` is [`crate::scalar`]'s.
 //!
 //! Nothing here reads a locale.  Month names are English and fixed.
 
 use crate::scalar::{format_real, normalize_instant, parse_int, parse_real, validate_date};
 
-/// A template with one anonymous placeholder: the literal text before it,
-/// its spec as written (`None` for `{}`), and the literal text after it.
+/// A template: its placeholders and the literal text around them, one
+/// more piece of literal text than placeholders.  `literals[i]` comes
+/// before `holes[i]` and `literals[i + 1]` after it; only the first and
+/// the last piece may be empty, since two placeholders are never adjacent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
-    pub before: String,
+    pub literals: Vec<String>,
+    pub holes: Vec<Placeholder>,
+}
+
+/// One placeholder: its field (`None` for the anonymous one) and its spec
+/// as written (`None` for no spec).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placeholder {
+    pub field: Option<String>,
     pub spec: Option<String>,
-    pub after: String,
 }
 
 impl Template {
     /// Read a template.  `{{` and `}}` are literal braces; any other brace
-    /// opens or closes the one placeholder.
+    /// opens or closes a placeholder.
     pub fn parse(src: &str) -> Result<Template, String> {
         let mut pieces: Vec<String> = vec![String::new()];
-        let mut specs: Vec<Option<String>> = Vec::new();
+        let mut specs: Vec<Placeholder> = Vec::new();
         let mut chars = src.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
@@ -59,81 +69,175 @@ impl Template {
                 c => pieces.last_mut().expect("never empty").push(c),
             }
         }
-        match specs.len() {
-            0 => Err("the template has no placeholder; a text with none is a \
-                      string literal, written without `format`"
-                .into()),
-            1 => {
-                let after = pieces.pop().expect("two pieces");
-                let before = pieces.pop().expect("two pieces");
-                Ok(Template {
-                    before,
-                    spec: specs.pop().expect("one spec"),
-                    after,
-                })
-            }
-            n => Err(format!(
-                "the template has {n} placeholders; an anonymous placeholder \
-                 `{{}}` stands alone, and naming several is not yet supported"
-            )),
+        if specs.is_empty() {
+            return Err("the template has no placeholder; a text with none is a \
+                        string literal, written without `format`"
+                .into());
         }
+        let named = specs.iter().filter(|p| p.field.is_some()).count();
+        if named > 0 && named < specs.len() {
+            return Err("the template mixes `{}` with named placeholders; a \
+                        template has one anonymous placeholder or only named \
+                        ones, as in `{.a} and {.b}`"
+                .into());
+        }
+        if named == 0 && specs.len() > 1 {
+            return Err(format!(
+                "the template has {} placeholders; an anonymous placeholder \
+                 `{{}}` stands alone, so name each of several, as in \
+                 `{{.a}} and {{.b}}`",
+                specs.len()
+            ));
+        }
+        // ADR 0057 decision 1.  This also covers a `text` or enum
+        // placeholder followed by another placeholder: every placeholder is
+        // followed by literal text or the end.
+        if pieces[1..pieces.len() - 1].iter().any(String::is_empty) {
+            return Err("two placeholders are adjacent; put literal text \
+                        between them, so that a reader can tell where one \
+                        value ends"
+                .into());
+        }
+        for (i, p) in specs.iter().enumerate() {
+            if let Some(f) = &p.field
+                && specs[..i].iter().any(|q| q.field.as_ref() == Some(f))
+            {
+                return Err(format!(
+                    "the field `.{f}` occurs twice in the template; write \
+                     each field once"
+                ));
+            }
+        }
+        Ok(Template {
+            literals: pieces,
+            holes: specs,
+        })
     }
 
-    /// The text of the template with `value` in its placeholder.  Each
-    /// piece is NFC, but a joint may not be, so the whole is renormalized.
-    pub fn fill(&self, value: &str) -> String {
-        crate::unicode::to_nfc(&format!("{}{value}{}", self.before, self.after))
+    /// Whether the placeholders are named rather than one anonymous `{}`.
+    pub fn is_named(&self) -> bool {
+        self.holes[0].field.is_some()
     }
 
-    /// The placeholder's text in `s` under the one-pass match of ADR 0057
-    /// decision 1, or `None` when `s` is not in the template's language.
-    /// A `text` or enum placeholder takes the text up to the first
-    /// occurrence of the literal after it; any other takes the longest
-    /// prefix for which `member` holds.
-    pub fn extract<'s>(
+    /// The text of the template with `values[i]` in its `i`th placeholder.
+    /// Each piece is NFC, but a joint may not be, so the whole is
+    /// renormalized.
+    pub fn fill(&self, values: &[String]) -> String {
+        let mut out = self.literals[0].clone();
+        for (value, literal) in values.iter().zip(&self.literals[1..]) {
+            out.push_str(value);
+            out.push_str(literal);
+        }
+        crate::unicode::to_nfc(&out)
+    }
+
+    /// The one-pass match of ADR 0057 decision 1 over `s`: the text of
+    /// each placeholder the pass confirmed, in template order.  The pass
+    /// stops at its first mismatch, and a placeholder is confirmed when the
+    /// pass got through the literal text after it, and through the end of
+    /// `s` for the last one; so all are confirmed exactly when `s` is in
+    /// the template's language.
+    ///
+    /// A placeholder `i` whose `text_like(i)` holds (`text` or an enum)
+    /// takes the text up to the first occurrence of the literal after it,
+    /// or to the end; any other takes the longest prefix for which
+    /// `member(i, _)` holds.  `member` also decides a text-like placeholder
+    /// (an enum's text must be a variant).
+    pub fn scan<'s>(
         &self,
         s: &'s str,
-        kind: Kind,
-        member: impl Fn(&str) -> bool,
-    ) -> Option<&'s str> {
-        let m = s.strip_prefix(self.before.as_str())?;
-        if matches!(kind, Kind::Text | Kind::Enum) {
-            if self.after.is_empty() {
-                return Some(m);
+        text_like: impl Fn(usize) -> bool,
+        member: impl Fn(usize, &str) -> bool,
+    ) -> Vec<&'s str> {
+        let mut out = Vec::new();
+        let Some(mut rest) = s.strip_prefix(self.literals[0].as_str()) else {
+            return out;
+        };
+        let n = self.holes.len();
+        for i in 0..n {
+            let literal = self.literals[i + 1].as_str();
+            let last = i + 1 == n;
+            let x = if text_like(i) {
+                let x = if literal.is_empty() {
+                    rest
+                } else {
+                    match rest.find(literal) {
+                        Some(j) => &rest[..j],
+                        None => return out,
+                    }
+                };
+                rest = &rest[x.len() + literal.len()..];
+                if !member(i, x) {
+                    return out;
+                }
+                x
+            } else if last {
+                // The last value ends where the final literal begins, so
+                // only the prefixes reaching into that literal can be
+                // longer: the cost is the literal's length, not the text's.
+                let Some(x) = rest.strip_suffix(literal) else {
+                    return out;
+                };
+                let mut longer = rest
+                    .char_indices()
+                    .map(|(k, _)| k)
+                    .chain([rest.len()])
+                    .filter(|&k| k > x.len());
+                if !member(i, x) || longer.any(|k| member(i, &rest[..k])) {
+                    return out;
+                }
+                rest = "";
+                x
+            } else {
+                let longest = rest
+                    .char_indices()
+                    .map(|(k, _)| k)
+                    .chain([rest.len()])
+                    .rev()
+                    .find(|&k| member(i, &rest[..k]));
+                let Some(k) = longest else {
+                    return out;
+                };
+                let Some(after) = rest[k..].strip_prefix(literal) else {
+                    return out;
+                };
+                let x = &rest[..k];
+                rest = after;
+                x
+            };
+            if last && !rest.is_empty() {
+                return out;
             }
-            let i = m.find(self.after.as_str())?;
-            return (i + self.after.len() == m.len()).then(|| &m[..i]);
+            out.push(x);
         }
-        let x = m.strip_suffix(self.after.as_str())?;
-        // The pass succeeds exactly when `x` is in the language and no
-        // longer prefix is: only the prefixes reaching into the literal need
-        // checking, so the cost is the literal's length, not the text's.
-        let mut longer = m
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain([m.len()])
-            .filter(|&k| k > x.len());
-        (member(x) && !longer.any(|k| member(&m[..k]))).then_some(x)
+        out
     }
 
     /// The rules `parse` adds to a template that `format` accepts (ADR 0068
-    /// decision 3): no literal that the placeholder's value could take as
-    /// its own, and an `instant` pattern that says which instant it is.
-    pub fn check_parse(&self, spec: &Spec, kind: Kind) -> Result<(), String> {
-        let next = self.after.chars().next();
-        let second = self.after.chars().nth(1);
+    /// decision 3), for placeholder `i`: no literal after it that its value
+    /// could take as its own, and an `instant` pattern that says which
+    /// instant it is.
+    pub fn check_parse(&self, i: usize, spec: &Spec, kind: Kind) -> Result<(), String> {
+        let after = self.literals[i + 1].as_str();
+        let next = after.chars().next();
+        let second = after.chars().nth(1);
         let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        // A one-character literal before another placeholder is followed
+        // by that placeholder's value, which may start with a digit or a
+        // sign: `{.a}e{.b}` reads `1e5` whole into `a`.
+        let open = second.is_none() && i + 1 < self.holes.len();
+        let digit_second = digit(second) || open;
         let continues = match (kind, spec) {
-            (Kind::Int, Spec::Group) => digit(next) || (next == Some(',') && digit(second)),
+            (Kind::Int, Spec::Group) => digit(next) || (next == Some(',') && digit_second),
             (Kind::Int, _) => digit(next),
             (Kind::Real, Spec::Canonical | Spec::Sign | Spec::Width(_)) => {
                 digit(next)
                     || next == Some('.')
                     || (matches!(next, Some('e' | 'E'))
-                        && (digit(second) || matches!(second, Some('+' | '-'))))
+                        && (digit_second || matches!(second, Some('+' | '-'))))
             }
             (Kind::Real, Spec::Group) => {
-                digit(next) || next == Some('.') || (next == Some(',') && digit(second))
+                digit(next) || next == Some('.') || (next == Some(',') && digit_second)
             }
             (Kind::Real, _) => digit(next),
             (Kind::Date | Kind::Instant, Spec::Pattern(pattern)) => {
@@ -160,7 +264,7 @@ impl Template {
                 "`parse` cannot read this template back: the text after the \
                  placeholder starts with `{}`, which the value would take as \
                  its own; put other text, such as a space, between them",
-                self.after.chars().take(2).collect::<String>()
+                after.chars().take(2).collect::<String>()
             ));
         }
         if let (Kind::Instant, Spec::Pattern(pattern)) = (kind, spec) {
@@ -182,27 +286,44 @@ impl Template {
     }
 }
 
-/// The spec of one placeholder's contents: `None` for `{}`.
-fn placeholder_spec(inner: &str) -> Result<Option<String>, String> {
-    if inner.is_empty() {
-        return Ok(None);
-    }
-    if let Some(spec) = inner.strip_prefix(':') {
-        if spec.is_empty() {
-            return Err("an empty spec; write `{}` for the canonical text".into());
+/// A placeholder from its contents: empty for `{}`, `:spec`, `.f`, or
+/// `.f:spec`.
+fn placeholder_spec(inner: &str) -> Result<Placeholder, String> {
+    let (field, spec) = match inner.strip_prefix('.') {
+        Some(named) => {
+            let (name, spec) = match named.split_once(':') {
+                Some((name, spec)) => (name, Some(spec)),
+                None => (named, None),
+            };
+            if !crate::lexer::is_identifier(name) {
+                return Err(format!(
+                    "`{{{inner}}}` does not name a field: write `{{.f}}` or \
+                     `{{.f:spec}}`, with `f` a field name"
+                ));
+            }
+            (Some(name.to_string()), spec)
         }
-        return Ok(Some(spec.to_string()));
+        None if inner.is_empty() => (None, None),
+        None => match inner.strip_prefix(':') {
+            Some(spec) => (None, Some(spec)),
+            None => {
+                return Err(format!(
+                    "`{{{inner}}}` is not a placeholder: write `{{}}`, \
+                     `{{:spec}}`, or `{{.field}}`, and `{{{{` for a literal \
+                     brace"
+                ));
+            }
+        },
+    };
+    if spec == Some("") {
+        return Err("an empty spec; write the placeholder without `:` for the \
+                    canonical text"
+            .into());
     }
-    if inner.starts_with('.') {
-        return Err(format!(
-            "named placeholders such as `{{{inner}}}` are not yet supported; \
-             write one `{{}}` or `{{:spec}}`"
-        ));
-    }
-    Err(format!(
-        "`{{{inner}}}` is not a placeholder: write `{{}}` or `{{:spec}}`, and \
-         `{{{{` for a literal brace"
-    ))
+    Ok(Placeholder {
+        field,
+        spec: spec.map(str::to_string),
+    })
 }
 
 /// The type a placeholder takes, as far as its spec cares.
@@ -893,17 +1014,35 @@ mod tests {
     }
 
     #[test]
-    fn a_template_has_one_placeholder_between_literal_text() {
-        for (src, before, raw, after) in [
-            ("{}", "", None, ""),
-            ("fare: {:.2f} USD", "fare: ", Some(".2f"), " USD"),
-            ("{{{}}}", "{", None, "}"),
-            ("{{x}} {:%Y}", "{x} ", Some("%Y"), ""),
+    fn a_template_has_placeholders_between_literal_text() {
+        for (src, literals, holes) in [
+            ("{}", vec!["", ""], vec![(None, None)]),
+            (
+                "fare: {:.2f} USD",
+                vec!["fare: ", " USD"],
+                vec![(None, Some(".2f"))],
+            ),
+            ("{{{}}}", vec!["{", "}"], vec![(None, None)]),
+            ("{{x}} {:%Y}", vec!["{x} ", ""], vec![(None, Some("%Y"))]),
+            (
+                "{.city}, {.temp:.1f} C",
+                vec!["", ", ", " C"],
+                vec![(Some("city"), None), (Some("temp"), Some(".1f"))],
+            ),
+            (
+                "at {.t:%H:%M%z}",
+                vec!["at ", ""],
+                vec![(Some("t"), Some("%H:%M%z"))],
+            ),
         ] {
             let t = Template::parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
-            assert_eq!(t.before, before, "{src}");
-            assert_eq!(t.spec.as_deref(), raw, "{src}");
-            assert_eq!(t.after, after, "{src}");
+            assert_eq!(t.literals, literals, "{src}");
+            let got: Vec<_> = t
+                .holes
+                .iter()
+                .map(|p| (p.field.as_deref(), p.spec.as_deref()))
+                .collect();
+            assert_eq!(got, holes, "{src}");
         }
     }
 
@@ -913,7 +1052,15 @@ mod tests {
             ("no placeholder", "no placeholder"),
             ("{}{}", "2 placeholders"),
             ("{} and {}", "2 placeholders"),
-            ("{.city}", "not yet supported"),
+            ("{.a} and {}", "mixes"),
+            ("{:+} and {.a}", "mixes"),
+            ("{.a}{.b}", "adjacent"),
+            ("{.a:+}{.b} x", "adjacent"),
+            ("{.a} and {.a:+}", "occurs twice"),
+            ("{.}", "does not name a field"),
+            ("{.a.b}", "does not name a field"),
+            ("{.1a}", "does not name a field"),
+            ("{.a:}", "empty spec"),
             ("{x}", "not a placeholder"),
             ("{:}", "empty spec"),
             ("{", "unclosed"),
@@ -1224,8 +1371,81 @@ mod tests {
         ] {
             let t = Template::parse(template).expect("valid");
             let member = if kind == Kind::Real { real } else { int };
+            let text_like = matches!(kind, Kind::Text | Kind::Enum);
+            let got = t.scan(text, |_| text_like, |_, x| text_like || member(x));
+            assert_eq!(got.first().copied(), expected, "{template} {text:?}");
+        }
+    }
+
+    #[test]
+    fn the_pass_confirms_a_prefix_of_the_fields() {
+        // Each field is read by its own kind; the pass stops at its first
+        // mismatch, and a field counts once the literal after it matched.
+        let int = |s: &str| parse_int(s).is_ok();
+        let real = |s: &str| parse_real(s).is_ok();
+        for (template, kinds, text, expected) in [
+            ("{.a} {.b}", [Kind::Int, Kind::Int], "1 2", vec!["1", "2"]),
+            (
+                "{.a} {.b}",
+                [Kind::Int, Kind::Int],
+                "1 2 and more",
+                vec!["1"],
+            ),
+            (
+                "{.p} USD x {.q}",
+                [Kind::Real, Kind::Int],
+                "12 EUR x 3",
+                vec![],
+            ),
+            (
+                "{.p} USD x {.q}",
+                [Kind::Real, Kind::Int],
+                "12.5 USD x 3",
+                vec!["12.5", "3"],
+            ),
+            (
+                "{.p} USD x {.q}",
+                [Kind::Real, Kind::Int],
+                "12.5 USD x ",
+                vec!["12.5"],
+            ),
+            // A `text` field ends at the first occurrence of its literal.
+            (
+                "{.name}: {.n}",
+                [Kind::Text, Kind::Int],
+                "a: b: 3",
+                vec!["a"],
+            ),
+            (
+                "{.name}: {.n}",
+                [Kind::Text, Kind::Int],
+                "pump: 3",
+                vec!["pump", "3"],
+            ),
+            // The longest prefix in the language, then the literal.
+            (
+                "<{.a}|{.b}>",
+                [Kind::Real, Kind::Text],
+                "<1e5|x>",
+                vec!["1e5", "x"],
+            ),
+            ("<{.a}|{.b}>", [Kind::Real, Kind::Text], "<1e|x>", vec![]),
+            (
+                "[{.a}] [{.b}]",
+                [Kind::Text, Kind::Text],
+                "[] []",
+                vec!["", ""],
+            ),
+        ] {
+            let t = Template::parse(template).expect("valid");
+            let text_like = |i: usize| matches!(kinds[i], Kind::Text | Kind::Enum);
+            let member = |i: usize, x: &str| match kinds[i] {
+                Kind::Int => int(x),
+                Kind::Real => real(x),
+                _ => true,
+            };
             assert_eq!(
-                t.extract(text, kind, member),
+                t.scan(text, text_like, member),
                 expected,
                 "{template} {text:?}"
             );
@@ -1248,10 +1468,15 @@ mod tests {
             ("{:%-d1%m%Y}", Kind::Date, "where `%-d` ends"),
             ("{:%H:%M%z}", Kind::Instant, "which instant"),
             ("{:%Y-%m-%d %H%z}", Kind::Instant, "which instant"),
+            // Each named placeholder is checked against the literal after it.
+            ("{.a}5 and {.b}", Kind::Int, "starts with `5 `"),
+            ("{.a} and {.b}.", Kind::Real, "starts with `.`"),
+            ("{.a}.{.b}", Kind::Real, "starts with `.`"),
+            ("{.a}e{.b}", Kind::Real, "starts with `e`"),
+            ("{.a:,},{.b}", Kind::Int, "starts with `,`"),
+            ("{.a} - {.b:%H:%M%z}", Kind::Instant, "which instant"),
         ] {
-            let t = Template::parse(template).expect("valid");
-            let s = Spec::parse(t.spec.as_deref(), kind).expect("fits");
-            let e = t.check_parse(&s, kind).expect_err(template);
+            let e = check_all(template, kind).expect_err(template);
             assert!(e.contains(needle), "{template}: {e}");
         }
         for (template, kind) in [
@@ -1262,17 +1487,29 @@ mod tests {
             ("{}5", Kind::Text),
             ("{:%-d %B %Y}", Kind::Date),
             ("{:%Y-%m-%d %H:%M%z}", Kind::Instant),
+            ("{.a}/{.b}", Kind::Int),
+            ("{.a},{.b}", Kind::Int),
+            ("{.a:,}, {.b}", Kind::Int),
+            ("{.a} x {.b} USD", Kind::Real),
         ] {
-            let t = Template::parse(template).expect("valid");
-            let s = Spec::parse(t.spec.as_deref(), kind).expect("fits");
-            assert_eq!(t.check_parse(&s, kind), Ok(()), "{template}");
+            assert_eq!(check_all(template, kind), Ok(()), "{template}");
         }
+    }
+
+    /// `parse`'s rules for every placeholder of `template`, each of `kind`.
+    fn check_all(template: &str, kind: Kind) -> Result<(), String> {
+        let t = Template::parse(template).expect("valid");
+        for (i, p) in t.holes.iter().enumerate() {
+            let s = Spec::parse(p.spec.as_deref(), kind).expect("fits");
+            t.check_parse(i, &s, kind)?;
+        }
+        Ok(())
     }
 
     #[test]
     fn a_filled_template_is_nfc() {
         let t = Template::parse("cafe{}").expect("valid");
         // A combining acute after the literal `e` composes into `é`.
-        assert_eq!(t.fill("\u{301}"), "caf\u{e9}");
+        assert_eq!(t.fill(&["\u{301}".to_string()]), "caf\u{e9}");
     }
 }

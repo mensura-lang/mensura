@@ -21,7 +21,7 @@ pub use ast::{
     ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
 };
 pub use expr::{
-    BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, UnOp,
+    BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, TypeArg, UnOp,
     flatten_app,
 };
 pub use lexer::{LexError, Lexed, is_identifier, is_reserved, lex, tokenize, tokenize_bundled};

@@ -1,0 +1,14 @@
+// Rejected at resolve (typing): a named field occurs at most once in a
+// template (ADR 0057, decision 1).
+unit Order {
+  id: text
+}
+
+store orders {
+  unit { Order }
+  attr { qty: int }
+}
+
+view bad {
+  orders |> flat_map |k, r| (.t = format "{.qty} and {.qty:+}" r)
+}

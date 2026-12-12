@@ -474,30 +474,46 @@ fn reduce_spine(
 
 /// `parse[E!]` into an enum: the evaluator has no declarations, so the
 /// bracket gains `ordered` or `unordered` and then one entry per variant,
-/// in declaration order, each spelled as a name.  The checker has already
-/// typed the one-entry bracket; this only lowers it (ADR 0068).
-fn carry_enum_variants(targs: &mut Vec<mensura_syntax::TypeExpr>, s: &Subst) {
-    let [target] = targs.as_slice() else {
+/// in declaration order, each spelled as a name.  In the record form each
+/// enum field entry is followed by its own such entries (ADR 0057 decision
+/// 3).  The checker has already typed the bracket; this only lowers it
+/// (ADR 0068), and a bracket already lowered is left as it is.
+fn carry_enum_variants(targs: &mut Vec<mensura_syntax::TypeArg>, s: &Subst) {
+    let record = targs.iter().any(|a| a.field.is_some());
+    if !record && targs.len() != 1 {
         return;
-    };
-    let Some(ColumnType::Enum {
-        variants, ordered, ..
-    }) = target.named().and_then(|n| s.enums.get(&n.name))
-    else {
-        return;
-    };
-    let entry = |name: &str| mensura_syntax::TypeExpr {
-        kind: mensura_syntax::TypeKind::Named(mensura_syntax::Ident {
-            name: name.to_string(),
-            span: target.span,
-        }),
-        optional: None,
-        failing: None,
-        span: target.span,
-    };
-    let mut extra = vec![entry(if *ordered { "ordered" } else { "unordered" })];
-    extra.extend(variants.iter().map(|v| entry(v)));
-    targs.extend(extra);
+    }
+    let mut out = Vec::with_capacity(targs.len());
+    let mut it = std::mem::take(targs).into_iter().peekable();
+    while let Some(arg) = it.next() {
+        let lowered = it.peek().is_some_and(|next| next.field.is_none());
+        let enum_ty = arg.ty.named().and_then(|n| s.enums.get(&n.name)).cloned();
+        let span = arg.ty.span;
+        out.push(arg);
+        let Some(ColumnType::Enum {
+            variants, ordered, ..
+        }) = enum_ty
+        else {
+            continue;
+        };
+        if lowered {
+            continue;
+        }
+        let entry = |name: &str| {
+            mensura_syntax::TypeArg::plain(mensura_syntax::TypeExpr {
+                kind: mensura_syntax::TypeKind::Named(mensura_syntax::Ident {
+                    name: name.to_string(),
+                    span,
+                }),
+                optional: None,
+                failing: None,
+                span,
+            })
+        };
+        out.push(entry(if ordered { "ordered" } else { "unordered" }));
+        out.extend(variants.iter().map(|v| entry(v)));
+    }
+    *targs = out;
 }
 
 /// Apply a lambda expression to already-reduced arguments, one saturated

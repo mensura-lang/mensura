@@ -68,8 +68,8 @@ both rows.
 | 0054 | Text and identifiers are NFC; unassigned code points are rejected; the type is `text` | Accepted; amended in place |
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060 |
-| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted; dot-edge reals and `parse`'s first set per 0068 |
-| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064 |
+| 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068 |
+| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
 | 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted |
@@ -81,3 +81,4 @@ both rows.
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
 | 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057 |
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Proposed |
+| 0070 | Loader `skip_lines` and `has_header`; blank or repeated headers bound only by a checked `position` | Accepted; extends 0058 |

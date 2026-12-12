@@ -146,6 +146,8 @@ file that has any.  A load rejects:
   whose file holds its value columns and one record;
 - a reference to a row its `domain` store does not hold;
 - a file without a column for one of the store's fields;
+- a field whose header is blank or repeated, so that it names no one column
+  (see [When the header is not clean](#when-the-header-is-not-clean));
 - a quantity whose unit nothing states.
 
 A store declared with `attr*` keeps every row.  A file that repeats a
@@ -247,19 +249,102 @@ The options are:
 | `[options]` | `delimiter` | the character between cells, `,` by default |
 | `[options]` | `missing` | the cell texts that mean missing, `[""]` by default |
 | `[options]` | `trim` | whether spaces around a cell are ignored, `true` by default |
+| `[options]` | `skip_lines` | the lines before the table, `0` by default |
+| `[options]` | `has_header` | whether the table starts with a header, `true` by default |
 | a column | `header` | the header to read, the field's name by default |
+| a column | `position` | the column's place, counted from 1, when its header cannot name it |
 | a column | `missing` | the missing texts of this column only |
 | a column | `unit` | the unit a quantity's cells are written in |
 | a column | `index` | number the rows instead of reading a column |
 | a `[[load]]` entry | `collapse` | rows that repeat a key identically count once |
 
-`[load.options]` sets the same three options for one file.  A bindings file
+`[load.options]` sets the same five options for one file.  A bindings file
 lists every store and registry of the program, and every field must find its
 header: a misspelled header is an error, never a column of missing values.
 
 A column whose cells may be malformed is better declared `text`.  Listing its
 stray spellings under `missing` would make a malformed cell look like an absent
 one.
+
+## When the header is not clean
+
+Exported files often start with a title, put a blank header over a column of
+labels, repeat a header, or end every line with empty cells.  This register of
+machines has all four:
+
+```csv
+Fleet register, plant 2
+Exported 2026-03-01 06:00
+
+,Commissioned,State,Notes,Notes,,
+m-01,2026-01-05,operational,,,,
+m-02,2026-02-11,failure,belt,replaced,,
+```
+
+and the inspections come from a device that writes no header at all:
+
+```csv
+m-01,1,0.82
+m-01,2,
+m-02,1,0.4
+```
+
+```toml
+[[load]]
+store = "machines"
+file  = "register.csv"
+
+[load.options]
+skip_lines = 3
+
+[load.columns]
+id           = { header = "", position = 1 }
+commissioned = "Commissioned"
+status       = "State"
+
+[[load]]
+store = "inspections"
+file  = "visits.csv"
+
+[load.options]
+has_header = false
+
+[load.columns]
+"machine.id" = { position = 1 }
+visit        = { position = 2 }
+score        = { position = 3 }
+```
+
+- `skip_lines = 3` drops the title, the note, and the blank line.  They are
+  dropped as lines, without being read as CSV, and line numbers in errors
+  still count them.
+- A blank or repeated header names no column.  Nothing here reads `Notes` or
+  the blank trailing columns, so they are ignored like any header nobody
+  binds.
+- The machine ids sit under a blank header, so `id` is bound by its
+  `position` and the header it expects there.  Without the `position`, the
+  load refuses to guess which blank column was meant:
+
+```console
+$ mensura run inspections.mensura --load load.toml
+error: `register.csv` has a blank header at columns 1, 6, 7, which cannot name the column of `machines.id`; bind it with a `position`
+1 error; no output was written
+```
+
+A `position` is checked against the header it expects, so a file whose
+columns moved is an error, not a different column:
+
+```console
+error: column 1 of `moved.csv` has the header `Commissioned`, but `machines.id` expects a blank header; the columns may have moved
+```
+
+A `position` is only for a header that cannot name its column.  On a header
+that appears once it is an error: bind that column by name, so that it keeps
+loading when columns are added or reordered.
+
+`has_header = false` reads every record as data.  Each field is then bound by
+its `position` alone, and nothing but the cells' types can notice a file whose
+columns moved, so prefer a header whenever the file has one.
 
 ## Closing windows
 

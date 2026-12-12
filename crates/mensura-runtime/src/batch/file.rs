@@ -77,7 +77,11 @@ fn options(value: &Value, what: &str, base: &Options) -> Result<Options, String>
     let table = value
         .as_table()
         .ok_or_else(|| format!("{what} is a table"))?;
-    known(table, what, &["delimiter", "missing", "trim"])?;
+    known(
+        table,
+        what,
+        &["delimiter", "missing", "trim", "skip_lines", "has_header"],
+    )?;
     let mut options = base.clone();
     if let Some(value) = table.get("delimiter") {
         options.delimiter = match value.as_str().map(str::as_bytes) {
@@ -92,6 +96,17 @@ fn options(value: &Value, what: &str, base: &Options) -> Result<Options, String>
         options.trim = value
             .as_bool()
             .ok_or_else(|| format!("{what}: `trim` is `true` or `false`"))?;
+    }
+    if let Some(value) = table.get("skip_lines") {
+        options.skip_lines = value
+            .as_integer()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("{what}: `skip_lines` is a whole number of lines"))?;
+    }
+    if let Some(value) = table.get("has_header") {
+        options.has_header = value
+            .as_bool()
+            .ok_or_else(|| format!("{what}: `has_header` is `true` or `false`"))?;
     }
     Ok(options)
 }
@@ -151,7 +166,7 @@ fn column(name: &str, value: &Value, what: &str) -> Result<ColumnBinding, String
     known(
         table,
         what,
-        &["header", "template", "missing", "unit", "index"],
+        &["header", "template", "missing", "unit", "index", "position"],
     )?;
     let optional = |key: &str| match table.get(key) {
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -165,16 +180,30 @@ fn column(name: &str, value: &Value, what: &str) -> Result<ColumnBinding, String
         Some(value) => Some(texts(value, what)?),
         None => None,
     };
-    let source = match table.get("index") {
+    let position = match table.get("position") {
+        Some(value) => Some(
+            value
+                .as_integer()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| format!("{what}: `position` counts columns from 1"))?,
+        ),
+        None => None,
+    };
+    let source = match (table.get("index"), position) {
+        // A column the header cannot name (ADR 0070 decision 3).
+        (None | Some(Value::Boolean(false)), Some(at)) => Source::Position { at, header },
         // With no `header`, the field reads the header of its own name.
-        None | Some(Value::Boolean(false)) => Source::Header(header.unwrap_or(name.to_string())),
-        Some(Value::Boolean(true)) => {
+        (None | Some(Value::Boolean(false)), None) => {
+            Source::Header(header.unwrap_or(name.to_string()))
+        }
+        (Some(Value::Boolean(true)), _) => {
             if table.len() > 1 {
                 return Err(format!("{what}: `index` takes no other option"));
             }
             Source::Index
         }
-        Some(_) => return Err(format!("{what}: `index` is `true` or `false`")),
+        (Some(_), _) => return Err(format!("{what}: `index` is `true` or `false`")),
     };
     Ok(ColumnBinding {
         source,
@@ -261,6 +290,26 @@ mod tests {
             (
                 "an index with another option",
                 format!("{LOAD}[load.columns]\na = {{ index = true, header = \"A\" }}\n"),
+                &["column `a`", "`index`", "no other option"],
+            ),
+            (
+                "a negative skip",
+                "[options]\nskip_lines = -1\n".into(),
+                &["`skip_lines`"],
+            ),
+            (
+                "a has_header that is no boolean",
+                format!("{LOAD}[load.options]\nhas_header = \"no\"\n"),
+                &["`has_header`"],
+            ),
+            (
+                "a position of zero",
+                format!("{LOAD}[load.columns]\na = {{ position = 0 }}\n"),
+                &["column `a`", "`position`", "from 1"],
+            ),
+            (
+                "an index with a position",
+                format!("{LOAD}[load.columns]\na = {{ index = true, position = 2 }}\n"),
                 &["column `a`", "`index`", "no other option"],
             ),
             (

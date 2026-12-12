@@ -194,8 +194,8 @@ pub(super) fn eval_mapped(
 
 /// The result type of a lowered `parse` bracket: a scalar type's name, or
 /// an enum's name followed by `ordered` or `unordered` and its variants.
-fn parse_target(targs: &[mensura_syntax::TypeExpr]) -> Option<ColumnType> {
-    let mut names = targs.iter().map(|t| t.named().map(|n| n.name.as_str()));
+fn parse_target(targs: &[mensura_syntax::TypeArg]) -> Option<ColumnType> {
+    let mut names = targs.iter().map(|t| t.ty.named().map(|n| n.name.as_str()));
     let ty = match names.next()?? {
         "int" => ColumnType::Int,
         "real" => ColumnType::Real,
@@ -212,6 +212,25 @@ fn parse_target(targs: &[mensura_syntax::TypeExpr]) -> Option<ColumnType> {
         },
     };
     Some(ty)
+}
+
+/// The fields of a lowered record-form `parse` bracket (ADR 0057 decision
+/// 3): each field entry, read with the plain entries after it as one
+/// [`parse_target`].  `None` for a bracket with no field entry.
+fn parse_fields(targs: &[mensura_syntax::TypeArg]) -> Option<Vec<(String, ColumnType)>> {
+    let starts: Vec<usize> = (0..targs.len())
+        .filter(|&i| targs[i].field.is_some())
+        .collect();
+    if starts.first() != Some(&0) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(starts.len());
+    for (n, &i) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(targs.len());
+        let field = targs[i].field.as_ref()?.name.clone();
+        out.push((field, parse_target(&targs[i..end])?));
+    }
+    Some(out)
 }
 
 /// The value-level builtins: the reduction primitives `fold` and `map`, and
@@ -249,6 +268,18 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
         let ExprKind::Str(template) = &template.kind else {
             return internal("`parse` with a template that is not a literal");
         };
+        // The record form (ADR 0057 decision 2): one failable value per
+        // field entry.
+        if targs.iter().any(|a| a.field.is_some()) {
+            let Some(fields) = parse_fields(targs) else {
+                return internal("`parse` with a bracket the checker should have rejected");
+            };
+            let text = eval_value(scope, text)?;
+            let record = crate::scalar::parse_record(template, &fields, text)?;
+            return Ok(RtVal::Rec(
+                record.into_iter().map(|(f, v)| (f, RtVal::V(v))).collect(),
+            ));
+        }
         let Some(target) = parse_target(targs) else {
             return internal("`parse` with a bracket the checker should have rejected");
         };
@@ -283,8 +314,22 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
             let ExprKind::Str(template) = &template.kind else {
                 return internal("`format` with a template that is not a literal");
             };
-            let value = eval_value(scope, value)?;
-            return Ok(RtVal::V(crate::scalar::format_value(template, value)?));
+            // The named form reads its fields from a record (ADR 0057
+            // decision 2); the checker vetted that each is a value.
+            return Ok(RtVal::V(match eval_scalar(scope, value)? {
+                RtVal::V(value) => crate::scalar::format_value(template, value)?,
+                RtVal::Rec(fields) => {
+                    let values = fields
+                        .into_iter()
+                        .filter_map(|(name, v)| match v {
+                            RtVal::V(v) => Some((name, v)),
+                            _ => None,
+                        })
+                        .collect();
+                    crate::scalar::format_record(template, &values)?
+                }
+                RtVal::Bag(_) => return internal("`format` of a bag"),
+            }));
         }
         "fold" => {
             let [combiner, mapper, bag] = args else {

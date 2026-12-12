@@ -43,8 +43,8 @@ pub(super) fn cast_spec(head: &Expr) -> Option<CastSpec> {
     if head.name != "cast" {
         return None;
     }
-    fn named(t: &mensura_syntax::TypeExpr) -> Option<&str> {
-        match &t.kind {
+    fn named(t: &mensura_syntax::TypeArg) -> Option<&str> {
+        match &t.ty.kind {
             mensura_syntax::TypeKind::Named(id) => Some(id.name.as_str()),
             _ => None,
         }

@@ -1,0 +1,23 @@
+unit Machine {
+  id: text
+}
+store machines {
+  unit { Machine }
+  attr {
+    line: text
+    load: real
+    runs: int
+    serviced: date
+    note: text?
+  }
+}
+view labels {
+  machines
+  |> flat_map |_, r| (
+       // Each field with its own spec: "B: 72.5% over 1,204 runs".
+       .status = format "{.line}: {.load:.1f}% over {.runs:,} runs" r,
+       .serviced = format "serviced {.serviced:%-d %b %Y} on {.line}" r,
+       // A missing note makes the whole text missing.
+       .noted = format "{.line} ({.note})" r ?? "no note"
+     )
+}

@@ -11,7 +11,9 @@ fail:
 
 `parse[int!] "{} items" s` is `5` when `s` is `"5 items"`.  The type in the
 bracket is `int`, `real`, `bool`, `date`, `instant`, `text`, or an enum,
-and the template is a text literal with exactly one placeholder.  As with
+and the template is a text literal with one `{}` placeholder (to read
+several values at once, see
+[below](#several-values-named-placeholders)).  As with
 `format`, the compiler checks the template with the program.  The text can
 be piped in: `r.amount |> parse[int!] "{:,}"`.
 
@@ -79,6 +81,42 @@ text after the placeholder could be part of the number is an error:
 final dot.  Put a space or other text between them, or use a fixed spec
 such as `{:.2f}`.  `format` accepts these templates, since writing is never
 ambiguous.
+
+## Several values: named placeholders
+
+A template with named placeholders, as `format` takes them, reads several
+values from one text.  The bracket then lists one entry per placeholder,
+`.f: T!`, in any order, each with its type and its `!`.  The result is a
+record with one field per entry, and each field is read with member
+access:
+
+```mensura
+{{#include ../examples/parse-record.mensura}}
+```
+
+Every field of the record is invalid when its piece of the text does not
+read; the record itself is never missing or invalid.  The text is read
+from left to right, once, and reading stops at the first piece that does
+not match.  A field is valid when the text matched through the literal
+text after its placeholder, and, for the last one, through the end of the
+text.  So on `21.5 K at 07/03/2026, bay 4`, `.value` is `21.5` and every
+field from `.scale` on is invalid; and the last field is valid only when
+the whole text matches, which is why `.malformed` tests it.
+
+The text must be a `text`, never missing or invalid: settle it first with
+`??` or `!!`, or read an optional text one value at a time with `{}`
+templates, which carry its missing values through.
+
+The rules for templates hold for each placeholder: two placeholders never
+stand side by side, a field appears once, and the text after a number
+placeholder may not be part of the number.  A single character between
+two placeholders counts as possibly followed by a digit, so
+`"{.a}e{.b}"` is an error for a `real` `.a`, since `1e5` would read whole
+into `.a`.
+
+To blame a malformed text on one piece rather than on everything after
+it, read each piece as text with a named template, and then each piece
+with its own `parse`.
 
 ## Reading a column from a file
 
