@@ -151,14 +151,17 @@ Decided in `docs/decisions/0070-loader-header-layout.md`.
   an error.
 - After them the first record is the header.  With `has_header = false`
   there is none, and every record is as wide as the first.
-- A header that is blank, or that appears more than once, names no
+- A header that appears more than once, blank or not, names no
   column.  It is ignored unless a field binds to it, through its own
   name or a `header`, which is an error naming every column the header
-  heads.
-- Such a column is bound with `position`.  Under a header the column
-  at that position must carry the header the binding expects: its
-  `header`, or the field's name, with the quantity rules below.  Any
-  other header there is an error, since the columns may have moved.
+  heads and saying it is not unique.  A blank header that appears once
+  is bound by name like any other, with `header = ""`, so it is found
+  wherever its column sits.
+- A column under a header that is not unique is bound with
+  `position`.  Under a header the column at that position must carry
+  the header the binding expects: its `header`, or the field's name,
+  with the quantity rules below.  Any other header there is an error,
+  since the columns may have moved.
   `position` on a header that appears once, and is not blank, is an
   error: it is bound by name.
 - Without a header every field of the entry has a `position` and no

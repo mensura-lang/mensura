@@ -470,25 +470,24 @@ fn read_table(
             }
             continue;
         };
-        // A blank or repeated header names no column (ADR 0070 decision 2),
-        // and a header that names one is bound by name.
+        // A repeated header names no column (ADR 0070 decision 2), and a
+        // header that appears once, blank or not, is bound by name.
         let at: Vec<usize> = (1..=headers.len())
             .filter(|&i| headers[i - 1] == text)
             .collect();
-        let names_one = !text.is_empty() && at.len() == 1;
         match position {
-            None if names_one => sources.push(From::Cell(at[0] - 1)),
+            None if at.len() == 1 => sources.push(From::Cell(at[0] - 1)),
             None => fail(format!(
-                "`{file}` has {} at column{} {}, which cannot name the column of \
-                 {field}; bind it with a `position`",
+                "`{file}` has {} at columns {}, which is not unique, so it cannot \
+                 name the column of {field}; bind it with a `position`",
                 shown(text),
-                plural(at.len()),
                 at.iter()
                     .map(usize::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            Some(_) if names_one => fail(format!(
+            // A unique blank header may still be bound by position.
+            Some(_) if !text.is_empty() && at.len() == 1 => fail(format!(
                 "`{file}` has the header `{text}` once, so bind {field} by name, \
                  without a `position`"
             )),
