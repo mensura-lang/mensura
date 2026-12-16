@@ -401,15 +401,53 @@ enum BatchFiles {
 
 /// The hint after a data file that cannot be read.  Under `--data` each
 /// store reads `<store>.csv`, so a file named otherwise needs a bindings
-/// file (`docs/toolkit/08-batch-io.md`).
-fn unreadable_file_hint(source: &BatchFiles) -> &'static str {
+/// file (`docs/toolkit/08-batch-io.md`).  A bindings file names its files
+/// relative to its own directory; `nearby` is the file's name relative to
+/// that directory when one level down holds a file of the same name.
+fn unreadable_file_hint(source: &BatchFiles, nearby: Option<&str>) -> String {
     match source {
-        BatchFiles::Data(_) => {
-            "; `--data` reads each store from `<store>.csv`, and to read a file \
-             with another name, bind it to the store in a bindings file \
-             (`[[load]]` with `store` and `file`) and run with `--load <bindings.toml>`"
+        BatchFiles::Data(_) => "; `--data` reads each store from `<store>.csv`, and to read a \
+                                file with another name, bind it to the store in a bindings file \
+                                (`[[load]]` with `store` and `file`) and run with \
+                                `--load <bindings.toml>`"
+            .to_string(),
+        BatchFiles::Load(toml) => {
+            let dir = match toml.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir.display().to_string(),
+                _ => ".".to_string(),
+            };
+            let mut hint = format!(
+                "; a bindings file names each file relative to the directory that \
+                 holds it (`{dir}`)"
+            );
+            if let Some(path) = nearby {
+                hint.push_str(&format!(", and there the file is `{path}`"));
+            }
+            hint
         }
-        BatchFiles::Load(_) => "",
+    }
+}
+
+/// The name, relative to `dir`, of a file called `name` one directory
+/// below `dir`, if there is exactly one.
+fn nearby_file(dir: &Path, name: &str) -> Option<String> {
+    let file_name = Path::new(name).file_name()?;
+    let found: Vec<PathBuf> = std::fs::read_dir(if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    })
+    .ok()?
+    .filter_map(Result::ok)
+    .map(|entry| entry.path().join(file_name))
+    .filter(|path| path.is_file())
+    .collect();
+    match found.as_slice() {
+        [path] => {
+            let sub = path.parent()?.file_name()?;
+            Some(Path::new(sub).join(file_name).display().to_string())
+        }
+        _ => None,
     }
 }
 /// Run a program as a function of CSV files (`docs/toolkit/08-batch-io.md`,
@@ -465,10 +503,14 @@ fn cmd_batch(
                 files.insert(name.to_string(), bytes);
             }
             Err(e) => {
+                let nearby = match source {
+                    BatchFiles::Load(_) => nearby_file(&dir, name),
+                    BatchFiles::Data(_) => None,
+                };
                 eprintln!(
                     "error: cannot read {}: {e}{}",
                     file.display(),
-                    unreadable_file_hint(source)
+                    unreadable_file_hint(source, nearby.as_deref())
                 );
                 return ExitCode::FAILURE;
             }
@@ -854,13 +896,38 @@ mod tests {
 
     #[test]
     fn an_unreadable_data_file_points_at_the_bindings_file() {
-        for (source, needle) in [
-            (BatchFiles::Data(PathBuf::from("data")), "`--load"),
-            (BatchFiles::Data(PathBuf::from("data")), "`<store>.csv`"),
+        let load = || BatchFiles::Load(PathBuf::from("load.toml"));
+        for (source, nearby, needle) in [
+            (BatchFiles::Data(PathBuf::from("data")), None, "`--load"),
+            (
+                BatchFiles::Data(PathBuf::from("data")),
+                None,
+                "`<store>.csv`",
+            ),
+            // A bindings file's names are relative to its directory.
+            (load(), None, "relative to the directory"),
+            (load(), None, "(`.`)"),
+            (load(), Some("data/a.csv"), "`data/a.csv`"),
+            (
+                BatchFiles::Load(PathBuf::from("job/load.toml")),
+                None,
+                "(`job`)",
+            ),
         ] {
-            assert!(unreadable_file_hint(&source).contains(needle), "{needle}");
+            assert!(
+                unreadable_file_hint(&source, nearby).contains(needle),
+                "{needle}"
+            );
         }
-        // A bindings file named the file itself: there is nothing to add.
-        assert!(unreadable_file_hint(&BatchFiles::Load(PathBuf::from("load.toml"))).is_empty());
+    }
+
+    #[test]
+    fn a_file_one_directory_down_is_found() {
+        let root = std::env::temp_dir().join(format!("mensura-nearby-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/a.csv"), "x\n").unwrap();
+        assert_eq!(nearby_file(&root, "a.csv").as_deref(), Some("data/a.csv"));
+        assert_eq!(nearby_file(&root, "b.csv"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
