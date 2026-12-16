@@ -647,6 +647,16 @@ impl<'a> Parser<'a> {
         self.bump_keyword(); // `unit`
         self.expect(&TokenKind::LBrace, "`{` after `unit`")?;
         let unit = self.expect_ident("the tabulated unit name")?;
+        // A field list here (`unit { id: int }`) is the common slip: the
+        // clause names a unit declared on its own.
+        if self.check(&TokenKind::Colon) {
+            return Err(self.error(format!(
+                "the `unit` clause names a declared unit, not its fields: \
+                 declare the unit on its own (`unit Name {{ {}: ... }}`) and \
+                 write `unit {{ Name }}` here",
+                unit.name
+            )));
+        }
         self.expect(&TokenKind::RBrace, "`}` to close the `unit` clause")?;
         Ok(unit)
     }
@@ -2129,6 +2139,11 @@ mod tests {
                 "second unit clause",
                 "store S { unit { U } unit { V } }",
                 "only once",
+            ),
+            (
+                "fields in the unit clause",
+                "store S { unit { id: int } attr { a: text } }",
+                "`unit { Name }`",
             ),
             ("missing colon", "unit U { id text }", "`:`"),
             ("missing closing brace", "unit U { id: text", "`}`"),
