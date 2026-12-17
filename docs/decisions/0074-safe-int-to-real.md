@@ -4,7 +4,9 @@
 
 Proposed.  Amends `0014-scalar-domain-taxonomy.md` ("Operator typing
 (strict, no coercion)"): two narrow places now read an `int` as a
-`real`.  Everything else in that section stands.  Touches
+`real`.  Everything else in that section stands.  Also makes a cast to
+the type its operand already has the identity, which
+`09-typing-reference.md` rejects today.  Touches
 `docs/language/06-expressions.md`, `docs/language/09-typing-reference.md`,
 `expr_check`, and the book's numbers pages.  One `formal/` check (see
 "Formal backing").
@@ -73,18 +75,36 @@ unprovided; a future `div` would name it.
 `+ - *` and the orderings between an `int`-typed expression (a column,
 a count, a binding) and a `real` stay errors, and their diagnostic
 suggests `cast[real]`.  `real` to `int` keeps its named rounding, `real`
-keeps no equality, and the identity cast stays an error.
+keeps no equality.
+
+### 4.  A cast to the operand's own type is the identity
+
+`cast[real] x` with `x : real` is `x`, and `cast[int, m] n` with
+`n : int` is `n` for every mode `m`, since an integer is already whole.
+Both were errors ("no cast is needed").  The reason to accept them is
+code written once for `int` and `real` alike: a bundled function, or a
+future generic one, can convert its argument unconditionally, where
+today it must know which type it received.  Optionality and failure
+lift as for any cast.
+
+The identity holds for the operand's whole type.  A dimensioned value
+still cannot be cast, since `cast[real]` would drop its dimension, and
+the exact form `cast[int!, exact]` keeps its rule, since its `!` would
+claim a failure an `int` cannot have.
 
 ## Consequences
 
 - `09-typing-reference.md` gains the two rules beside the numeric
-  operators; the "since nothing coerces" sentence is reworded.  The book
-  page on numbers shows `r.duration > 180` and `hits / total`.
+  operators; the "since nothing coerces" sentence is reworded, and the
+  identity cast leaves its list of errors.  The book page on numbers
+  shows `r.duration > 180` and `hits / total`.
 - Programs that cast only to satisfy these rules keep working; the casts
   become optional.
-- Accept rows join the corpus for each adapting position and for each
-  `/` combination; rejection rows pin a binding that does not adapt,
-  `int + real` on columns, `mass + 1`, and `x == 3` on a `real`.
+- Accept rows join the corpus for each adapting position, for each `/`
+  combination, and for both identity casts; rejection rows pin a binding
+  that does not adapt, `int + real` on columns, `mass + 1`, `x == 3` on
+  a `real`, and `cast[int!, exact]` of an `int`.  The existing row for
+  "no cast is needed" goes.
 
 ## Formal backing
 
@@ -94,6 +114,7 @@ rounding is monotone and fixes zero, and no non-zero integer rounds to
 zero.  If `formal/Mensura/Expr/Sign.lean` does not yet state this for
 the conversion, the lemma lands there before the checker relies on it.
 Decision 1 needs none: an adapted literal is an ordinary `real` literal.
+Nor does decision 4: the identity keeps every fact of its operand.
 
 ## Alternatives considered
 
@@ -108,9 +129,11 @@ Decision 1 needs none: an adapted literal is an ordinary `real` literal.
 3. **Literal defaulting through bindings**, as in Haskell.  Rejected: a
    binding's type would depend on its uses, and the diagnostics on a
    conflict between two uses are hard to make clear.
-4. **Allow the identity cast.**  Out of scope: generic library code no
-   longer needs it once `/` accepts `int`, and whether a redundant cast
-   is an error is a separate question from conversion.
+4. **Keep the identity cast an error, or make it a warning.**  The
+   error catches a wrong belief about a column's type, but that belief
+   surfaces anyway at the first operation that needs the other type,
+   and the error blocks code written for both types.  A warning would
+   block nothing yet still fire inside such code at every use.
 
 ## Open questions
 
