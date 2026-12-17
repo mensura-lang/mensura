@@ -47,9 +47,9 @@ kurtosis of fewer than four, the skewness or kurtosis of a column that
 never varies, or a correlation with one.  So `var_samp`, `std_samp`,
 `cov_samp`, `corr`, and the four `skew_*` and `kurt_*` bindings need a
 `!!` before they are stored, as in the example: `!! missing` stores an
-absent value.  `mean`, `var_pop`, `std_pop`, `cov_pop`, `median`, and
-`quantile` divide only by a count, which is never zero, so they are a
-plain `real`.
+absent value.  `mean`, `var_pop`, `std_pop`, `cov_pop`, and `median`
+divide only by a count, which is never zero, so they are a plain `real`,
+and so is `quantile` at a fraction written as a number (below).
 
 Reach for `!! missing` before a number.  A literal default such as
 `stats.corr (|r| r.temperature) (|r| r.vibration) b !! 0.0` turns a
@@ -68,9 +68,13 @@ reading as zero.
 middle values when the bag has an even number of them.  `stats.quantile p`
 interpolates linearly between the two values around position `(n - 1) p`
 of the sorted bag, counted from zero, which is numpy's and pandas' default
-method; `p` is a fraction, `0.25` for the first quartile, and a `p` outside
-`[0, 1]` gives the smallest or largest value.  Ties need no special
-handling.  Each sorts the bag, with
+method.  `p` is a fraction, `0.25` for the first quartile and `0.9` for
+the 90th percentile.  A `p` written as a number outside `[0, 1]` is an
+error at that number: `stats.quantile 90.0 b.x` is rejected with "`p` is
+a fraction in [0, 1]; for the 90th percentile write 0.9".  A `p` the
+program computes may fall outside the range, so `stats.quantile r.p b.x`
+is a `real!`, invalid where `p` is outside it, never the smallest or
+largest value in disguise.  Ties need no special handling.  Each sorts the bag, with
 [`map_ranked`](views.md#places-in-an-order-map_ranked), so its cost grows
 like a sort's.
 

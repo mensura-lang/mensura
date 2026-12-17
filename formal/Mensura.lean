@@ -77,6 +77,8 @@ Module flatMap (each file imports only what it builds on):
                      establishes the presence and sign facts the checker
                      gives its branch, over any linear order with zero
                      (ADR 0059, ADR 0077)
+    BoolFold         boolean folding agrees with evaluation, and a reasoned
+                     `invalid` is the failed value (ADR 0079)
   Window/
     Defs             streaming windows as a derived form (flatMap then
                      promote): split-safety by composition, the grading
@@ -119,5 +121,6 @@ public import Mensura.Units.Torsor
 public import Mensura.Expr.Missing
 public import Mensura.Expr.Sign
 public import Mensura.Expr.Guard
+public import Mensura.Expr.BoolFold
 public import Mensura.Window.Defs
 public import Mensura.Window.Dense

@@ -26,7 +26,7 @@ pub mod text;
 pub mod units;
 pub mod zones;
 
-pub use consts::{Scope, non_finite_reason};
+pub use consts::{Scope, non_finite_reason, undefined_reason};
 pub use expr_check::{Context, Optionality, Ty, TypeError, type_expr};
 pub use mensura_syntax::StoreKind;
 pub use model::{

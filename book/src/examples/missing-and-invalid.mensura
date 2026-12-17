@@ -21,7 +21,8 @@ view cleaned {
          // The exact cast fails on `2.5`; `!!` says what to store then.
          .whole_level = cast[int!, exact] r.level !! missing,
          // A rule of the domain: a negative age is not a value.
-         .age = (if r.age_days >= 0 then r.age_days else invalid) !! missing,
+         .age = (if r.age_days >= 0 then r.age_days
+                 else invalid "an age is never negative") !! missing,
          // Each test asks about one state.
          .no_previous = r.previous is missing,
          .not_whole = (cast[int!, exact] r.level) is invalid

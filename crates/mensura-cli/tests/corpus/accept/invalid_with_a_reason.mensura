@@ -1,0 +1,40 @@
+// Accepted: an `invalid` states its reason.  A function with a domain rule
+// on a parameter costs nothing at a call whose literal satisfies it, since
+// the condition folds and the `if` takes the value branch: `share 0.25` is
+// a plain `real`, and a stored column needs no `!!`.  A computed argument
+// may break the rule, so `share r.ratio` is `real!`.  A quantile at a
+// literal fraction is plain too.
+import stats
+
+let share {
+  |f| |x| if f >= 0.0 and f <= 1.0 then f * x
+          else invalid "a share is a fraction in [0, 1]"
+}
+
+unit Batch {
+  id: text
+}
+
+store batches {
+  unit { Batch }
+  attr* {
+    weight: real
+    ratio: real
+  }
+}
+
+view shares {
+  batches
+    |> flat_map |k, r| (
+         .quarter = share 0.25 r.weight,
+         .part = share r.ratio r.weight !! missing,
+         .checked = (if r.ratio >= 0.0 then r.ratio else invalid "a ratio is never negative")
+                      !! missing
+       )
+}
+
+view upper {
+  batches
+    |> assume { complete }
+    |> map_bags |k, b| (.q = stats.quantile 0.9 b.weight)
+}

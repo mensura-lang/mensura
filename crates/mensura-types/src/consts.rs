@@ -104,8 +104,8 @@ impl ConstValue {
                     .collect(),
             }))),
             // A constant's sign is known exactly (ADR 0056 decision 7),
-            // and it folds (ADR 0077 decision 3).
-            ConstValue::Int(_) | ConstValue::Real { .. } => Some(Ty::Value {
+            // and it folds (ADR 0077 decision 3), a boolean too (ADR 0079).
+            ConstValue::Int(_) | ConstValue::Real { .. } | ConstValue::Bool(_) => Some(Ty::Value {
                 domain: self.domain()?,
                 opt: Optionality::Total,
                 facts: Facts::of_known(Known::of_const(self)?),
@@ -229,18 +229,28 @@ pub(crate) fn eval_const_expr(
     }
 }
 
+/// What folding an operator over two constants finds.
+pub(crate) enum Fold {
+    /// The value a row computes.
+    Value(ConstValue),
+    /// The operation is undefined on these values, so a row computes the
+    /// failed value; the built-in reason says why (ADR 0079 decision 2).
+    Undefined(&'static str),
+}
+
 /// Fold one operator over two constant operands exactly as a const
 /// expression evaluates it, its rounding and its reading of an `int` as a
 /// `real` included, so the checker sees the value a row computes
 /// (ADR 0077 decision 3).  `None` where the const evaluator rejects the
-/// operation; the caller then types it as if nothing were known.
+/// operation for another reason (an overflow is unrepresentable, not
+/// invalid); the caller then types it as if nothing were known.
 pub(crate) fn fold_binary(
     op: BinOp,
     lhs: &Expr,
     a: ConstValue,
     rhs: &Expr,
     b: ConstValue,
-) -> Option<ConstValue> {
+) -> Option<Fold> {
     let modules = BTreeMap::new();
     let mut ev = Evaluator {
         decls: BTreeMap::new(),
@@ -253,7 +263,52 @@ pub(crate) fn fold_binary(
         home: None,
     };
     let (a, b) = read_as_real(op, lhs, a, rhs, b);
-    ev.arith(op, a, b, lhs.span, rhs.span)
+    let operands = match (&a, &b) {
+        (ConstValue::Real { magnitude: x, .. }, ConstValue::Real { magnitude: y, .. }) => {
+            Some((*x, *y))
+        }
+        (ConstValue::Real { magnitude: x, .. }, ConstValue::Int(n)) => Some((*x, *n as f64)),
+        _ => None,
+    };
+    if let Some(reason) = operands.and_then(|(x, y)| undefined_reason(op, x, y)) {
+        return Some(Fold::Undefined(reason));
+    }
+    ev.arith(op, a, b, lhs.span, rhs.span).map(Fold::Value)
+}
+
+/// Fold a comparison, `==`, or `!=` over two constants, as a row compares
+/// them (ADR 0079 decision 3): exactly, since a comparison does not round.
+/// An `int` beside a `real` is the integer literal ADR 0074 reads as
+/// `real`.  `None` for a pair the checker does not fold.
+pub(crate) fn fold_compare(op: BinOp, a: &ConstValue, b: &ConstValue) -> Option<bool> {
+    use ConstValue::{Bool, Int, Real};
+    use std::cmp::Ordering;
+    let order = match (a, b) {
+        (Int(x), Int(y)) => x.cmp(y),
+        (Bool(x), Bool(y)) => x.cmp(y),
+        (
+            Real {
+                magnitude: x,
+                dim: dx,
+            },
+            Real {
+                magnitude: y,
+                dim: dy,
+            },
+        ) if dx == dy => x.partial_cmp(y)?,
+        (Real { magnitude: x, .. }, Int(n)) => x.partial_cmp(&(*n as f64))?,
+        (Int(n), Real { magnitude: y, .. }) => (*n as f64).partial_cmp(y)?,
+        _ => return None,
+    };
+    Some(match op {
+        BinOp::Eq => order == Ordering::Equal,
+        BinOp::Ne => order != Ordering::Equal,
+        BinOp::Lt => order == Ordering::Less,
+        BinOp::Le => order != Ordering::Greater,
+        BinOp::Gt => order == Ordering::Greater,
+        BinOp::Ge => order != Ordering::Less,
+        _ => return None,
+    })
 }
 
 /// Fold a negation over a constant operand, as [`fold_binary`] does.
@@ -537,6 +592,11 @@ impl<'a> Evaluator<'a> {
             }),
             ExprKind::Str(s) => Some(ConstValue::Str(s.clone())),
             ExprKind::Bool(b) => Some(ConstValue::Bool(*b)),
+            // A const is never failed (ADR 0056 decision 5): one that is
+            // invalid is rejected with its reason (ADR 0079 decision 5).
+            ExprKind::Marker(mensura_syntax::Marker::Invalid, Some(reason)) => {
+                self.fail(format!("this value is always invalid: {reason}"), e.span)
+            }
             ExprKind::Name(name) => match locals.iter().rev().find(|(n, _)| n == name) {
                 Some((_, v)) => Some(v.clone()),
                 // A primitive named bare is its eta-expansion, as a partial
@@ -1244,6 +1304,20 @@ fn free_names<'e>(e: &'e Expr, bound: &mut Vec<&'e str>, out: &mut BTreeMap<Stri
 /// and an infinity only by a zero divisor, a zero base to a negative
 /// power, or overflow.  Shared by the const folder and the runtime
 /// (issue #134).
+/// The built-in reason a real operation is undefined on these operands,
+/// so that its result is the failed value (ADR 0060 decision 1, ADR 0079
+/// decision 2); `None` where it is defined.
+pub fn undefined_reason(op: BinOp, x: f64, y: f64) -> Option<&'static str> {
+    match op {
+        BinOp::Div if y == 0.0 => Some("real division by zero"),
+        BinOp::Pow if x == 0.0 && y < 0.0 => Some("zero raised to a negative power"),
+        BinOp::Pow if x < 0.0 && y.fract() != 0.0 => {
+            Some("a negative number raised to a fractional power has no real value")
+        }
+        _ => None,
+    }
+}
+
 pub fn non_finite_reason(op: BinOp, x: f64, y: f64, result: f64) -> String {
     match op {
         BinOp::Div if y == 0.0 => "real division by zero".into(),

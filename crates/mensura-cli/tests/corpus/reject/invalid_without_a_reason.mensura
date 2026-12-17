@@ -1,0 +1,17 @@
+// Rejected at parse: an `invalid` used as a value states its reason, a
+// string literal after the word.
+unit Batch {
+  id: text
+}
+
+store batches {
+  unit { Batch }
+  attr* {
+    weight: real
+  }
+}
+
+view checked {
+  batches
+    |> flat_map |k, r| (.w = if r.weight >= 0.0 then r.weight else invalid !! missing)
+}

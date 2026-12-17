@@ -493,7 +493,8 @@ app_expr    = card_expr { card_expr } ;
 card_expr   = "#" card_expr | postfix ;
 postfix     = primary { "." ident } ;
 primary     = number | string | ident [ "[" type_args "]" ] | combiner
-            | lambda | conditional | paren | block ;
+            | failure | lambda | conditional | paren | block ;
+failure     = "invalid" string ;
 type_args   = type_arg { "," type_arg } ;
 type_arg    = "." ident ":" type | type ;
 combiner    = template ;
@@ -517,8 +518,12 @@ Boolean literals (`true`, `false`), the literals `missing` and `invalid`
 (ADR 0056, Decision 9), and the word operators and statement keywords
 (`or`, `and`, `not`, `in`, `is`, `let`, `assert`) are `ident` tokens
 recognized by their text in the positions shown; see the reserved-words
-note below.  After `is`, the same two words `missing` and `invalid` name
-the test.  `"|>"` is a single token
+note below.  In value position `invalid` is always followed by a
+`string`, its reason (ADR 0079, Decision 1): a `failure`.  The reason is
+a string literal only, never an expression, and a bare `invalid` used as
+a value is a parse error asking for one.  After `is`, the same two words
+`missing` and `invalid` name the test, with no string, so the position
+decides which form is meant and the grammar stays LL(1).  `"|>"` is a single token
 (`PipeArrow`): the lexer munches it maximally, so a lone `|` stays a `Pipe`
 (a lambda bar), with the closing-bar caveat in `06-expressions.md`.
 

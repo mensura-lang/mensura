@@ -962,7 +962,7 @@ mod tests {
                        .lifted = ({whole} + 1) !! -1,
                        .kept = ({whole} ?? -2) !! -1,
                        .wins = (({whole} + cast[int!, exact] 0.5) !! -1) ?? -2,
-                       .declared = (if (r.x ?? 0.0) > 2.2 then invalid else 7) !! -1
+                       .declared = (if (r.x ?? 0.0) > 2.2 then invalid "too large" else 7) !! -1
                      )
                    }}"#
             ),
@@ -2986,9 +2986,6 @@ mod tests {
         assert_close("stats.quantile 0.0 b.x", &[("a", 2.0), ("b", 1.0)]);
         assert_close("stats.quantile 1.0 b.x", &[("a", 9.0), ("b", 5.0)]);
         assert_close("stats.quantile 0.5 b.len", &[("a", 4.5), ("b", 3.0)]);
-        // Outside [0, 1] the ends are the answer, not an extrapolation.
-        assert_close("stats.quantile 1.5 b.x", &[("a", 9.0), ("b", 5.0)]);
-        assert_close("stats.quantile (0.0 - 0.5) b.x", &[("a", 2.0), ("b", 1.0)]);
     }
 
     /// `stats.mode` is the most frequent value, the smallest among equally
@@ -3017,16 +3014,7 @@ mod tests {
             )
         };
         let n = "fold `+` (|_| 1) b.x";
-        for p in [
-            "0.0 - 0.5",
-            "0.0",
-            "0.1",
-            "0.25",
-            "0.5",
-            "0.9",
-            "1.0",
-            "1.5",
-        ] {
+        for p in ["0.0", "0.1", "0.25", "0.5", "0.9", "1.0"] {
             let h = format!("(cast[real] ({n} - 1) * ({p}))");
             let j = format!("(cast[int, floor] {h})");
             let counted = format!(
@@ -3155,7 +3143,7 @@ mod tests {
     /// `stats.quantile_w` is `stats.quantile` of the bag with each row
     /// repeated `repeats` times; at weight one it is `stats.quantile`.
     /// Sensor `w` is weighted and `x` is its expansion; the zero-weight
-    /// reading of `w` (the coldest) never appears, even at the clamped ends.
+    /// reading of `w` (the coldest) never appears, even at the ends.
     #[test]
     fn stats_quantile_w_is_the_quantile_of_the_expanded_bag() {
         let data = counted(&[
@@ -3173,16 +3161,7 @@ mod tests {
             ("x", 21.5, 1),
             ("x", 21.5, 1),
         ]);
-        for p in [
-            "0.0 - 0.5",
-            "0.0",
-            "0.1",
-            "0.25",
-            "0.5",
-            "0.9",
-            "1.0",
-            "1.5",
-        ] {
+        for p in ["0.0", "0.1", "0.25", "0.5", "0.9", "1.0"] {
             let rows = eval_over(
                 COUNTED,
                 &format!(
@@ -3200,6 +3179,39 @@ mod tests {
             assert_eq!(w[1], x[1], "p = {p}");
             assert_eq!(x[1], x[2], "p = {p}");
         }
+    }
+
+    /// A computed `p` outside `[0, 1]` makes either quantile `invalid`, not
+    /// the end it is nearer (ADR 0079 decision 7).  Here `p` is the number
+    /// of rows less 1.5: 0.5 for two rows, -0.5 for one, and 1.5 for three.
+    #[test]
+    fn stats_quantile_of_a_p_outside_the_unit_interval_is_invalid() {
+        let rows = eval_over(
+            COUNTED,
+            "view q { readings |> demote seq |> assume { complete } \
+             |> map_bags |k, b| { \
+                  let p = cast[real] #b - 1.5; \
+                  ( .q = stats.quantile p b.temperature !! missing, \
+                    .w = stats.quantile_w p (|r| r.temperature) (|r| r.repeats) b \
+                           !! missing ) } }",
+            &counted(&[
+                ("one", 1.0, 1),
+                ("three", 1.0, 1),
+                ("three", 2.0, 1),
+                ("three", 3.0, 1),
+                ("two", 1.0, 1),
+                ("two", 3.0, 1),
+            ]),
+        );
+        let q: Vec<(&Value, &Value)> = rows.iter().map(|r| (&r[1], &r[2])).collect();
+        assert_eq!(
+            q,
+            vec![
+                (&Value::Missing, &Value::Missing),
+                (&Value::Missing, &Value::Missing),
+                (&Value::Real(2.0), &Value::Real(2.0)),
+            ]
+        );
     }
 
     /// A negative weight, or no observations at all, is `invalid`.

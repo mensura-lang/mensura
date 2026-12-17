@@ -1,0 +1,20 @@
+// Rejected at resolve: a quantile's `p` is a fraction, so `90.0` makes the
+// call always invalid, and the error carries the module's reason.
+import stats
+
+unit Batch {
+  id: text
+}
+
+store batches {
+  unit { Batch }
+  attr* {
+    weight: real
+  }
+}
+
+view upper {
+  batches
+    |> assume { complete }
+    |> map_bags |k, b| (.q = stats.quantile 90.0 b.weight)
+}

@@ -36,9 +36,10 @@
 // - **Undefined is `invalid`** (ADR 0056 decision 8): a sample statistic
 //   over too few values, or a ratio over a constant column.  Those
 //   bindings return `real!`, and the caller says what an undefined value
-//   means with `!!`.  `mean`, `var_pop`, `std_pop`, `cov_pop`, `median`,
-//   and `quantile` divide only by a count, which is never zero, so they
-//   return a plain `real`.
+//   means with `!!`.  Each `invalid` states its reason.  `mean`,
+//   `var_pop`, `std_pop`, `cov_pop`, and `median` divide only by a count,
+//   which is never zero, so they return a plain `real`, and so does
+//   `quantile` at a literal `p` in `[0, 1]`.
 //
 // - **Sums are exact.**  Every `fold `+`` over `real` sums exactly and
 //   rounds once (ADR 0062), so a statistic has the same bits however its
@@ -70,7 +71,10 @@ export let var_samp { |xs| ss xs / (n xs - 1.0) }
 // sum of squares over a count, known non-negative, so `std_pop` is plain.
 // A one-value sample is `invalid`, exactly as `var_samp` is.
 export let std_pop { |xs| math.sqrt (var_pop xs) }
-export let std_samp { |xs| if n xs > 1.0 then math.sqrt (var_samp xs) else invalid }
+export let std_samp {
+  |xs| if n xs > 1.0 then math.sqrt (var_samp xs)
+       else invalid "a sample standard deviation needs at least two values"
+}
 
 // Covariance of two columns of the fiber, read by row mappers:
 // `stats.cov_samp (|r| r.x) (|r| r.y) b`.  `sxy` is the sum of the
@@ -100,7 +104,7 @@ export let skew_pop { |xs| g1 xs }
 export let skew_samp {
   |xs| if n xs > 2.0
        then g1 xs * math.sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
-       else invalid
+       else invalid "a sample skewness needs at least three values"
 }
 
 // Excess kurtosis from `m2` and `m4`.  `kurt_pop` is
@@ -116,7 +120,7 @@ export let kurt_pop { |xs| g2 xs }
 export let kurt_samp {
   |xs| if n xs > 3.0
        then ((n xs + 1.0) * g2 xs + 6.0) * (n xs - 1.0) / ((n xs - 2.0) * (n xs - 3.0))
-       else invalid
+       else invalid "a sample kurtosis needs at least four values"
 }
 
 // The order statistics.  The `k`-th smallest value (from 1) is the least
@@ -163,15 +167,22 @@ export let mode {
        (|v| v) xs)
 }
 
+// A quantile's `p` is a fraction.  Outside `[0, 1]` the result is
+// `invalid`; a literal `p` outside it is a compile error at the call, with
+// this reason, and a literal inside it costs nothing (ADR 0079).
+let fraction {
+  |p| |v| if p >= 0.0 and p <= 1.0 then v
+          else invalid "`p` is a fraction in [0, 1]; for the 90th percentile write 0.9"
+}
+
 // The `p`-quantile by linear interpolation between the order statistics
 // around rank `h = (n - 1) p` (from 0), numpy's default `linear` method and
 // pandas' `quantile`: `x[j] + (h - j) (x[j + 1] - x[j])` with `j = floor h`.
-// A `p` below 0 gives the minimum and above 1 the maximum.
 export let quantile {
   let h = |p| |xs| cast[real] (count xs - 1) * p;
   let j = |p| |xs| cast[int, floor] (h p xs);
-  |p| |xs| order (j p xs + 1) xs
-       + (order (j p xs + 2) xs - order (j p xs + 1) xs) * (h p xs - cast[real] (j p xs))
+  |p| |xs| fraction p (order (j p xs + 1) xs
+       + (order (j p xs + 2) xs - order (j p xs + 1) xs) * (h p xs - cast[real] (j p xs)))
 }
 
 // The `p`-quantile of counted observations: each row stands for `w r`
@@ -193,10 +204,10 @@ export let quantile_w {
        x rows);
   let h = |p| |w| |rows| cast[real] (total w rows - 1) * p;
   let j = |p| |w| |rows| cast[int, floor] (h p w rows);
-  |p| |x| |w| |rows|
+  |p| |x| |w| |rows| fraction p (
     if fold `and` (|r| w r >= 0) rows and total w rows > 0
     then order_w (j p w rows + 1) x w rows
          + (order_w (j p w rows + 2) x w rows - order_w (j p w rows + 1) x w rows)
            * (h p w rows - cast[real] (j p w rows))
-    else invalid
+    else invalid "the weights must be non-negative, with a positive total")
 }

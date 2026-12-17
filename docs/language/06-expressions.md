@@ -641,7 +641,7 @@ The rules mirror the missing axis, one for one:
   has none.
 
 What produces a `!` is the exact cast, `cast[int!, exact] x`, the literal
-`invalid`, and the two operations the data can make undefined (ADR 0056,
+`invalid "reason"`, and the two operations the data can make undefined (ADR 0056,
 Decisions 6 and 7): `a / b` unless `b` is known non-zero, and `a ^ b` with
 a `real` exponent unless `a` is known non-negative and, when `b` is not a
 non-negative literal, non-zero (a negative integer exponent on a
@@ -658,8 +658,9 @@ one: a unit is, and so is a product, quotient, or integer power of ones,
 so `9.8 * meter / second^2` is plain.  An expression built only from
 literals, consts, units, and operators on them has the facts of the value
 it folds to, computed as the evaluator computes it, so
-`x / (60.0 * si.minute)` is plain and `x / (2.0 - 2.0)` is not (ADR 0077
-decision 3); a closed expression that folds cannot fail.  A comparison in
+`x / (60.0 * si.minute)` is plain (ADR 0077 decision 3); a closed
+expression that folds to a value cannot fail, and one that folds to a
+failure, `x / (2.0 - 2.0)`, is an error (below).  A comparison in
 an `if` condition gives its branch facts on a path (below).  Anything
 else has no fact.  The rules are proved in
 `formal/Mensura/Expr/Sign.lean`.
@@ -689,20 +690,50 @@ fold over `int` accumulates exactly and checks only its result, so
 whether a sum is unrepresentable does not depend on the order of its
 values.
 
-`missing` and `invalid` are **literals**: the absent value and the failed
-one.  With the first a failure discharges into an absence,
+`missing` and `invalid "reason"` are **literals**: the absent value and
+the failed one.  With the first a failure discharges into an absence,
 `cast[int!, exact] r.x !! missing`.  With the second a program declares
-its own failures, which is how a domain rule rejects a value:
+its own failures, which is how a domain rule rejects a value, and says
+which rule (ADR 0079):
 
 ```mensura
-if r.age >= 0 then r.age else invalid
+if r.age >= 0 then r.age else invalid "an age is never negative"
 ```
 
-Neither has a scalar type of its own.  It takes one as the default of
-`??` or `!!` (from the left operand) or from the other branch of an `if`,
-and is an error anywhere else.  A discharge whose default is the state it
-discharges (`x ?? missing`, `x !! invalid`) is rejected, since it does
-nothing.
+The reason is required and is a string literal, fixed at compile time;
+a bare `invalid` used as a value is an error asking for one.  `missing`
+takes none: an absent value states that nothing was recorded, not that
+a rule was broken.  Every built-in failure has a reason of its own too
+("real division by zero").  A reason is compile-time only: a failed
+value at run time carries none.
+
+Neither literal has a scalar type of its own.  It takes one as the
+default of `??` or `!!` (from the left operand) or from the other branch
+of an `if`, and is an error anywhere else.  A discharge whose default is
+the state it discharges (`x ?? missing`, `x !! invalid "msg"`) is
+rejected, since it does nothing.
+
+**Folding decides.**  Folding extends to booleans (ADR 0079): a
+comparison whose operands both fold, and `not`, `and`, and `or` over
+operands that all fold, fold to `true` or `false`; a connective needs
+every operand, since it is strict.  An `if` whose condition folds has
+the type of the branch it takes, so `if 1 > 0 then a / b else 0.0` is
+typed as `a / b` is.  The branch not taken is still checked, but nothing
+in it is reached.  A value that folding decides is invalid is a compile
+error whose message is the reason:
+
+- Written directly in a view, it is reported at the condition that
+  selects the `invalid` or at the failing operation (`1.0 / 0`).
+- Reached through a call, the body is typed with the arguments' values
+  (`12-modules-and-imports.md`), and the error is reported at the
+  argument whose value decides it, phrased for the function called:
+  ``stats.quantile 90.0 b.x`` is "`stats.quantile` is always invalid
+  here: `p` is a fraction in [0, 1] ...", at `90.0`.  Where no single
+  argument decides it, the error is at the call.
+
+So a function with a domain rule on a parameter states it once, and a
+call whose literal satisfies it pays nothing: `stats.quantile 0.9 b.x`
+is a plain `real`, while a computed `p` gives `real!`.
 
 A discharge with **nothing to remove** is rejected too (ADR 0077
 decision 6): a `!!` on a value with no `!` ("`!!` has nothing to remove:
