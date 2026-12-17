@@ -10,8 +10,8 @@
 //! `docs/toolkit/03-book-highlighting.md`.
 
 use mensura_syntax::{
-    Field, Item, LetKind, NameSeg, NameTemplate, Program, ShapeArg, Span, Token, TokenKind,
-    TypeExpr, TypeKind, lex, parse_with_meta,
+    Exported, Field, Item, LetDecl, LetKind, NameSeg, NameTemplate, Program, ShapeArg, Span, Token,
+    TokenKind, TypeExpr, TypeKind, lex, parse_with_meta,
 };
 use mensura_types::resolve;
 
@@ -237,24 +237,36 @@ fn highlight_program(builder: &mut Builder, program: &Program) {
                 // like other expression identifiers.
                 let _ = import;
             }
-            Item::Let(decl) => match &decl.kind {
-                // A value binding's body is an expression; its tokens are
-                // colored by the token stream, like a view body.
-                LetKind::Value { ty, .. } => {
-                    if let Some(ty) = ty {
-                        highlight_type(builder, ty);
-                    }
+            // `export let` highlights as its binding; a re-exported name is
+            // a term, left unclassified like an import's module name.
+            Item::Export(export) => {
+                if let Exported::Let(decl) = &export.exported {
+                    highlight_let(builder, decl);
                 }
-                // A dimension alias is a type-level binding: its name, its
-                // parameters, and every identifier in its body are types.
-                LetKind::DimAlias { params, body } => {
-                    builder.push(decl.name.span, HighlightKind::Type);
-                    for p in params {
-                        builder.push(p.span, HighlightKind::Parameter);
-                    }
-                    highlight_type(builder, body);
-                }
-            },
+            }
+            Item::Let(decl) => highlight_let(builder, decl),
+        }
+    }
+}
+
+/// Emit the spans of a top-level `let`.
+fn highlight_let(builder: &mut Builder, decl: &LetDecl) {
+    match &decl.kind {
+        // A value binding's body is an expression; its tokens are
+        // colored by the token stream, like a view body.
+        LetKind::Value { ty, .. } => {
+            if let Some(ty) = ty {
+                highlight_type(builder, ty);
+            }
+        }
+        // A dimension alias is a type-level binding: its name, its
+        // parameters, and every identifier in its body are types.
+        LetKind::DimAlias { params, body } => {
+            builder.push(decl.name.span, HighlightKind::Type);
+            for p in params {
+                builder.push(p.span, HighlightKind::Parameter);
+            }
+            highlight_type(builder, body);
         }
     }
 }

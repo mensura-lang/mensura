@@ -623,12 +623,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("`{name}` is bundled"))
                 .as_ref()
                 .unwrap_or_else(|e| panic!("`{name}` resolves cleanly: {e:?}"));
-            let members = env
-                .values
-                .iter()
-                .filter_map(|(n, v)| Some((n.clone(), v.ty()?)))
-                .collect();
-            ambient.insert((*name).to_string(), crate::expr_check::Ty::Record(members));
+            ambient.insert((*name).to_string(), env.record());
         }
         ambient
     }

@@ -3293,6 +3293,24 @@ mod tests {
         }
     }
 
+    // ADR 0075 decision 2: a module's body is inlined in the module's own
+    // scope, so the program's bindings named like its helpers (`n`,
+    // `count`, `mean`) and its parameter names capture nothing.
+    #[test]
+    fn a_module_body_is_inlined_in_its_own_scope() {
+        let stores = format!(
+            "{SAMPLES}\nlet n {{ 100.0 }}\nlet count {{ |xs| 0 }}\nlet mean {{ |xs| 0.0 }}"
+        );
+        let rows = eval_over(
+            &stores,
+            "view s { samples |> demote id |> assume { complete } \
+             |> map_bags |n, xs| (.v = stats.var_pop xs.x) }",
+            &samples(),
+        );
+        let got: Vec<&Value> = rows.iter().filter_map(|row| row.last()).collect();
+        assert_eq!(got, [&Value::Real(4.0), &Value::Real(2.0)], "{rows:?}");
+    }
+
     #[test]
     fn real_arithmetic_without_a_finite_result_is_invalid_or_unrepresentable() {
         use BinOp::*;

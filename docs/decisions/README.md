@@ -38,10 +38,10 @@ both rows.
 | 0024 | `promote`/`demote` inverse; key gradings | Accepted |
 | 0025 | Nomenclature sweep; the translation reference | Accepted; `lookup_total` per 0065 |
 | 0026 | Dimensions as `D[real]` over the seven SI bases | Accepted |
-| 0027 | Top-level `let`, `import`, bundled modules | Accepted |
-| 0028 | The bundled `si` standard library | Accepted |
+| 0027 | Top-level `let`, `import`, bundled modules | Accepted; exports and module imports per 0075 |
+| 0028 | The bundled `si` standard library | Accepted; re-exports base units per 0075 |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
-| 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072 |
+| 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072; module scope per 0075 |
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052; tuple keys per 0078 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
@@ -72,7 +72,7 @@ both rows.
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted; a block binding narrows per 0072; sign facts, shared `or` facts, and `?? false` facts per 0077 |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
-| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073 |
+| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073, 0075 |
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
 | 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
@@ -86,6 +86,7 @@ both rows.
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
 | 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |
+| 0075 | A module body resolves names in its module; bindings are private unless marked `export` | Accepted; amends 0027, 0028, 0030, 0061 |
 | 0076 | A batch load establishes no completeness; a whole file is a keyless `attr*` registry; no implicit row key | Accepted |
 | 0077 | A comparison in an `if` gives its branch sign facts on a path; a closed expression has its value's facts; a dead `!!` or `??` is an error | Accepted; amends 0056, 0059 |
 | 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044 |

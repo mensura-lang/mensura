@@ -220,7 +220,11 @@ operands (`hits / total` is a `real`).  After `flat_map |_, r| if r.x is missing
 ## Library
 
 A module is used after `import`, and its members are written
-`module.name`.
+`module.name`.  The helpers a module defines for itself are not
+members (`stats.n` is an error), and your own names never
+change what a module's function computes.  When a call to a module
+function fails, the error points at the argument and says what the
+function takes.
 
 **`bag`** reduces a bag's column to one value: `bag.sum b.x`.
 
@@ -293,7 +297,8 @@ among rows equal on the ones before.
 
 **`si`** is units of measure: `15.0 * si.minute`, `2.0 * si.kilometer`.
 The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
-and `candela` need no import.
+and `candela` need no import, and `si` offers them too: `si.second` is
+`second`.
 
 The reductions are built from four functions that need no import, and
 that take an operator in backticks: `fold` reduces a bag, `scan` and
