@@ -50,7 +50,10 @@ them.
 `missing` is the missing value and `invalid` is the invalid one.
 
 - `x !! missing` turns a failure into a missing value, which a column can
-  hold.  In the example, `whole_level` is an `int?`.
+  hold.  In the example, `whole_level` is an `int?`.  Prefer it to a
+  literal default unless that number is meant: a failure replaced by `0`
+  reads downstream as a computed zero, while a missing value stays
+  visible.
 - `if r.age_days >= 0 then r.age_days else invalid` declares a failure of
   your own: a rule of the domain that a value must pass.
 
@@ -145,8 +148,9 @@ total is, whatever the order of the values.
 
 ## Errors you may see
 
-- `` `n` may be invalid, and a failure is never a column ``: add `!! d`
-  with a default, or `!! missing` to store the value as missing.
+- `` `n` may be invalid, and a failure is never a column ``: add
+  `!! missing` to store the value as missing, or `!! d` when the default
+  `d` is the value you mean.
 - `` an `if` condition may be invalid ``: add `!! true` or `!! false` to
   the condition, in parentheses.
 - `` an `if` condition may be missing ``: add `?? true` or `?? false`.

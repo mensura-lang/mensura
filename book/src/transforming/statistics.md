@@ -51,6 +51,17 @@ absent value.  `mean`, `var_pop`, `std_pop`, `cov_pop`, `median`, and
 `quantile` divide only by a count, which is never zero, so they are a
 plain `real`.
 
+Reach for `!! missing` before a number.  A literal default such as
+`stats.corr (|r| r.temperature) (|r| r.vibration) b !! 0.0` turns a
+correlation that does not exist, over a single reading or a temperature
+that never changed, into a plausible one: a zero that reads as "unrelated"
+and that every later step takes at face value.  With `!! missing` the
+column is a `real?`, the bag without an answer stays visibly absent, and a
+later statistic over it must say what a missing value counts as.  A
+literal default is right only when the number is meant, and then it says
+so: `stats.var_samp b.temperature !! 0.0` takes the spread of a single
+reading as zero.
+
 ## Median and quantiles
 
 `stats.median` is the middle value of the bag, or the mean of the two

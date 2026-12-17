@@ -184,6 +184,63 @@ A `lookup_total` whose row finds no match stops the run the same way,
 naming the key it could not find, and `--keep-going` finishes without the
 view (see [Looking up another table](../splitting/lookup.md#lookup-or-lookup_total)).
 
+## A file read as one population
+
+Some files are one population with nothing that tells their rows apart,
+such as a log of temperature readings:
+
+```csv
+temperature
+20.5
+21.0
+19.5
+24.0
+21.0
+```
+
+Declare it as a registry of a unit with no fields, keeping every row with
+`attr*`:
+
+```mensura
+{{#include ../examples/batch-population.mensura}}
+```
+
+The registry has no key, so all its rows form one bag, and a
+[registry](../modelling/registries.md) is complete at its own key.  A
+statistic over the whole file therefore needs no `demote` and no
+`assume { complete }`, and the default bindings load it, since there is no
+key column to read.  The sample standard deviation fails on fewer than two
+rows, and the division fails when it is zero, so each is marked missing with
+`!! missing`:
+
+```console
+$ mensura run readings.mensura --data . --show temperature_stats --show scored
+loaded registry readings (5 rows)
+evaluated view temperature_stats (1 row)
+evaluated view scored (5 rows)
+
+temperature_stats (1 row)
+mean  sd
+----  -----------------
+21.2  1.680773631397161
+
+scored (5 rows)
+temperature  z
+-----------  -------------------
+19.5         -1.0114389994248398
+20.5         -0.4164748821161103
+21           -0.1189928234617455
+21           -0.1189928234617455
+24           1.6658995284644433
+```
+
+Declared as a `store`, the same file would need `assume { complete }`
+before the `map_bags`: the claim that the file holds the whole population
+is the program's to make, and `registry` makes it.  A keyless table cannot
+be split, partitioned, or looked up row by row; when the rows must be told
+apart, give the unit an `int` field and number the rows with
+`index = true`, as the next section shows.
+
 ## When the files do not match the names
 
 Real files rarely use the program's names.  A bindings file says which file
