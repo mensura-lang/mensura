@@ -8,6 +8,9 @@ typing.  Implementation touches `mensura-types` (`model`, `resolve`,
 `expr_check`, `pipe_check`), the language docs (`09`, `01-units`, `06`), the
 book, and the examples/corpus.  Not yet implemented; the rollout is a follow-up.
 
+Amended by `0074-safe-int-to-real.md`: an integer literal beside a
+`real` reads as a `real`, and `/` accepts `int` operands.
+
 ## Context
 
 The basic scalar domains are `string`, `number`, `bool`, `date`, and `enum`

@@ -25,7 +25,7 @@ both rows.
 | 0011 | Comments on a lexer side channel | Proposed |
 | 0012 | A `view` hosts a pipeline; its type is computed | Accepted |
 | 0013 | `C` is structure, `Qs` is every propagated fact | Accepted |
-| 0014 | `int`/`real` split; domain properties gate operations | Accepted |
+| 0014 | `int`/`real` split; domain properties gate operations | Accepted; amended by 0074 |
 | 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025 |
 | 0016 | `unpivot`/`pivot` surface syntax | Accepted; amended by 0020 |
 | 0017 | `completeness_check` and `assume { complete }` | Accepted; consumer per 0023; `completeness_check` retired by 0063 |
@@ -85,3 +85,4 @@ both rows.
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
+| 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; nothing else widens | Proposed; amends 0014 |
