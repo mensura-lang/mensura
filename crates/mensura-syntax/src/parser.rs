@@ -6,9 +6,10 @@
 //! on the `Ident` text in the position where they are expected.
 
 use crate::ast::{
-    Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
-    LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
-    ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
+    Attr, DomainEntry, EnumDecl, ExportDecl, Exported, Field, FlowEdge, Ident, ImportDecl, Item,
+    LatenessEntry, LetDecl, LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl,
+    Program, ShapeArg, ShapeDecl, ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr,
+    TypeKind, UnitDecl, ViewDecl,
 };
 use crate::expr::{
     BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, TypeArg, UnOp,
@@ -236,12 +237,35 @@ impl<'a> Parser<'a> {
             Ok(Item::Let(self.parse_let_decl()?))
         } else if self.at_keyword("import") {
             Ok(Item::Import(self.parse_import_decl()?))
+        } else if self.at_keyword("export") {
+            Ok(Item::Export(self.parse_export_decl()?))
         } else {
             Err(self.error(
                 "expected a `unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`, \
-                 `let`, or `import` declaration",
+                 `let`, `import`, or `export` declaration",
             ))
         }
+    }
+
+    /// `export_decl = "export" ( let_decl | ident )`.  After `export`, the
+    /// word `let` selects the binding form and any other identifier the
+    /// re-export, so one token decides.
+    fn parse_export_decl(&mut self) -> Result<ExportDecl, ParseError> {
+        let start = self.cur_span().start;
+        self.bump_keyword(); // `export`
+        let exported = if self.at_keyword("let") {
+            Exported::Let(self.parse_let_decl()?)
+        } else {
+            Exported::Name(self.expect_ident("`let` or the name to re-export after `export`")?)
+        };
+        let end = match &exported {
+            Exported::Let(l) => l.span.end,
+            Exported::Name(n) => n.span.end,
+        };
+        Ok(ExportDecl {
+            exported,
+            span: Span::new(start, end),
+        })
     }
 
     /// `partition_decl = "partition" ident "{" source_block parts_block
@@ -2377,6 +2401,21 @@ mod tests {
     }
 
     #[test]
+    fn export_selects_a_binding_or_a_re_export() {
+        let src = "export let km { 1000.0 * meter }\nexport second";
+        let program = parse_str(src).unwrap();
+        let Item::Export(km) = &program.items[0] else {
+            panic!("expected an export");
+        };
+        assert!(matches!(&km.exported, Exported::Let(l) if l.name.name == "km"));
+        let Item::Export(second) = &program.items[1] else {
+            panic!("expected an export");
+        };
+        assert!(matches!(&second.exported, Exported::Name(n) if n.name == "second"));
+        assert_eq!(second.span.slice(src), "export second");
+    }
+
+    #[test]
     fn top_level_let_body_is_a_statement_block() {
         // The value body is the ordinary statement block (ADR 0027,
         // Decision 1 as revised): local `let`s and a trailing result.
@@ -2538,6 +2577,10 @@ mod tests {
             ("registry r { unit { U } }", &["registry", "unit"]),
             (r#"enum Severity ordered { "low" }"#, &["enum", "ordered"]),
             ("import si\nlet km { 1000.0 * meter }", &["import", "let"]),
+            (
+                "export let n { 1 }\nexport second",
+                &["export", "let", "export"],
+            ),
         ] {
             let tokens = tokenize(src).expect("should lex");
             let parsed = parse_with_meta(&tokens).expect("should parse");

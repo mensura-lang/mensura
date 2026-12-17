@@ -574,15 +574,18 @@ vibrations |> assume { arranged } |> last sampled_at
 `last p` keeps, per fiber, the row whose point `p` is maximal: the last
 row of the fiber arranged by `p` (ADR 0037 decision 7).  The name is
 relative to the arrangement, not to time (ADR 0044): the point may be any
-orderable column, so `last taken_at` is the newest row and `last score`
-the highest-scoring one.  It is a **reduction**, fiber-to-row, so the result
+orderable column, so `last taken_at` is the newest row and
+`last (score, taken_at)` the highest-scoring one, the latest among equal
+scores: a parenthesized point is compared lexicographically, its later
+columns the tie order (ADR 0078).  It is a **reduction**, fiber-to-row, so the result
 is `singletons` at the current key with `p` an ordinary total attribute,
 and it sits on the reducing side of the line: it demands both facts the
 ordered vocabulary demands, with no special case.
 
 - **Tie-freedom** of `p`, because the argmax of a tied key is not
-  determined.  Discharged from a grading where the shape allows it, or
-  claimed with `assume { arranged }`, exactly as for a scan.
+  determined.  Discharged when the point's columns with the key columns
+  contain a grading or cover every column, or claimed with
+  `assume { arranged }`, exactly as for a scan.
 - **Completeness** at the current key, because a partial bag's last row is
   silently wrong, the same demand a reducing `map_bags` makes.
 

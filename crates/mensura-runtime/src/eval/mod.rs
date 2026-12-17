@@ -1155,7 +1155,7 @@ mod tests {
             r#"view svc {
                  machines |> flat_map |_, r| (
                    .svc  = r.last_service ?? r.last_service,
-                   .busy = (r.hours > 15) ?? false
+                   .busy = r.hours > 15
                  )
                }"#,
             vec![
@@ -2446,6 +2446,77 @@ mod tests {
         );
     }
 
+    /// A sequence order (ADR 0078) compares component by component, each in
+    /// its own direction, and `desc` of a sequence flips every component.
+    #[test]
+    fn a_lexicographic_order_breaks_ties_in_its_later_components() {
+        const HISTORY: &str = r#"
+            unit Reading { machine_id: text  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real }
+            }
+        "#;
+        let at = |h: u32| Value::Instant(format!("2026-08-10T{h:02}:00:00.000Z"));
+        let data = || {
+            vec![(
+                "readings",
+                [(10, 300.0), (11, 305.0), (12, 305.0)]
+                    .iter()
+                    .map(|&(h, t)| vec![Value::Text("m1".into()), at(h), Value::Real(t)])
+                    .collect::<Vec<Row>>(),
+            )]
+        };
+        // The kept row's time, per point.
+        for (point, hour) in [
+            ("(temperature, taken_at)", 12),
+            ("(temperature, desc taken_at)", 11),
+            ("(desc (temperature, desc taken_at))", 10),
+            ("(desc temperature, desc taken_at)", 10),
+        ] {
+            let rows = eval_over(
+                HISTORY,
+                &format!(
+                    "view v {{ readings |> demote taken_at |> assume {{ complete }} \
+                     |> last {point} }}"
+                ),
+                &data(),
+            );
+            assert_eq!(rows.len(), 1, "{point}");
+            assert_eq!(rows[0][1], at(hour), "{point}");
+        }
+        // The same orders in a key lambda: the last row's time.
+        for (key, hour) in [
+            ("(r.temperature, r.taken_at)", 12),
+            ("(r.temperature, desc r.taken_at)", 11),
+            ("desc (r.temperature, r.taken_at)", 10),
+        ] {
+            let rows = eval_over(
+                HISTORY,
+                &format!(
+                    "view v {{ readings |> demote taken_at |> assume {{ complete }} \
+                     |> map_bags |k, b| (.at = fold_by `:>` (|r| r.taken_at) (|r| {key}) b) }}"
+                ),
+                &data(),
+            );
+            assert_eq!(rows[0][1], at(hour), "{key}");
+        }
+        // A key lambda named with `let` orders as the inline one does, and
+        // `desc` distributes over the sequence it returns.
+        let rows = eval_over(
+            HISTORY,
+            "let hot { |r| (r.temperature, desc r.taken_at) }
+             view v { readings |> demote taken_at |> assume { complete }
+                      |> map_bags |k, b| (
+                        .first = fold_by `:>` (|r| r.taken_at) hot b,
+                        .last = fold_by `:>` (|r| r.taken_at) (|r| desc (hot r)) b
+                      ) }",
+            &data(),
+        );
+        assert_eq!(rows[0][1], at(11));
+        assert_eq!(rows[0][2], at(10));
+    }
+
     /// `series.first_value` and `series.last_value` are one scan at keep-left
     /// under the two orders: every row of a fiber sees the fiber's first and
     /// last value, so the two columns are constant across a machine and
@@ -2697,7 +2768,7 @@ mod tests {
             SAMPLES,
             &format!(
                 "view s {{ samples |> demote id |> assume {{ complete }} \
-                 |> map_bags |k, b| (.v = ({expr}) !! missing) }}"
+                 |> map_bags |k, b| (.v = try ({expr}) !! missing) }}"
             ),
             &samples(),
         );
@@ -2918,6 +2989,17 @@ mod tests {
         // Outside [0, 1] the ends are the answer, not an extrapolation.
         assert_close("stats.quantile 1.5 b.x", &[("a", 9.0), ("b", 5.0)]);
         assert_close("stats.quantile (0.0 - 0.5) b.x", &[("a", 2.0), ("b", 1.0)]);
+    }
+
+    /// `stats.mode` is the most frequent value, the smallest among equally
+    /// frequent ones (ADR 0078 decision 6).
+    #[test]
+    fn stats_mode_is_the_smallest_of_the_most_frequent() {
+        // Group `a`: 4 three times.  Group `b`: x is 1..5, every value once,
+        // so the smallest; y is 2 4 5 4 5, so 4 and 5 tie at two.
+        assert_close("stats.mode b.x", &[("a", 4.0), ("b", 1.0)]);
+        assert_close("stats.mode b.y", &[("a", 0.0), ("b", 4.0)]);
+        assert_close("cast[real] (stats.mode b.n)", &[("a", 4.0), ("b", 1.0)]);
     }
 
     /// The order statistics select the same values as the counting
@@ -3189,7 +3271,7 @@ mod tests {
             eval_over(
                 SAMPLES,
                 &format!(
-                    "view s {{ samples {prefix} |> map_bags |k, b| (.v = ({src}) !! missing) }}"
+                    "view s {{ samples {prefix} |> map_bags |k, b| (.v = try ({src}) !! missing) }}"
                 ),
                 &samples(),
             )
@@ -3209,6 +3291,24 @@ mod tests {
             let first = rows.first().and_then(|row| row.last()).expect("a row");
             assert_eq!(matches!(first, Value::Real(_)), exists, "`{src}`: {rows:?}");
         }
+    }
+
+    // ADR 0075 decision 2: a module's body is inlined in the module's own
+    // scope, so the program's bindings named like its helpers (`n`,
+    // `count`, `mean`) and its parameter names capture nothing.
+    #[test]
+    fn a_module_body_is_inlined_in_its_own_scope() {
+        let stores = format!(
+            "{SAMPLES}\nlet n {{ 100.0 }}\nlet count {{ |xs| 0 }}\nlet mean {{ |xs| 0.0 }}"
+        );
+        let rows = eval_over(
+            &stores,
+            "view s { samples |> demote id |> assume { complete } \
+             |> map_bags |n, xs| (.v = stats.var_pop xs.x) }",
+            &samples(),
+        );
+        let got: Vec<&Value> = rows.iter().filter_map(|row| row.last()).collect();
+        assert_eq!(got, [&Value::Real(4.0), &Value::Real(2.0)], "{rows:?}");
     }
 
     #[test]

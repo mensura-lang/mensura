@@ -32,7 +32,7 @@ view continent_year {
   gapminder
     |> flat_map |_, r|
          if r.gdppercap is missing then ()
-         else (.continent = r.continent, .gdp = r.gdppercap ?? 0.0)
+         else (.continent = r.continent, .gdp = r.gdppercap)
     |> promote continent
     |> demote country_id
     |> assume { complete }

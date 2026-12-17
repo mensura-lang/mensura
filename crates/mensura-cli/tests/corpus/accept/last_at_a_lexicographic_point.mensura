@@ -1,0 +1,53 @@
+// Accepted: `last` with a sequence point keeps the row at the maximum of the
+// first component, the later components breaking its ties.
+//
+// `last temperature` alone is rejected: two readings of a machine can be
+// equally hot.  Ending the order in `taken_at`, which with the key
+// `machine_id` is the grading the `demote` carries, makes it tie-free with
+// no claim (`Mensura.keyInjOn_of_gradedOn`).  `desc` is per component, so
+// the second view breaks ties toward the earliest reading, and the third
+// keeps the coldest reading, the latest among equals.
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr {
+    temperature: real
+    setpoint:    real?
+  }
+}
+
+view hottest_reading {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> last (temperature, taken_at)
+}
+
+view first_hottest_reading {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> last (temperature, desc taken_at)
+}
+
+view coldest_reading {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> last (desc (temperature, desc taken_at))
+}
+
+// A missing setpoint has no place in the order, so the placement is stated
+// as a leading component: a reading with no setpoint wins only when no
+// reading of the machine has one.
+view highest_setpoint {
+  readings |> flat_map |k, r| (
+                ...r,
+                .present = if r.setpoint is missing then 0 else 1,
+                .level = r.setpoint ?? 0.0
+              )
+           |> demote taken_at
+           |> assume { complete }
+           |> last (present, level, taken_at)
+}

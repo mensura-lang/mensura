@@ -9,6 +9,11 @@ alternative 5.  Touches `06-expressions.md`, `09-typing-reference.md`,
 The runtime and storage are unchanged.  `formal/` gains the two facts of
 decision 5.  Issue #146.
 
+Amended by `0077-guards-discharge-failure.md`: comparisons carry sign
+facts, `T(a or b)` and `F(a and b)` keep the facts both sides share, and
+`(c) ?? false` and its mirrors carry facts (reversing decision 2's last
+paragraph and alternative 1).
+
 ## Context
 
 A state test never changes the type of the value it tests today:

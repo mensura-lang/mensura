@@ -51,6 +51,17 @@ absent value.  `mean`, `var_pop`, `std_pop`, `cov_pop`, `median`, and
 `quantile` divide only by a count, which is never zero, so they are a
 plain `real`.
 
+Reach for `!! missing` before a number.  A literal default such as
+`stats.corr (|r| r.temperature) (|r| r.vibration) b !! 0.0` turns a
+correlation that does not exist, over a single reading or a temperature
+that never changed, into a plausible one: a zero that reads as "unrelated"
+and that every later step takes at face value.  With `!! missing` the
+column is a `real?`, the bag without an answer stays visibly absent, and a
+later statistic over it must say what a missing value counts as.  A
+literal default is right only when the number is meant, and then it says
+so: `stats.var_samp b.temperature !! 0.0` takes the spread of a single
+reading as zero.
+
 ## Median and quantiles
 
 `stats.median` is the middle value of the bag, or the mean of the two
@@ -62,6 +73,37 @@ method; `p` is a fraction, `0.25` for the first quartile, and a `p` outside
 handling.  Each sorts the bag, with
 [`map_ranked`](views.md#places-in-an-order-map_ranked), so its cost grows
 like a sort's.
+
+## The most frequent value
+
+`stats.mode` is the value that occurs most often in the bag.  Several
+values can be equally frequent, and the answer must not depend on how the
+rows happen to be stored, so the rule is fixed: among the most frequent
+values, the smallest.  Unlike the other statistics it is not limited to
+numbers: any column with an order works, an `int`, a `real`, a date, or an
+[`ordered` enum](../modelling/scalar-types.md), whose smallest value is
+its first declared variant.
+
+```mensura
+{{#include ../examples/view-mode.mensura}}
+```
+
+Text has no order, so the mode of a `text` column, or of an enum that is
+not `ordered`, is not available this way.
+
+The same question can be asked of the rows rather than of one column:
+count the rows of each value, then keep the row with the largest count,
+with [`last`](../windows/over-time.md#the-row-at-the-largest-value).  There
+the choice among equally frequent values is yours, through the direction
+of the value in the order:
+
+```mensura
+{{#include ../examples/mode-by-count.mensura}}
+```
+
+The second `assume { complete }` is true by construction, since every
+count came from a whole machine, but moving `status` back out of the key
+loses the fact, so it is stated again.
 
 ## Counted observations
 

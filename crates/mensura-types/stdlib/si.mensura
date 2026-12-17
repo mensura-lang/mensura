@@ -10,71 +10,82 @@
 //
 // Casing: full lowercase names always; short symbols only where they are
 // snake_case-valid, so `A`, `K`, `N`, `Pa`, `Hz`, `W`, `J`, `V` are not
-// bound (`docs/language/05-naming-and-casing.md`).  The seven base-unit
-// *names* (`second`, `meter`, ...) are language intrinsics, not members
-// of this module.
+// bound (`docs/language/05-naming-and-casing.md`).  Every binding below is
+// exported.
+//
+// The seven base-unit *names* (`second`, `meter`, ...) are language
+// intrinsics, defined nowhere here; the module re-exports them, so
+// `si.second` is the bare `second` for a writer who reaches for `si.`
+// because the scaled units live there (ADR 0075 decision 3b).
+export second
+export meter
+export kilogram
+export ampere
+export kelvin
+export mole
+export candela
 
 // Base-unit symbols.
-let s { second }
-let m { meter }
-let kg { kilogram }
-let mol { mole }
-let cd { candela }
+export let s { second }
+export let m { meter }
+export let kg { kilogram }
+export let mol { mole }
+export let cd { candela }
 
 // The gram: SI prefixes attach to the gram, never to the kilogram
 // (ADR 0026, Decision 1).
-let gram { 0.001 * kilogram }
-let g { gram }
+export let gram { 0.001 * kilogram }
+export let g { gram }
 
 // Time units beyond the second.
-let minute { 60.0 * second }
-let hour { 3600.0 * second }
-let day { 86400.0 * second }
-let h { hour }
+export let minute { 60.0 * second }
+export let hour { 3600.0 * second }
+export let day { 86400.0 * second }
+export let h { hour }
 
 // Named derived units, by full lowercase name (their SI symbols are not
 // snake_case-valid).
-let hertz { second ^ -1 }
-let newton { kilogram * meter / second ^ 2 }
-let pascal { newton / meter ^ 2 }
-let joule { newton * meter }
-let watt { joule / second }
-let coulomb { ampere * second }
-let volt { watt / ampere }
+export let hertz { second ^ -1 }
+export let newton { kilogram * meter / second ^ 2 }
+export let pascal { newton / meter ^ 2 }
+export let joule { newton * meter }
+export let watt { joule / second }
+export let coulomb { ampere * second }
+export let volt { watt / ampere }
 
 // The common prefix subset (ADR 0028, "Prefix scope"): nano, micro,
 // milli, centi, kilo, mega, giga, on the second, the meter, and the gram.
 // `u` is the conventional ASCII spelling of the micro symbol.
-let nanosecond { 0.000000001 * second }
-let microsecond { 0.000001 * second }
-let millisecond { 0.001 * second }
-let ns { nanosecond }
-let us { microsecond }
-let ms { millisecond }
+export let nanosecond { 0.000000001 * second }
+export let microsecond { 0.000001 * second }
+export let millisecond { 0.001 * second }
+export let ns { nanosecond }
+export let us { microsecond }
+export let ms { millisecond }
 
-let nanometer { 0.000000001 * meter }
-let micrometer { 0.000001 * meter }
-let millimeter { 0.001 * meter }
-let centimeter { 0.01 * meter }
-let kilometer { 1000.0 * meter }
-let nm { nanometer }
-let um { micrometer }
-let mm { millimeter }
-let cm { centimeter }
-let km { kilometer }
+export let nanometer { 0.000000001 * meter }
+export let micrometer { 0.000001 * meter }
+export let millimeter { 0.001 * meter }
+export let centimeter { 0.01 * meter }
+export let kilometer { 1000.0 * meter }
+export let nm { nanometer }
+export let um { micrometer }
+export let mm { millimeter }
+export let cm { centimeter }
+export let km { kilometer }
 
-let nanogram { 0.000000001 * gram }
-let microgram { 0.000001 * gram }
-let milligram { 0.001 * gram }
-let ng { nanogram }
-let ug { microgram }
-let mg { milligram }
+export let nanogram { 0.000000001 * gram }
+export let microgram { 0.000001 * gram }
+export let milligram { 0.001 * gram }
+export let ng { nanogram }
+export let ug { microgram }
+export let mg { milligram }
 
 // Conventional prefixed derived units.
-let kilopascal { 1000.0 * pascal }
-let megapascal { 1000000.0 * pascal }
-let kilojoule { 1000.0 * joule }
-let kilowatt { 1000.0 * watt }
-let kilohertz { 1000.0 * hertz }
-let megahertz { 1000000.0 * hertz }
-let gigahertz { 1000000000.0 * hertz }
+export let kilopascal { 1000.0 * pascal }
+export let megapascal { 1000000.0 * pascal }
+export let kilojoule { 1000.0 * joule }
+export let kilowatt { 1000.0 * watt }
+export let kilohertz { 1000.0 * hertz }
+export let megahertz { 1000000.0 * hertz }
+export let gigahertz { 1000000000.0 * hertz }

@@ -1,0 +1,33 @@
+// Accepted: a bundled module's functions resolve their names in the module,
+// so the program's own `n`, `count`, and `mean`, named like `stats`'s
+// helpers, change nothing about `stats.var_pop`, and the program needs no
+// `import math` for the `math.sqrt` inside `stats.std_pop`.  `si`
+// re-exports the base units, so `si.second` is the bare `second`.
+import si
+import stats
+
+let n { 3 }
+let count { |xs| 0 }
+let mean { |xs| 0.0 }
+let window { 5.0 * si.second }
+
+unit Machine {
+  id: text
+}
+
+store readings {
+  unit { Machine }
+  attr* {
+    temperature: real
+  }
+}
+
+view summary {
+  readings
+    |> assume { complete }
+    |> map_bags |k, b| (
+         .var = stats.var_pop b.temperature,
+         .sd = stats.std_pop b.temperature,
+         .n = n,
+         .window = window)
+}

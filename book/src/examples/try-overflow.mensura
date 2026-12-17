@@ -13,8 +13,9 @@ store meters {
 view energy {
   meters
     |> flat_map |_, r| (
-         // A product past the `int` range becomes invalid, then zero.
-         .total = try (r.pulses * r.scale) !! 0,
+         // A product past the `int` range becomes invalid, then missing:
+         // a zero would read as a meter that counted nothing.
+         .total = try (r.pulses * r.scale) !! missing,
          // Or say which meters overflowed.
          .too_large = try (r.pulses * r.scale) is invalid
        )

@@ -501,9 +501,13 @@ fn lambda_params<'a>(
 fn column_of(ty: &Ty) -> Option<(ColumnType, Optionality)> {
     match ty {
         Ty::Value { domain, opt, .. } => Some((domain.clone(), *opt)),
-        Ty::Bag { .. } | Ty::Rows(_) | Ty::Record(_) | Ty::Desc(_) | Ty::Fn(_) | Ty::Builtin(_) => {
-            None
-        }
+        Ty::Bag { .. }
+        | Ty::Rows(_)
+        | Ty::Record(_)
+        | Ty::Desc(_)
+        | Ty::Lex(_)
+        | Ty::Fn(_)
+        | Ty::Builtin(_) => None,
     }
 }
 
@@ -619,12 +623,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("`{name}` is bundled"))
                 .as_ref()
                 .unwrap_or_else(|e| panic!("`{name}` resolves cleanly: {e:?}"));
-            let members = env
-                .values
-                .iter()
-                .filter_map(|(n, v)| Some((n.clone(), v.ty()?)))
-                .collect();
-            ambient.insert((*name).to_string(), crate::expr_check::Ty::Record(members));
+            ambient.insert((*name).to_string(), env.record());
         }
         ambient
     }
@@ -2809,7 +2808,30 @@ mod tests {
             (
                 "readings |> demote taken_at |> assume { complete } \
                  |> last (desc (desc taken_at))",
-                "must be an identifier",
+                "already applied",
+            ),
+            (
+                "readings |> demote taken_at |> assume { complete } \
+                 |> last (temperature + 1.0)",
+                "must be a column name",
+            ),
+            // A sequence point (ADR 0078): each component obeys the point's
+            // rules, and the union must reach the row's identity, which the
+            // diagnostic names before the claim.
+            (
+                "readings |> demote taken_at |> assume { complete } \
+                 |> last (temperature, note)",
+                "orderable domain",
+            ),
+            (
+                "readings |> demote taken_at |> assume { complete } \
+                 |> last (temperature, peak)",
+                "needs `peak` total",
+            ),
+            (
+                "readings |> demote taken_at |> assume { complete } \
+                 |> last (temperature, desc seq)",
+                "end the order in the columns that identify the row, here `taken_at`",
             ),
         ] {
             let errs = pipe_ty(&s, src).expect_err(src);

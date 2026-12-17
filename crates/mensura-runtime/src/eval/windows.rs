@@ -8,7 +8,8 @@ use mensura_types::ColumnType;
 use crate::temporal;
 use crate::value::{Row, Value};
 
-use super::scalar::{compare, eval_scalar};
+use super::fold::{OrderKey, compare_keys};
+use super::scalar::eval_scalar;
 use super::{
     Contracts, EvalError, KeyVal, RtVal, Scope, SourceTable, WindowInfo, col, internal, key_of,
 };
@@ -140,42 +141,39 @@ pub(super) fn eval_window(input: SourceTable, args: &[&Expr]) -> Result<SourceTa
 /// A `desc`-marked point (`last (desc p)`) takes the argmin instead: one
 /// comparison flip, which is the same operation over the dual order, and the
 /// tie rule is that same rule there (still the earlier row, `<<` where the
-/// ascending form is `>>`).  The direction is read off the syntax for the
-/// reason `key_is_descending` gives: an order marker must never reach a
-/// runtime value, let alone storage.
+/// ascending form is `>>`).  A sequence point (`last (temperature,
+/// taken_at)`, ADR 0078) compares component by component, each in its own
+/// direction.  The direction is read off the syntax for the reason
+/// `eval_key` gives: an order marker must never reach a runtime value, let
+/// alone storage.
 pub(super) fn eval_last(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
     let [p_arg] = args else {
         return internal("`last` expects one point column");
     };
-    let (inner, descending) = match &p_arg.kind {
-        ExprKind::App(head, inner) if matches!(&head.kind, ExprKind::Name(n) if n == "desc") => {
-            (inner.as_ref(), true)
-        }
-        _ => (*p_arg, false),
-    };
-    let ExprKind::Name(p) = &inner.kind else {
-        return internal("`last` expects a column name");
-    };
-    let Some(at) = input.attr_position(p.as_str()) else {
-        return internal("`last` on a column the checker did not find");
+    let mut points = Vec::new();
+    point_components(p_arg, false, &mut points)?;
+    let nkeys = input.key_len();
+    let mut at = Vec::with_capacity(points.len());
+    for (p, desc) in points {
+        let Some(i) = input.attr_position(p) else {
+            return internal("`last` on a column the checker did not find");
+        };
+        at.push((nkeys + i, desc));
+    }
+    // The point of a row, as an order key compared component by component.
+    let point = |row: &[Value]| -> OrderKey {
+        at.iter().map(|&(i, desc)| (row[i].clone(), desc)).collect()
     };
 
-    let nkeys = input.key_len();
-    // The strict comparison that displaces the held row: the maximal point
-    // ascending, the minimal one under `desc`.
-    let wanted = if descending {
-        std::cmp::Ordering::Less
-    } else {
-        std::cmp::Ordering::Greater
-    };
-    // Group by key, keeping the argmax of each fiber.  `BTreeMap` orders
-    // the output by key, which is what every other reducing stage produces.
+    // Group by key, keeping the argmax of each fiber; a strictly greater
+    // point displaces the held row.  `BTreeMap` orders the output by key,
+    // which is what every other reducing stage produces.
     let mut best: BTreeMap<Vec<KeyVal>, usize> = BTreeMap::new();
     for (i, row) in input.rows.iter().enumerate() {
         let key: Vec<KeyVal> = row[..nkeys].iter().map(key_of).collect::<Result<_, _>>()?;
         match best.get(&key) {
             Some(&held) => {
-                if compare(&row[nkeys + at], &input.rows[held][nkeys + at])? == wanted {
+                if compare_keys(&point(row), &point(&input.rows[held]))?.is_gt() {
                     best.insert(key, i);
                 }
             }
@@ -195,6 +193,31 @@ pub(super) fn eval_last(input: SourceTable, args: &[&Expr]) -> Result<SourceTabl
         windows: BTreeMap::new(),
         reductions: BTreeMap::new(),
     })
+}
+
+/// The columns of a `last` point in order, each with its direction: `desc`
+/// flips, and a sequence flattens.
+fn point_components<'e>(
+    arg: &'e Expr,
+    desc: bool,
+    out: &mut Vec<(&'e str, bool)>,
+) -> Result<(), EvalError> {
+    match &arg.kind {
+        ExprKind::Name(p) => {
+            out.push((p.as_str(), desc));
+            Ok(())
+        }
+        ExprKind::App(head, inner) if matches!(&head.kind, ExprKind::Name(n) if n == "desc") => {
+            point_components(inner, !desc, out)
+        }
+        ExprKind::Tuple(items) => {
+            for item in items {
+                point_components(item, desc, out)?;
+            }
+            Ok(())
+        }
+        _ => internal("`last` expects a column name"),
+    }
 }
 
 /// `closed` (ADR 0037 decision 4): drop every window that can still receive

@@ -24,7 +24,9 @@ use mensura_syntax::{
     flatten_app,
 };
 
+use crate::consts::ConstValue;
 use crate::model::ColumnType;
+use crate::modules::ModuleScope;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
 use crate::units::{BASE_UNITS, Dimension};
 
@@ -90,12 +92,15 @@ impl Optionality {
 /// only in facts compare equal; a merge keeps the facts both sides share.
 /// `one` marks a value that is exactly 1, such as a unit: products and
 /// integer powers of ones are exact, so they stay non-zero where a
-/// rounded product of non-zeros might not.
-#[derive(Clone, Copy, Debug, Default, Eq)]
+/// rounded product of non-zeros might not.  `value` is the exact value of
+/// a closed expression (literals, consts, units, and operators on them),
+/// which an operation on known values folds (ADR 0077 decision 3).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Facts {
     pub nonzero: bool,
     pub nonneg: bool,
     pub one: bool,
+    pub value: Option<Known>,
 }
 
 impl PartialEq for Facts {
@@ -104,21 +109,56 @@ impl PartialEq for Facts {
     }
 }
 
+impl Eq for Facts {}
+
+/// The value of a closed expression, as the const evaluator computes it:
+/// a scalar [`ConstValue`] that is `Copy`.  A `real` is its magnitude in
+/// base units with its dimension.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Known {
+    Int(i64),
+    Real { magnitude: f64, dim: Dimension },
+}
+
+impl Known {
+    /// The known value of a constant, if it is one the checker folds.
+    pub fn of_const(v: &ConstValue) -> Option<Known> {
+        match v {
+            ConstValue::Int(n) => Some(Known::Int(*n)),
+            ConstValue::Real { magnitude, dim } => Some(Known::Real {
+                magnitude: *magnitude,
+                dim: *dim,
+            }),
+            _ => None,
+        }
+    }
+
+    fn to_const(self) -> ConstValue {
+        match self {
+            Known::Int(n) => ConstValue::Int(n),
+            Known::Real { magnitude, dim } => ConstValue::Real { magnitude, dim },
+        }
+    }
+}
+
 impl Facts {
     pub const NONE: Facts = Facts {
         nonzero: false,
         nonneg: false,
         one: false,
+        value: None,
     };
     pub const POSITIVE: Facts = Facts {
         nonzero: true,
         nonneg: true,
         one: false,
+        value: None,
     };
     pub const ONE: Facts = Facts {
         nonzero: true,
         nonneg: true,
         one: true,
+        value: None,
     };
 
     /// The facts of a known number.
@@ -127,6 +167,19 @@ impl Facts {
             nonzero: v != 0.0,
             nonneg: v >= 0.0,
             one: v == 1.0,
+            value: None,
+        }
+    }
+
+    /// The facts of a known value, which they carry for folding.
+    pub fn of_known(k: Known) -> Facts {
+        let v = match k {
+            Known::Int(n) => n as f64,
+            Known::Real { magnitude, .. } => magnitude,
+        };
+        Facts {
+            value: Some(k),
+            ..Facts::of_value(v)
         }
     }
 
@@ -136,6 +189,7 @@ impl Facts {
             nonzero: self.nonzero && other.nonzero,
             nonneg: self.nonneg && other.nonneg,
             one: self.one && other.one,
+            value: None,
         }
     }
 
@@ -195,8 +249,13 @@ pub enum Ty {
     /// Never ascribable, and that falls out free: `desc` has no spelling in
     /// type position.  Because the marker sits on *values*, direction is
     /// per-component, which is what lets `|r| (r.date, desc r.priority)` mean
-    /// `ORDER BY date ASC, priority DESC` (once tuple keys exist).
+    /// `ORDER BY date ASC, priority DESC`.
     Desc(Box<Ty>),
+    /// A **lexicographic order key** `(a, desc b, ...)` (ADR 0078): two or
+    /// more components, each a `Value` or a `Desc`, flattened.  Like `Desc`
+    /// it is consumed only by the order-key sites and never stored, so it
+    /// is not a value tuple and ADR 0030's `f (a, b)` is untouched.
+    Lex(Vec<Ty>),
     /// A **builtin** function value (ADR 0031, Decision 11).  `fold`, `scan`,
     /// and `map` have function types but no lambda bodies: the language has no
     /// recursion and cannot express bag iteration, so they are primitives
@@ -362,6 +421,7 @@ impl Builtin {
             nonzero: false,
             nonneg: true,
             one: false,
+            value: None,
         };
         let sig = |args, result, undefined, facts| {
             Some(Signature {
@@ -408,6 +468,15 @@ impl Builtin {
     /// decision 1).
     pub fn is_reserved(self) -> bool {
         mensura_syntax::is_reserved(self.name())
+    }
+
+    /// The module that wraps this primitive, the only scope it is in
+    /// (ADR 0075 decision 4); `None` for an intrinsic.
+    pub fn module(self) -> Option<&'static str> {
+        if !self.is_reserved() {
+            return None;
+        }
+        self.surface().split_once('.').map(|(m, _)| m)
     }
 
     /// The spelling a program uses, for diagnostics: the module member
@@ -560,8 +629,9 @@ pub enum BuiltinArg {
 /// The checker's view of a closure (ADR 0030): the lambda plus the
 /// definition-site name environment, at the type level.  `names` holds the
 /// bindings *local* to the definition (captured block locals, enclosing
-/// lambda parameters); free top-level names resolve through the pristine
-/// ambient at application time instead, which is what keeps top-level
+/// lambda parameters, and for a module's closure the siblings it names);
+/// free top-level names resolve through the definition site's ambient at
+/// application time instead, which is what keeps a program's top-level
 /// bindings order-independent (`add1`'s body may reference `add` declared
 /// later).
 #[derive(Clone, Debug, PartialEq)]
@@ -571,26 +641,31 @@ pub struct TyClosure {
     pub params: Vec<Ident>,
     pub body: Expr,
     pub names: BTreeMap<String, Ty>,
-    /// Whether the body was parsed from a **bundled module**'s source rather
-    /// than from the file being checked (`crate::modules`).  Spans carry no
-    /// file identity yet, so a body diagnostic from such a closure cannot be
-    /// rendered against the importing file: it is re-anchored at the call site
-    /// by [`apply_closure`].  Set where the module's members enter the ambient
-    /// ([`Ty::from_module`]), the one place that knows the provenance.
-    pub foreign: bool,
+    /// The **bundled module** whose source the body was parsed from, or
+    /// `None` for the file being checked.  The body types in the module's
+    /// scope, never the caller's (ADR 0075 decision 1).  Spans carry no file
+    /// identity yet, so a body diagnostic from such a closure cannot be
+    /// rendered against the importing file: [`apply_closure`] reports it at
+    /// the call's argument instead.
+    pub scope: Option<Arc<ModuleScope>>,
+    /// Whether the closure is a function body checked per call: a const
+    /// function or a bundled module's binding, or a lambda one of them
+    /// creates.  A dead discharge is not an error in it, since one call may
+    /// need a discharge another does not (ADR 0077 decision 6).
+    pub shared: bool,
+}
+
+impl TyClosure {
+    /// Whether the body comes from a bundled module's source.
+    pub fn foreign(&self) -> bool {
+        self.scope.is_some()
+    }
 }
 
 impl Ty {
-    /// This type as it enters the ambient from a **bundled module**: a function
-    /// is marked foreign, everything else is unchanged.
-    ///
-    /// A module's source is a different file, and spans carry no file identity
-    /// yet (`crate::modules`), so a diagnostic from inside `bag.sum`'s or
-    /// `series.lag`'s body would otherwise report at an offset into the
-    /// *module*: a nonsense location in the importing file, and out of bounds
-    /// whenever that file is the shorter of the two.  The importer already
-    /// anchors a module's *load* diagnostics at the `import` item for the same
-    /// reason; this is the same policy for the ones raised at a call.
+    /// This type as it enters an importer's ambient from a **bundled
+    /// module**.  A function already carries its module's scope; only a
+    /// zone-taking primitive changes, below.
     pub fn from_module(self) -> Ty {
         match self {
             // A member that is a zone-taking primitive, eta-expanded, is the
@@ -603,10 +678,6 @@ impl Ty {
                     zone: None,
                 }))
             }
-            Ty::Fn(c) => Ty::Fn(Arc::new(TyClosure {
-                foreign: true,
-                ..(*c).clone()
-            })),
             other => other,
         }
     }
@@ -920,8 +991,12 @@ pub fn intrinsics() -> Ambient {
                 Ty::Value {
                     domain: ColumnType::Quantity(dim),
                     opt: Optionality::Total,
-                    // A unit is exactly 1 (ADR 0056 decision 7).
-                    facts: Facts::ONE,
+                    // A unit is exactly 1 (ADR 0056 decision 7), and it
+                    // folds (ADR 0077 decision 3).
+                    facts: Facts::of_known(Known::Real {
+                        magnitude: 1.0,
+                        dim,
+                    }),
                 },
             )
         })
@@ -930,18 +1005,33 @@ pub fn intrinsics() -> Ambient {
     // initial environment, not a parser special form, which is what lets a
     // bundled module bind their partial applications by name.  The derived
     // vocabulary (`sum`, `min`, ...) is deliberately absent: it lives in the
-    // `bag` and `series` modules and is imported (Decision 8).
-    for which in Builtin::ALL {
-        env.insert(
-            which.name().to_string(),
-            Ty::Builtin(Arc::new(PartialBuiltin {
-                which,
-                applied: Vec::new(),
-                zone: None,
-            })),
-        );
-    }
+    // `bag` and `series` modules and is imported (Decision 8).  A module's
+    // primitives are in its own scope only ([`primitives_of`]).
+    env.extend(builtins(|b| !b.is_reserved()));
     env
+}
+
+/// The primitives `module` wraps, as values in its scope alone (ADR 0075
+/// decision 4).
+pub(crate) fn primitives_of(module: &str) -> Ambient {
+    builtins(|b| b.module() == Some(module))
+}
+
+fn builtins(keep: impl Fn(Builtin) -> bool) -> Ambient {
+    Builtin::ALL
+        .into_iter()
+        .filter(|b| keep(*b))
+        .map(|which| {
+            (
+                which.name().to_string(),
+                Ty::Builtin(Arc::new(PartialBuiltin {
+                    which,
+                    applied: Vec::new(),
+                    zone: None,
+                })),
+            )
+        })
+        .collect()
 }
 
 /// The typing context `Gamma` (section 5.1): the named values in scope and the
@@ -952,11 +1042,12 @@ pub fn intrinsics() -> Ambient {
 #[derive(Clone)]
 pub struct Context {
     names: BTreeMap<String, Ty>,
-    /// The pristine ambient (intrinsics, top-level bindings, modules),
-    /// before any lambda parameters.  A const function's body types
-    /// against this, never against the caller's lambda scope: the
-    /// closure's free names are its captures and the top level, by
-    /// lexical scoping (ADR 0030).
+    /// The program's pristine ambient (intrinsics, top-level bindings,
+    /// modules), before any lambda parameters.  A program's const
+    /// function body types against this, never against the caller's lambda
+    /// scope: the closure's free names are its captures and the top level,
+    /// by lexical scoping (ADR 0030).  A module's closure types against its
+    /// module's ambient instead ([`TyClosure::scope`]).
     ambient: BTreeMap<String, Ty>,
     /// Function-application nesting depth; see [`MAX_FN_DEPTH`].
     fn_depth: u32,
@@ -966,15 +1057,17 @@ pub struct Context {
     /// decision 5).  `None` outside a group lambda, since only there is a
     /// fiber in scope.
     fiber_facts: Option<FiberFacts>,
-    /// Whether the expression being typed came from a bundled module's source
-    /// rather than the file being checked; see [`TyClosure::foreign`].  Set
-    /// while typing a foreign closure's body, so a lambda that body creates
-    /// inherits the provenance and a curried module binding stays anchored.
-    foreign: bool,
+    /// The bundled module whose source the expression being typed came
+    /// from; see [`TyClosure::scope`].  Set while typing a module closure's
+    /// body, so a lambda that body creates keeps the module's scope.
+    scope: Option<Arc<ModuleScope>>,
     /// The block bindings in scope (ADR 0072): the path a binding names
     /// (`let g = r.sensor`), so that a spread of `g` is a spread of the
     /// path, or `None` for a computed value, which no spread can take.
     aliases: BTreeMap<String, Option<Expr>>,
+    /// Whether the expression is inside a function body checked per call
+    /// ([`TyClosure::shared`]), where a dead discharge is not an error.
+    in_fn_body: bool,
 }
 
 /// The evidence a scan's demands can be discharged against.
@@ -1008,17 +1101,109 @@ pub struct FiberFacts {
     /// Exactly the fact a reducing `map_bags` consumes (ADR 0023); the
     /// fold-admitting scans consume it too (ADR 0037 decision 5).
     pub complete: bool,
+    /// Every column of the row, key columns included, for the every-column
+    /// discharge (ADR 0078).
+    pub columns: BTreeSet<String>,
+    /// The columns an order may end in: orderable and total (a failure is
+    /// never a column).
+    pub orderable: BTreeSet<String>,
 }
 
 impl FiberFacts {
-    /// Whether adding `column` to the key completes a grading, i.e. whether a
-    /// projection key on it is injective within each fiber.
-    fn grades(&self, column: &str) -> bool {
-        let mut with = self.key.clone();
-        with.insert(column.to_string());
-        // Functionality is monotone upward: a grading inside `key + {c}` means
-        // grouping by that superset is also at most one row.
-        self.gradings.iter().any(|g| g.is_subset(&with))
+    /// The facts of a table's fibers.
+    pub fn of(table: &TableType) -> FiberFacts {
+        FiberFacts {
+            key: table.key_names(),
+            gradings: table.qualifiers.functional.clone(),
+            assumed: table.qualifiers.arranged == Arranged::Assumed,
+            complete: table.qualifiers.cardinality == Cardinality::Singletons
+                || table.qualifiers.completeness == Completeness::Complete,
+            columns: table
+                .key_names()
+                .into_iter()
+                .chain(table.content.columns.iter().map(|c| c.name.clone()))
+                .collect(),
+            orderable: table
+                .content
+                .columns
+                .iter()
+                .filter(|c| c.domain.is_orderable() && table.qualifiers.totality.is_total(&c.name))
+                .map(|c| c.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Whether an order whose components project `projected` is tie-free.
+    fn tie_free(&self, projected: &BTreeSet<String>) -> bool {
+        tie_free(&self.key, &self.gradings, &self.columns, projected)
+    }
+
+    /// The remedy a tie diagnostic names first.
+    fn identity_hint(&self, projected: &BTreeSet<String>) -> Option<Vec<String>> {
+        identity_hint(
+            &self.key,
+            &self.gradings,
+            &self.columns,
+            &self.orderable,
+            projected,
+        )
+    }
+}
+
+/// Whether an order is tie-free on every fiber (ADR 0078 decision 2): the
+/// key columns with the projected ones contain a grading
+/// (`Mensura.keyInjOn_of_gradedOn`), or cover every column
+/// (`Mensura.keyInjOn_of_covers`).  A computed component projects nothing.
+pub(crate) fn tie_free(
+    key: &BTreeSet<String>,
+    gradings: &BTreeSet<BTreeSet<String>>,
+    columns: &BTreeSet<String>,
+    projected: &BTreeSet<String>,
+) -> bool {
+    let with: BTreeSet<String> = key.union(projected).cloned().collect();
+    // Functionality is monotone upward: a grading inside the union means
+    // grouping by the union is also at most one row.
+    gradings.iter().any(|g| g.is_subset(&with)) || columns.is_subset(&with)
+}
+
+/// The columns that, appended to an order, would make it tie-free: the
+/// fewest a grading lacks, else every column it does not reach, provided
+/// each may end an order.  `None` when no such ending exists.
+pub(crate) fn identity_hint(
+    key: &BTreeSet<String>,
+    gradings: &BTreeSet<BTreeSet<String>>,
+    columns: &BTreeSet<String>,
+    orderable: &BTreeSet<String>,
+    projected: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let with: BTreeSet<String> = key.union(projected).cloned().collect();
+    gradings
+        .iter()
+        .chain(std::iter::once(columns))
+        .map(|g| g.difference(&with).cloned().collect::<Vec<_>>())
+        .filter(|missing| !missing.is_empty() && missing.iter().all(|c| orderable.contains(c)))
+        .min_by_key(Vec::len)
+}
+
+/// The tie diagnostic's remedy (ADR 0078): end the order in the row's
+/// identity, naming the columns when the checker knows them, and only then
+/// the claim.
+pub(crate) fn tie_remedy(hint: Option<Vec<String>>) -> String {
+    match hint {
+        Some(cols) => {
+            let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
+            format!(
+                "end the order in the columns that identify the row, here {} \
+                 (an order `(a, b)` is compared component by component), or \
+                 claim it with `assume {{ arranged }}`",
+                names.join(", ")
+            )
+        }
+        None => "end the order in columns that identify the row (an order \
+                 `(a, b)` is compared component by component, and one that \
+                 ends in a column projected out of the key, which `demote` \
+                 tracks, has no ties), or claim it with `assume { arranged }`"
+            .to_string(),
     }
 }
 
@@ -1038,8 +1223,9 @@ impl Context {
             ambient: ambient.clone(),
             fn_depth: 0,
             fiber_facts: None,
-            foreign: false,
+            scope: None,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1057,15 +1243,10 @@ impl Context {
             names: bind2(ambient, kname, key_record(table), bname, fiber(table)),
             ambient: ambient.clone(),
             fn_depth: 0,
-            fiber_facts: Some(FiberFacts {
-                key: table.key_names(),
-                gradings: table.qualifiers.functional.clone(),
-                assumed: table.qualifiers.arranged == Arranged::Assumed,
-                complete: table.qualifiers.cardinality == Cardinality::Singletons
-                    || table.qualifiers.completeness == Completeness::Complete,
-            }),
-            foreign: false,
+            fiber_facts: Some(FiberFacts::of(table)),
+            scope: None,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1077,8 +1258,9 @@ impl Context {
             ambient: ambient.clone(),
             fn_depth: 0,
             fiber_facts: None,
-            foreign: false,
+            scope: None,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1113,30 +1295,24 @@ impl Context {
 
     /// The context a branch guarded by `cond` types in: where `cond` is
     /// `truth`, each path its facts name loses the tested marker
-    /// (ADR 0059).  Values are immutable and only the taken branch runs,
-    /// so nothing inside the branch can undo a fact.
+    /// (ADR 0059) and gains the sign facts a comparison establishes
+    /// (ADR 0077).  Values are immutable and only the taken branch runs,
+    /// so nothing inside the branch can undo a fact.  The facts are those
+    /// of `Cond.guard_sound` in `formal/Mensura/Expr/Guard.lean`.
     pub fn narrowed(&self, cond: &Expr, truth: bool) -> Option<Context> {
-        let mut facts = Vec::new();
-        collect_facts(cond, truth, &mut facts);
+        let facts = guard_facts(self, cond, truth);
         if facts.is_empty() {
             return None;
         }
-        let mut names = self.names.clone();
-        for (path, test) in facts {
+        let mut out = self.clone();
+        for (path, fact) in facts {
             if let Some((head, rest)) = path.split_first()
-                && let Some(ty) = names.get_mut(*head)
+                && let Some(ty) = out.names.get_mut(*head)
             {
-                narrow_at(ty, rest, test);
+                narrow_at(ty, rest, fact);
             }
         }
-        Some(Context {
-            names,
-            ambient: self.ambient.clone(),
-            fn_depth: self.fn_depth,
-            fiber_facts: self.fiber_facts.clone(),
-            foreign: self.foreign,
-            aliases: self.aliases.clone(),
-        })
+        Some(out)
     }
 
     /// The context a const function's body types in: the pristine ambient,
@@ -1145,7 +1321,12 @@ impl Context {
     /// level).  The caller's lambda scope is deliberately absent
     /// (ADR 0030): a body cannot read the caller's `r`.
     fn for_closure_body(&self, closure: &TyClosure, bound: Vec<(String, Ty)>) -> Context {
-        let mut names = self.ambient.clone();
+        // A module's closure sees its module, never the caller's names
+        // (ADR 0075 decision 1).
+        let mut names = match &closure.scope {
+            Some(scope) => scope.ambient.clone(),
+            None => self.ambient.clone(),
+        };
         for (name, ty) in &closure.names {
             names.insert(name.clone(), ty.clone());
         }
@@ -1162,11 +1343,14 @@ impl Context {
             // still be checked against the fiber it will arrange (and the
             // fiber's completeness against the combiner it will fold).
             fiber_facts: self.fiber_facts.clone(),
-            // A module's body stays foreign however deeply it curries.
-            foreign: self.foreign || closure.foreign,
+            // The body's lambdas keep its definition site's scope.
+            scope: closure.scope.clone(),
             // A closure body is its own scope: the caller's bindings are
             // not visible in it.
             aliases: BTreeMap::new(),
+            // Where the lambda was written decides, not where it is
+            // applied: a view's lambda handed to `bag.count_if` is checked.
+            in_fn_body: closure.shared,
         }
     }
 }
@@ -1344,41 +1528,220 @@ fn narrowable_path(e: &Expr) -> Option<Vec<&str>> {
     }
 }
 
+/// What a guard establishes about one path: a marker removed
+/// (ADR 0059) or a sign fact (ADR 0077 decision 1).
+#[derive(Clone, Copy, Debug, Default)]
+struct PathFact {
+    no_missing: bool,
+    no_invalid: bool,
+    nonzero: bool,
+    nonneg: bool,
+}
+
+impl PathFact {
+    /// Both facts hold.
+    fn union(self, other: PathFact) -> PathFact {
+        PathFact {
+            no_missing: self.no_missing || other.no_missing,
+            no_invalid: self.no_invalid || other.no_invalid,
+            nonzero: self.nonzero || other.nonzero,
+            nonneg: self.nonneg || other.nonneg,
+        }
+    }
+
+    /// What both facts share.
+    fn common(self, other: PathFact) -> PathFact {
+        PathFact {
+            no_missing: self.no_missing && other.no_missing,
+            no_invalid: self.no_invalid && other.no_invalid,
+            nonzero: self.nonzero && other.nonzero,
+            nonneg: self.nonneg && other.nonneg,
+        }
+    }
+}
+
+/// The facts a condition establishes, path by path.
+type GuardFacts<'e> = BTreeMap<Vec<&'e str>, PathFact>;
+
+/// Both sets of facts hold: an `and` that is true, an `or` that is false.
+fn union_facts<'e>(mut a: GuardFacts<'e>, b: GuardFacts<'e>) -> GuardFacts<'e> {
+    for (path, fact) in b {
+        let entry = a.entry(path).or_default();
+        *entry = entry.union(fact);
+    }
+    a
+}
+
+/// The facts both sets share: one side holds, but not which (ADR 0077
+/// decision 2).
+fn common_facts<'e>(a: GuardFacts<'e>, b: &GuardFacts<'e>) -> GuardFacts<'e> {
+    a.into_iter()
+        .filter_map(|(path, fact)| {
+            let shared = fact.common(*b.get(&path)?);
+            Some((path, shared))
+        })
+        .collect()
+}
+
 /// The facts `cond` establishes where it evaluates to `truth`
-/// (ADR 0059 decision 2).  `and` and `or` are strict, so each side is read
-/// on its own.
-fn collect_facts<'e>(cond: &'e Expr, truth: bool, out: &mut Vec<(Vec<&'e str>, Presence)>) {
+/// (ADR 0059 decision 2, ADR 0077 decisions 1, 2, and 5).  `and` and `or`
+/// are strict, so each side is read on its own.
+fn guard_facts<'e>(ctx: &Context, cond: &'e Expr, truth: bool) -> GuardFacts<'e> {
+    let mut out = GuardFacts::new();
     match &cond.kind {
         ExprKind::Presence(base, test) if !truth => {
             if let Some(path) = narrowable_path(base) {
-                out.push((path, *test));
+                let fact = PathFact {
+                    no_missing: *test == Presence::Missing,
+                    no_invalid: *test == Presence::Invalid,
+                    ..PathFact::default()
+                };
+                out.insert(path, fact);
             }
         }
-        ExprKind::Unary(UnOp::Not, inner) => collect_facts(inner, !truth, out),
-        ExprKind::Binary(BinOp::And, a, b) if truth => {
-            collect_facts(a, true, out);
-            collect_facts(b, true, out);
+        ExprKind::Unary(UnOp::Not, inner) => return guard_facts(ctx, inner, !truth),
+        ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+            let fa = guard_facts(ctx, a, truth);
+            let fb = guard_facts(ctx, b, truth);
+            return if (*op == BinOp::And) == truth {
+                union_facts(fa, fb)
+            } else {
+                common_facts(fa, &fb)
+            };
         }
-        ExprKind::Binary(BinOp::Or, a, b) if !truth => {
-            collect_facts(a, false, out);
-            collect_facts(b, false, out);
+        // `(c) ?? false` is true only where `c` is present and true, and
+        // the three other forms likewise (ADR 0077 decision 5).
+        ExprKind::Binary(op @ (BinOp::Coalesce | BinOp::Recover), c, default) => {
+            if let ExprKind::Bool(b) = default.kind
+                && b != truth
+            {
+                let mut paths = Vec::new();
+                lifted_paths(c, &mut paths);
+                let removed = PathFact {
+                    no_missing: *op == BinOp::Coalesce,
+                    no_invalid: *op == BinOp::Recover,
+                    ..PathFact::default()
+                };
+                let present = paths.into_iter().map(|p| (p, removed)).collect();
+                return union_facts(present, guard_facts(ctx, c, truth));
+            }
+        }
+        ExprKind::Binary(
+            op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
+            lhs,
+            rhs,
+        ) => {
+            // Each side that is a path learns from the other; `0.0 < p`
+            // reads as `p > 0.0`.
+            for (p, e, op) in [(lhs, rhs, *op), (rhs, lhs, flip(*op))] {
+                if let Some(path) = narrowable_path(p)
+                    && let Some(fact) = comparison_fact(ctx, p, op, e, truth)
+                {
+                    out = union_facts(out, GuardFacts::from([(path, fact)]));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The comparison with its operands exchanged: `e < p` is `p > e`.
+fn flip(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+/// The sign facts `p op e` gives the path `p` where it evaluates to
+/// `truth` (ADR 0077 decision 1).  Where it is false the converse
+/// comparison holds, since the orderings are total on present values.
+/// `==` and `!=` give facts only on an `int`, since a `real` has no
+/// equality.
+fn comparison_fact(ctx: &Context, p: &Expr, op: BinOp, e: &Expr, truth: bool) -> Option<PathFact> {
+    let Ok(Ty::Value { domain, .. }) = type_expr(ctx, p) else {
+        return None;
+    };
+    let ordered = matches!(
+        domain,
+        ColumnType::Int | ColumnType::Real | ColumnType::Quantity(_)
+    );
+    let ef = match type_expr(ctx, e) {
+        Ok(Ty::Value { facts, .. }) => facts,
+        _ => return None,
+    };
+    // `e` is a constant with this sign.
+    let constant = |sign: fn(Facts) -> bool| ef.value.is_some() && sign(ef);
+    let sign = |nonzero: bool, nonneg: bool| PathFact {
+        nonzero,
+        nonneg,
+        ..PathFact::default()
+    };
+    let op = match (op, truth) {
+        (op, true) => op,
+        (BinOp::Lt, false) => BinOp::Ge,
+        (BinOp::Le, false) => BinOp::Gt,
+        (BinOp::Gt, false) => BinOp::Le,
+        (BinOp::Ge, false) => BinOp::Lt,
+        (BinOp::Eq, false) => BinOp::Ne,
+        (BinOp::Ne, false) => BinOp::Eq,
+        _ => return None,
+    };
+    match op {
+        BinOp::Gt if ordered => Some(sign(ef.nonneg, ef.nonneg)),
+        BinOp::Ge if ordered => Some(sign(ef.nonneg && ef.nonzero, ef.nonneg)),
+        // `p < e` with `e <= 0`, and `p <= e` with `e < 0`.
+        BinOp::Lt if ordered => Some(sign(constant(|f| !(f.nonzero && f.nonneg)), false)),
+        BinOp::Le if ordered => Some(sign(constant(|f| !f.nonneg), false)),
+        BinOp::Eq if domain == ColumnType::Int => Some(sign(ef.nonzero, ef.nonneg)),
+        BinOp::Ne if domain == ColumnType::Int => Some(sign(constant(|f| !f.nonzero), false)),
+        _ => None,
+    }
+}
+
+/// The paths whose absence or failure a value inherits: those under
+/// operators that lift (ADR 0039 decision 1, ADR 0056 decision 2).  A
+/// test, a discharge, an application, and an `if` are not entered, which
+/// only withholds a fact.
+fn lifted_paths<'e>(e: &'e Expr, out: &mut Vec<Vec<&'e str>>) {
+    if let Some(path) = narrowable_path(e) {
+        out.push(path);
+        return;
+    }
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg | UnOp::Not, a) => lifted_paths(a, out),
+        ExprKind::Binary(op, a, b)
+            if !matches!(
+                op,
+                BinOp::Coalesce | BinOp::Recover | BinOp::Pipe | BinOp::In
+            ) =>
+        {
+            lifted_paths(a, out);
+            lifted_paths(b, out);
         }
         _ => {}
     }
 }
 
-/// Remove the marker `test` checks from the value at `path` inside `ty`.
-fn narrow_at(ty: &mut Ty, path: &[&str], test: Presence) {
+/// Remove the markers `fact` rules out from the value at `path` inside
+/// `ty`, and add its sign facts.
+fn narrow_at(ty: &mut Ty, path: &[&str], fact: PathFact) {
     match (ty, path.split_first()) {
-        (Ty::Value { opt, .. }, None) => {
+        (Ty::Value { opt, facts, .. }, None) => {
             *opt = Optionality::new(
-                opt.may_be_missing() && test != Presence::Missing,
-                opt.may_fail() && test != Presence::Invalid,
+                opt.may_be_missing() && !fact.no_missing,
+                opt.may_fail() && !fact.no_invalid,
             );
+            facts.nonzero |= fact.nonzero;
+            facts.nonneg |= fact.nonneg;
         }
         (Ty::Record(fields), Some((head, rest))) => {
             if let Some(field) = fields.get_mut(*head) {
-                narrow_at(field, rest, test);
+                narrow_at(field, rest, fact);
             }
         }
         _ => {}
@@ -1541,9 +1904,15 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         // A literal's sign is its parsed value's (ADR 0056 decision 7).
         ExprKind::Int(n) => Ok(with_facts(
             total(ColumnType::Int),
-            Facts::of_value(*n as f64),
+            Facts::of_known(Known::Int(*n)),
         )),
-        ExprKind::Float(x) => Ok(with_facts(total(ColumnType::Real), Facts::of_value(*x))),
+        ExprKind::Float(x) => Ok(with_facts(
+            total(ColumnType::Real),
+            Facts::of_known(Known::Real {
+                magnitude: *x,
+                dim: Dimension::DIMENSIONLESS,
+            }),
+        )),
         ExprKind::Str(_) => Ok(total(ColumnType::Text)),
         ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
         // ADR 0056 decision 9: the literal has no type of its own.  The
@@ -1584,7 +1953,8 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
                 params: params.clone(),
                 body: (**body).clone(),
                 names: ctx.names.clone(),
-                foreign: ctx.foreign,
+                scope: ctx.scope.clone(),
+                shared: ctx.in_fn_body,
             })))
         }
         // A combiner is not a value: it names an operator whose *algebra* is
@@ -1610,6 +1980,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
             let (inner, tail) = bind_block(ctx, block)?;
             type_expr(&inner, tail)
         }
+        ExprKind::Tuple(items) if items.len() >= 2 => type_lex(ctx, items),
         ExprKind::Tuple(..) | ExprKind::Record(..) => {
             let what = match expr.kind {
                 ExprKind::Tuple(..) => "a tuple",
@@ -1691,6 +2062,17 @@ fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<Type
     };
     match Ty::project(&fields, &field.name) {
         Some(ty) => Ok(ty),
+        // An imported module's member: say whether it is private, and
+        // suggest from the exports (ADR 0075 decision 3).
+        None if let ExprKind::Name(m) = &base.kind
+            && let Some(Ok(env)) = crate::modules::bundled(m)
+            && ctx.lookup(m) == Some(&env.record()) =>
+        {
+            Err(vec![TypeError::new(
+                env.missing_member(m, &field.name),
+                field.span,
+            )])
+        }
         None => Err(vec![TypeError::new(
             format!("unknown column `{}`", field.name),
             field.span,
@@ -1878,13 +2260,10 @@ const MAX_FN_DEPTH: u32 = 64;
 /// with no inference.  Body diagnostics carry definition-site spans, so a
 /// call-site note is appended to them (ADR 0030, Consequences).
 ///
-/// **Unless the definition site is another file.**  A bundled module's body
-/// spans do not address the file being checked ([`TyClosure::foreign`]), so
-/// those diagnostics are *re-anchored* at the call site rather than merely
-/// annotated.  Without this, `series.running_max`'s tie demand reports at an
-/// offset into `stdlib/series.mensura`: a nonsense line in the user's file, and
-/// out of bounds whenever the user's file is the shorter of the two, which the
-/// language server cannot render at all.
+/// **Unless the definition site is a bundled module.**  Its body is a
+/// closed term over the module, so a failure inside it is caused by an
+/// argument, and is reported at that argument in terms of what the
+/// function requires ([`module_call_error`], ADR 0075 decision 6).
 fn apply_closure(
     ctx: &Context,
     name: &str,
@@ -1892,6 +2271,69 @@ fn apply_closure(
     args: &[&Expr],
     head_span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
+    if closure.foreign()
+        && let Some((partial, forwarded)) = forwarded_primitive(ctx, &closure)
+        && args.len() >= forwarded
+    {
+        // The primitive's own diagnostic, moved from the call's head to the
+        // argument that causes it.  Inside a module the outermost call does
+        // this, once (probing at every level would multiply).
+        return apply_builtin(ctx, partial.clone(), args, head_span).map_err(|errs| {
+            if ctx.scope.is_some() {
+                return errs;
+            }
+            let try_call =
+                |c: &Context, a: &[&Expr]| apply_builtin(c, partial.clone(), a, head_span).is_ok();
+            match blame_argument(ctx, args, args.len() - 1, &try_call) {
+                Some(blame) => errs
+                    .into_iter()
+                    .map(|e| match e.span == head_span {
+                        true => TypeError::new(e.message, args[blame.at].span),
+                        false => e,
+                    })
+                    .collect(),
+                None => errs,
+            }
+        });
+    }
+    match apply_steps(ctx, name, closure.clone(), args, head_span) {
+        Ok(ty) => Ok(ty),
+        Err(CallError::Plain(errs)) => Err(errs),
+        // A call inside a module's body: the program's call reports it.
+        Err(CallError::Body { errs, .. }) if ctx.scope.is_some() => Err(errs),
+        Err(CallError::Body { errs, step }) if closure.foreign() => {
+            let try_call = |c: &Context, a: &[&Expr]| {
+                apply_steps(c, name, closure.clone(), a, head_span).is_ok()
+            };
+            Err(module_call_error(name, ctx, args, errs, step, &try_call))
+        }
+        Err(CallError::Body { mut errs, .. }) => {
+            errs.push(TypeError::new(
+                format!("while applying `{name}` here"),
+                head_span,
+            ));
+            Err(errs)
+        }
+    }
+}
+
+/// Why applying a closure failed: in the caller's own terms (an argument
+/// that does not type, an arity mistake), or inside the body at the
+/// `step`-th argument.
+enum CallError {
+    Plain(Vec<TypeError>),
+    Body { errs: Vec<TypeError>, step: usize },
+}
+
+/// The application loop of [`apply_closure`], with body failures kept
+/// apart from the caller's own.
+fn apply_steps(
+    ctx: &Context,
+    name: &str,
+    closure: Arc<TyClosure>,
+    args: &[&Expr],
+    head_span: Span,
+) -> Result<Ty, CallError> {
     let mut ty = Ty::Fn(closure);
     for (i, arg) in args.iter().enumerate() {
         // A closure whose body is a partially applied primitive returns a
@@ -1899,63 +2341,262 @@ fn apply_closure(
         // to the primitive's slot rules.  `series.lead value key b` is the case
         // that needs this: the outer lambda yields a 3-slot `prescan`.
         if let Ty::Builtin(partial) = &ty {
-            return apply_builtin(ctx, partial.clone(), &args[i..], head_span);
+            return apply_builtin(ctx, partial.clone(), &args[i..], head_span)
+                .map_err(CallError::Plain);
         }
         let Ty::Fn(c) = ty else {
-            return Err(vec![TypeError::new(
+            return Err(CallError::Plain(vec![TypeError::new(
                 format!(
                     "cannot apply a value of type `{}`: it is not a function",
                     ty_name(&ty)
                 ),
                 arg.span,
-            )]);
+            )]));
         };
         // Bind the parameters to the arguments' types: a one-parameter
         // function binds any value; a tupled function requires its tuple.
         let mut bound = Vec::new();
         match c.params.len() {
-            1 => bound.push((c.params[0].name.clone(), type_expr(ctx, arg)?)),
+            1 => bound.push((
+                c.params[0].name.clone(),
+                type_expr(ctx, arg).map_err(CallError::Plain)?,
+            )),
             n => match &arg.kind {
                 ExprKind::Tuple(items) if items.len() == n => {
                     for (param, item) in c.params.iter().zip(items) {
-                        bound.push((param.name.clone(), type_expr(ctx, item)?));
+                        bound.push((
+                            param.name.clone(),
+                            type_expr(ctx, item).map_err(CallError::Plain)?,
+                        ));
                     }
                 }
                 _ => {
-                    return Err(vec![TypeError::new(
+                    return Err(CallError::Plain(vec![TypeError::new(
                         format!(
                             "`{name}` expects a tuple of {n} values (a \
                              multi-parameter lambda is tupled; currying is \
                              written `|a| |b| ...`)"
                         ),
                         arg.span,
-                    )]);
+                    )]));
                 }
             },
         }
         if ctx.fn_depth >= MAX_FN_DEPTH {
-            return Err(vec![TypeError::new(
+            return Err(CallError::Plain(vec![TypeError::new(
                 "const function applications nest too deeply: a const \
                  function may be recursive",
                 head_span,
-            )]);
+            )]));
         }
         let body_ctx = ctx.for_closure_body(&c, bound);
-        let foreign = c.foreign;
-        ty = type_expr(&body_ctx, &c.body).map_err(|mut errs| {
-            if foreign {
-                for err in &mut errs {
-                    err.span = head_span;
-                }
-            }
-            errs.push(TypeError::new(
-                format!("while applying `{name}` here"),
-                head_span,
-            ));
-            errs
-        })?;
+        ty = type_expr(&body_ctx, &c.body).map_err(|errs| CallError::Body { errs, step: i })?;
     }
     Ok(ty)
+}
+
+/// The name a probe argument is bound to: reserved, so no program or
+/// module spells it.
+const PROBE: &str = "__probe";
+
+/// A failed call to a module function, reported at the argument that
+/// causes it (ADR 0075 decision 6), as what the function requires of it:
+/// "`calendar.weekday` takes `date`, found `datetime`".  The requirement is
+/// every type [`blame_argument`] finds the call accepts there, so the
+/// message names nothing inside the body.  When no single argument can be
+/// blamed (a function argument, a bag of rows), the body's diagnostics are
+/// kept, at the argument the failing step applied.
+fn module_call_error(
+    name: &str,
+    ctx: &Context,
+    args: &[&Expr],
+    errs: Vec<TypeError>,
+    step: usize,
+    try_call: &dyn Fn(&Context, &[&Expr]) -> bool,
+) -> Vec<TypeError> {
+    let Some(Blame {
+        at: i,
+        actual,
+        accepted,
+    }) = blame_argument(ctx, args, step, try_call)
+    else {
+        return keep_at(errs, args[step].span);
+    };
+    let labels: Vec<String> = accepted.iter().map(|(label, _)| label.clone()).collect();
+    // The domain fits and only a marker does not: say how to discharge it.
+    let marker = accepted
+        .iter()
+        .any(|(_, ty)| probe_domain(ty) == probe_domain(&actual));
+    let hint = match (marker, probe_opt(&actual)) {
+        (true, Optionality::Optional) => "; state what a missing value means with `??`",
+        (true, Optionality::Failing) => "; state what a failed value means with `!!`",
+        (true, Optionality::OptionalFailing) => {
+            "; state what a missing or failed value means with `??` and `!!`"
+        }
+        // An `int` where a `real` would do: say how to convert it.
+        _ if probe_domain(&actual) == Some(&ColumnType::Int)
+            && accepted
+                .iter()
+                .any(|(_, ty)| probe_domain(ty) == Some(&ColumnType::Real)) =>
+        {
+            match actual {
+                Ty::Bag { .. } => "; convert the values with `map (|v| cast[real] v)`",
+                _ => "; convert it with `cast[real]`",
+            }
+        }
+        _ => "",
+    };
+    vec![TypeError::new(
+        format!(
+            "`{name}` takes {}, found {}{hint}",
+            one_of(&labels),
+            probe_label(&actual)
+        ),
+        args[i].span,
+    )]
+}
+
+/// The argument a failed call is blamed on: its position, its type, and
+/// every probed type, with its label, the call accepts there.
+struct Blame {
+    at: usize,
+    actual: Ty,
+    accepted: Vec<(String, Ty)>,
+}
+
+/// The argument a failed call is blamed on, among the first `last + 1`:
+/// the first for which some other type makes `try_call` succeed.
+fn blame_argument(
+    ctx: &Context,
+    args: &[&Expr],
+    last: usize,
+    try_call: &dyn Fn(&Context, &[&Expr]) -> bool,
+) -> Option<Blame> {
+    (0..=last).find_map(|i| {
+        let actual = type_expr(ctx, args[i]).ok()?;
+        let accepted: Vec<(String, Ty)> = probe_candidates(&actual)
+            .into_iter()
+            .filter(|(_, ty)| {
+                let mut probe_ctx = ctx.clone();
+                probe_ctx.names.insert(PROBE.to_string(), ty.clone());
+                let probe = Expr {
+                    kind: ExprKind::Name(PROBE.to_string()),
+                    span: args[i].span,
+                };
+                let mut probed: Vec<&Expr> = args[..=last].to_vec();
+                probed[i] = &probe;
+                try_call(&probe_ctx, &probed)
+            })
+            .collect();
+        (!accepted.is_empty()).then_some(Blame {
+            at: i,
+            actual,
+            accepted,
+        })
+    })
+}
+
+/// The markers of a probed value or bag.
+fn probe_opt(ty: &Ty) -> Optionality {
+    match ty {
+        Ty::Value { opt, .. } | Ty::Bag { opt, .. } => *opt,
+        _ => Optionality::Total,
+    }
+}
+
+/// The body's diagnostics, each once, at the argument `at`.
+fn keep_at(errs: Vec<TypeError>, at: Span) -> Vec<TypeError> {
+    let mut out: Vec<TypeError> = Vec::new();
+    for err in errs {
+        if !out.iter().any(|e| e.message == err.message) {
+            out.push(TypeError::new(err.message, at));
+        }
+    }
+    out
+}
+
+/// The domain of a probed value or bag.
+fn probe_domain(ty: &Ty) -> Option<&ColumnType> {
+    match ty {
+        Ty::Value { domain, .. } | Ty::Bag { domain, .. } => Some(domain),
+        _ => None,
+    }
+}
+
+/// The types a probe tries in place of an argument of type `actual`: every
+/// total scalar domain, as a value or as a bag as `actual` is.  A quantity
+/// is tried at `actual`'s own dimension, or at length.
+fn probe_candidates(actual: &Ty) -> Vec<(String, Ty)> {
+    let (domain, bag) = match actual {
+        Ty::Value { domain, .. } => (domain, false),
+        Ty::Bag { domain, .. } => (domain, true),
+        _ => return Vec::new(),
+    };
+    // Any dimension stands for every one unless the actual has its own.
+    let (quantity, sample) = match domain {
+        ColumnType::Quantity(d) => (*d, false),
+        _ => (Dimension::of_base_unit("meter").expect("a base unit"), true),
+    };
+    let mut domains = vec![
+        ColumnType::Int,
+        ColumnType::Real,
+        ColumnType::Quantity(quantity),
+        ColumnType::Bool,
+        ColumnType::Text,
+        ColumnType::Date,
+        ColumnType::DateTime,
+        ColumnType::Instant,
+    ];
+    if !domains.contains(domain) {
+        domains.push(domain.clone());
+    }
+    domains
+        .into_iter()
+        .map(|domain| {
+            let label = match (&domain, bag) {
+                (ColumnType::Quantity(_), false) if sample => Some("a quantity".to_string()),
+                (ColumnType::Quantity(_), true) if sample => {
+                    Some("a bag of quantities".to_string())
+                }
+                _ => None,
+            };
+            let ty = if bag {
+                Ty::Bag {
+                    domain,
+                    opt: Optionality::Total,
+                }
+            } else {
+                Ty::Value {
+                    domain,
+                    opt: Optionality::Total,
+                    facts: Facts::NONE,
+                }
+            };
+            (label.unwrap_or_else(|| probe_label(&ty)), ty)
+        })
+        .collect()
+}
+
+/// A probed type as a requirement or a finding: `` `date` ``, `` `real?` ``,
+/// or `` a bag of `real` ``.
+fn probe_label(ty: &Ty) -> String {
+    match ty {
+        Ty::Value { domain, opt, .. } => format!("`{}{}`", domain_name(domain), opt.suffix()),
+        Ty::Bag { domain, opt } => {
+            format!("a bag of `{}{}`", domain_name(domain), opt.suffix())
+        }
+        other => describe_ty(other),
+    }
+}
+
+/// `a`, `a or b`, `a, b, or c`.
+fn one_of(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} or {b}"),
+        [init @ .., last] => format!("{}, or {last}", init.join(", ")),
+    }
 }
 
 /// Apply arguments to a builtin (ADR 0031, Decision 11).  Each step consults
@@ -2175,6 +2816,52 @@ fn saturated_builtin(
     }
 }
 
+/// A module function that only forwards its parameters to a partially
+/// applied primitive, `|a| |b| fold `+` f a b`: the primitive with its
+/// leading arguments, typed in the module, and how many parameters it
+/// forwards.  Its call is the primitive's, so the primitive's own slot
+/// rules check each argument where it is written (ADR 0075 decision 6).
+fn forwarded_primitive(ctx: &Context, c: &TyClosure) -> Option<(Arc<PartialBuiltin>, usize)> {
+    let [first] = c.params.as_slice() else {
+        return None;
+    };
+    let mut params = vec![first.name.as_str()];
+    let mut body = &c.body;
+    while let ExprKind::Lambda {
+        params: inner,
+        body: next,
+        ..
+    } = &body.kind
+    {
+        let [p] = inner.as_slice() else {
+            return None;
+        };
+        params.push(p.name.as_str());
+        body = next;
+    }
+    // Peel the forwarded parameters off the end of the spine.
+    let mut prefix = body;
+    for p in params.iter().rev() {
+        let ExprKind::App(f, a) = &prefix.kind else {
+            return None;
+        };
+        if !matches!(&a.kind, ExprKind::Name(n) if n == p) {
+            return None;
+        }
+        prefix = f;
+    }
+    if params
+        .iter()
+        .any(|p| crate::lower::mentions_name(prefix, p))
+    {
+        return None;
+    }
+    match type_expr(&ctx.for_closure_body(c, Vec::new()), prefix).ok()? {
+        Ty::Builtin(partial) => Some((partial, params.len())),
+        _ => None,
+    }
+}
+
 /// The primitive a closure merely eta-expands, `|a| |b| p a b` with no
 /// captures, as a bundled module's `let f { p }` evaluates.
 fn eta_primitive(c: &TyClosure) -> Option<Builtin> {
@@ -2351,6 +3038,7 @@ fn type_math_unary(which: Builtin, arg: &Ty, span: Span) -> Result<Ty, Vec<TypeE
                 nonzero: facts.nonzero,
                 nonneg: true,
                 one: facts.one,
+                value: None,
             },
         ),
         (Builtin::Abs, _) => return real_only("an `int`, a `real`, or a quantity"),
@@ -2380,6 +3068,7 @@ fn type_math_unary(which: Builtin, arg: &Ty, span: Span) -> Result<Ty, Vec<TypeE
                 nonzero: false,
                 nonneg: true,
                 one: false,
+                value: None,
             },
         ),
         (Builtin::Ln, ColumnType::Real) => (
@@ -2410,6 +3099,7 @@ fn sqrt_facts(facts: Facts) -> Facts {
         nonzero: facts.nonzero && facts.nonneg,
         nonneg: true,
         one: facts.one,
+        value: None,
     }
 }
 
@@ -2435,6 +3125,7 @@ fn type_int_division(which: Builtin, a: &Ty, b: &Ty, span: Span) -> Result<Ty, V
             nonzero: false,
             nonneg: true,
             one: false,
+            value: None,
         }
     } else {
         Facts::NONE
@@ -2542,7 +3233,7 @@ fn apply_mapper(
         // at the call site, as `apply_closure` does for a module's body.  A
         // curried binding reaches here rather than through `apply_closure`
         // once its last argument goes to the primitive's bag slot.
-        if c.foreign {
+        if c.foreign() {
             for err in &mut errs {
                 err.span = span;
             }
@@ -2602,6 +3293,7 @@ fn type_fold(
             nonzero: m.nonzero && m.nonneg,
             nonneg: m.nonneg,
             one: false,
+            value: None,
         }
     } else {
         Facts::NONE
@@ -2788,6 +3480,12 @@ fn type_scan(
 /// changes the arrangement, not the obligation, since the dual of a total order
 /// is total (`Mensura.arrangeList` at `OrderDual`).
 fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<TypeError>> {
+    // A lexicographic key: each component obeys the scalar rules (ADR 0078).
+    if let Ty::Lex(parts) = key_ty {
+        return parts
+            .iter()
+            .try_for_each(|part| require_orderable_key(part, what, span));
+    }
     let inner = match key_ty {
         Ty::Desc(inner) => inner.as_ref(),
         other => other,
@@ -2830,13 +3528,11 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
             }
             Ok(())
         }
-        // A tuple key would order lexicographically (ADR 0031, Decision 7's
-        // tier 2), but a value tuple has no type yet, so say that rather than
-        // reporting a generic "unsupported" from the tuple itself.
+        // A record's labels carry no meaning in an order (ADR 0078).
         Ty::Record(_) => Err(vec![TypeError::new(
             format!(
-                "{what}'s order key must be a single orderable value; \
-                 lexicographic tuple keys are not yet supported"
+                "{what}'s order key must be an orderable value or a \
+                 sequence of them, as in `|r| (r.a, desc r.b)`, not a record"
             ),
             span,
         )]),
@@ -2862,16 +3558,17 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
 ///
 /// Two ways to discharge it:
 ///
-/// 1. **A grading.**  A projection key `|r| r.c` is injective on the fiber when
-///    `key + {c}` contains a grading (ADR 0024), because two rows of one fiber
-///    agreeing on `c` then agreed on a whole grading and are the same row.  This
-///    is `Mensura.keyInjOn_demote_tag`, and it makes the common window shape
-///    ceremony-free: a history keyed by `(entity, time)` and projected to
-///    `entity` carries the grading through `demote` unchanged.
-/// 2. **`assume { arranged }`**, for a computed key or an ungraded column: the
-///    claim ADR 0029 Decision 11 calls tier 3, admitted locally and visibly the
-///    way `assume { complete }` admits completeness (ADR 0017, whose block form
-///    was written to generalize this way).
+/// 1. **The row's identity, checked** (ADR 0078 decision 2).  The columns the
+///    key's components project (`r.c`, under `desc` or in a sequence), with
+///    the current key columns, contain a grading (ADR 0024), so two tied rows
+///    of one fiber agree on a whole grading and are the same row
+///    (`Mensura.keyInjOn_of_gradedOn`, generalizing
+///    `Mensura.keyInjOn_demote_tag`); or they cover every column, so two tied
+///    rows are equal rows (`Mensura.keyInjOn_of_covers`).  A computed
+///    component projects nothing and spoils nothing.
+/// 2. **`assume { arranged }`**, for an order no grading covers: the claim
+///    ADR 0029 Decision 11 calls tier 3, admitted locally and visibly the way
+///    `assume { complete }` admits completeness (ADR 0017).
 ///
 /// A `desc` marker is transparent: the dual of an injective key is injective.
 fn require_tie_free_key(
@@ -2889,27 +3586,29 @@ fn require_tie_free_key(
     if facts.assumed {
         return Ok(());
     }
-    match key_projection(key) {
-        Some(column) if facts.grades(&column) => Ok(()),
-        Some(column) => Err(vec![TypeError::new(
-            format!(
-                "{what}'s order key `{column}` may have ties, so the \
-                 arrangement is not determined: nothing says at most one row \
-                 per key shares it.  Order by a column projected out of the \
-                 key (`demote` carries that fact), or claim it with \
-                 `assume {{ arranged }}`"
-            ),
-            span,
-        )]),
-        None => Err(vec![TypeError::new(
-            format!(
-                "{what}'s order key is computed, so the checker cannot tell \
-                 whether it has ties; claim it with `assume {{ arranged }}` or \
-                 order by a column whose uniqueness is tracked"
-            ),
-            span,
-        )]),
+    let projected = key_projections(key);
+    if facts.tie_free(&projected) {
+        return Ok(());
     }
+    let order = if projected.is_empty() {
+        "is computed and may have ties".to_string()
+    } else {
+        let names: Vec<String> = projected.iter().map(|c| format!("`{c}`")).collect();
+        format!(
+            "on {} may have ties: nothing says at most one row per key \
+             shares {}",
+            names.join(", "),
+            if names.len() == 1 { "it" } else { "them" }
+        )
+    };
+    Err(vec![TypeError::new(
+        format!(
+            "{what}'s order key {order}, so the arrangement is not \
+             determined; {}",
+            tie_remedy(facts.identity_hint(&projected))
+        ),
+        span,
+    )])
 }
 
 /// `fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T`
@@ -2998,6 +3697,7 @@ fn type_map_ranked(
             nonneg: wf.nonneg,
             nonzero: wf.nonneg && wf.nonzero,
             one: false,
+            value: None,
         },
     );
     let result = apply_ranked_mapper(ctx, mapper, [below, through, element.clone()], span)?;
@@ -3212,50 +3912,67 @@ fn require_complete_fiber(
     )])
 }
 
-/// The column a key lambda projects, if it is a bare projection (`|r| r.c`,
-/// possibly under `desc`).  `None` for a computed key, whose injectivity is not
-/// a question the checker can answer.
-fn key_projection(key: &Ty) -> Option<String> {
-    let Ty::Fn(c) = key else {
-        return None;
-    };
-    projected_column(&c.body, &c.names)
+/// The columns a key lambda's components project (`|r| r.c`, possibly under
+/// `desc`, possibly in a sequence).  A computed component projects nothing,
+/// since its injectivity is not a question the checker can answer.
+fn key_projections(key: &Ty) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Ty::Fn(c) = key
+        && let [row] = &c.params[..]
+    {
+        projected_columns(&c.body, &row.name, &c.names, &mut out);
+    }
+    out
 }
 
-/// The column an order-key body projects, looking through `desc` and through a
-/// lambda applied to the row.
+/// The columns an order-key body projects, looking through `desc`, into the
+/// components of a sequence (ADR 0078), and through a lambda applied to the
+/// row.
 ///
-/// The second case is not an edge case: `series.lead` is defined as
+/// The last case is not an edge case: `series.lead` is defined as
 /// `|value| |key| prescan `:>` value (|r| desc (key r))`, so once the caller's
 /// key is substituted the body reads `desc ((|r| r.taken_at) r)`.  Refusing to
 /// look through that application would make `lead` permanently unprovable while
 /// `lag` at the same column is fine, which would be an artefact of how the
 /// library happens to be written rather than a fact about the data.
-fn projected_column(body: &Expr, env: &BTreeMap<String, Ty>) -> Option<String> {
+fn projected_columns(
+    body: &Expr,
+    row: &str,
+    env: &BTreeMap<String, Ty>,
+    out: &mut BTreeSet<String>,
+) {
+    let is_row = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n == row);
     match &body.kind {
         // `desc` is transparent: the dual of an injective key is injective.
         ExprKind::App(head, arg) if matches!(&head.kind, ExprKind::Name(n) if n == "desc") => {
-            projected_column(arg, env)
+            projected_columns(arg, row, env, out)
         }
-        ExprKind::App(head, _) => match &head.kind {
-            // A lambda applied to the row: its parameter is the row either way,
-            // so the projection is the same column.
+        ExprKind::Tuple(items) => {
+            for item in items {
+                projected_columns(item, row, env, out);
+            }
+        }
+        ExprKind::App(head, arg) if is_row(arg) => match &head.kind {
+            // A lambda applied to the row: its parameter is the row.
             ExprKind::Lambda { params, body, .. } if params.len() == 1 => {
-                projected_column(body, env)
+                projected_columns(body, &params[0].name, env, out)
             }
             // A *captured* function applied to the row.  This is the `lead`
             // case: the caller's key arrives in the closure's environment rather
             // than inlined in the body, so follow it there.
-            ExprKind::Name(n) => match env.get(n) {
-                Some(Ty::Fn(inner)) => projected_column(&inner.body, &inner.names),
-                _ => None,
-            },
-            _ => None,
+            ExprKind::Name(n) => {
+                if let Some(Ty::Fn(inner)) = env.get(n)
+                    && let [p] = &inner.params[..]
+                {
+                    projected_columns(&inner.body, &p.name, &inner.names, out);
+                }
+            }
+            _ => {}
         },
-        ExprKind::Member(base, field) if matches!(&base.kind, ExprKind::Name(_)) => {
-            Some(field.name.clone())
+        ExprKind::Member(base, field) if is_row(base) => {
+            out.insert(field.name.clone());
         }
-        _ => None,
+        _ => {}
     }
 }
 
@@ -3284,6 +4001,7 @@ fn ty_name(ty: &Ty) -> String {
         Ty::Rows(_) => "bag of rows".to_string(),
         Ty::Record(_) => "record".to_string(),
         Ty::Desc(inner) => format!("descending {}", ty_name(inner)),
+        Ty::Lex(_) => "order key".to_string(),
         Ty::Fn(_) | Ty::Builtin(_) => "function".to_string(),
     }
 }
@@ -3301,6 +4019,28 @@ fn ty_name(ty: &Ty) -> String {
 fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
     let span = arg.span;
     match type_expr(ctx, arg)? {
+        // `desc` of a sequence distributes, flipping each component
+        // (ADR 0078): the dual of a lexicographic order is the
+        // lexicographic order of the duals.
+        Ty::Lex(parts) => parts
+            .into_iter()
+            .map(|part| match part {
+                Ty::Desc(inner) => Ok(*inner),
+                Ty::Value { domain, opt, .. } if domain.is_orderable() => {
+                    Ok(Ty::Desc(Box::new(Ty::Value {
+                        domain,
+                        opt,
+                        facts: Facts::NONE,
+                    })))
+                }
+                Ty::Value { domain, .. } => Err(vec![not_orderable_desc(&domain, span)]),
+                other => Err(vec![TypeError::new(
+                    format!("`desc` orders a value, found {}", describe_ty(&other)),
+                    span,
+                )]),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Ty::Lex),
         Ty::Value { domain, opt, .. } if domain.is_orderable() => {
             Ok(Ty::Desc(Box::new(Ty::Value {
                 domain,
@@ -3308,16 +4048,7 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
                 facts: Facts::NONE,
             })))
         }
-        Ty::Value { domain, .. } => Err(vec![TypeError::new(
-            format!(
-                "`desc` orders an orderable domain (`int`, `real`, a \
-                 dimensioned real, `date`, `datetime`, `instant`, or an \
-                 ordered enum), found {}{}",
-                domain_name(&domain),
-                ordered_enum_hint(&domain)
-            ),
-            span,
-        )]),
+        Ty::Value { domain, .. } => Err(vec![not_orderable_desc(&domain, span)]),
         // The dual of the dual is the original order, so a double marker is
         // always a mistake rather than a no-op worth accepting silently.
         Ty::Desc(_) => Err(vec![TypeError::new(
@@ -3327,11 +4058,55 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
         )]),
         other => Err(vec![TypeError::new(
             format!(
-                "`desc` marks a single orderable value as descending, found {}",
+                "`desc` marks an orderable value or an order key `(a, b)` \
+                 as descending, found {}",
                 describe_ty(&other)
             ),
             span,
         )]),
+    }
+}
+
+fn not_orderable_desc(domain: &ColumnType, span: Span) -> TypeError {
+    TypeError::new(
+        format!(
+            "`desc` orders an orderable domain (`int`, `real`, a \
+             dimensioned real, `date`, `datetime`, `instant`, or an \
+             ordered enum), found {}{}",
+            domain_name(domain),
+            ordered_enum_hint(domain)
+        ),
+        span,
+    )
+}
+
+/// A parenthesized sequence `(a, desc b, ...)` (ADR 0078): a lexicographic
+/// order key.  Each component is a value or a `desc`-marked one, and a
+/// nested sequence flattens into its place, since lexicographic comparison
+/// is associative.  The order-key rules (orderable, total, valid) are the
+/// key site's, as they are for a scalar key.
+fn type_lex(ctx: &Context, items: &[Expr]) -> Result<Ty, Vec<TypeError>> {
+    let mut parts = Vec::new();
+    let mut errs = Vec::new();
+    for item in items {
+        match type_expr(ctx, item) {
+            Ok(Ty::Lex(inner)) => parts.extend(inner),
+            Ok(ty @ (Ty::Value { .. } | Ty::Desc(_))) => parts.push(ty),
+            Ok(other) => errs.push(TypeError::new(
+                format!(
+                    "a tuple is not a single value; `( ... )` is only an \
+                     order key, whose components are values, found {}",
+                    describe_ty(&other)
+                ),
+                item.span,
+            )),
+            Err(e) => errs.extend(e),
+        }
+    }
+    if errs.is_empty() {
+        Ok(Ty::Lex(parts))
+    } else {
+        Err(errs)
     }
 }
 
@@ -4060,8 +4835,13 @@ fn type_cast(
     } else {
         // `cast[real]` is exact on the values it converts, so it keeps the
         // sign (ADR 0056 decision 7); the identity keeps every fact.
-        let facts = if result_domain == ColumnType::Real || result_domain == domain {
+        let facts = if result_domain == domain {
             arg_facts
+        } else if result_domain == ColumnType::Real {
+            Facts {
+                value: None,
+                ..arg_facts
+            }
         } else {
             Facts::NONE
         };
@@ -4192,6 +4972,9 @@ fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
             rhs.span,
         )]);
     }
+    if !lo.may_be_missing() && !ctx.in_fn_body {
+        return Err(dead_discharge("??", "missing", lhs, rhs));
+    }
     // `??` leaves a failure failed (ADR 0056 decision 3): the left's `!`
     // stays, and the default's `!` arrives only where the default can.
     let opt = Optionality::new(
@@ -4221,6 +5004,9 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
             rhs.span,
         )]);
     }
+    if !lo.may_fail() && !ctx.in_fn_body {
+        return Err(dead_discharge("!!", "invalid", lhs, rhs));
+    }
     let opt = Optionality::new(
         lo.may_be_missing() || (lo.may_fail() && ro.may_be_missing()),
         lo.may_fail() && ro.may_fail(),
@@ -4230,6 +5016,16 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
         opt,
         facts: Facts::NONE,
     })
+}
+
+/// A discharge whose left side cannot be in the state it removes is an
+/// error (ADR 0077 decision 6), except in a function body checked per
+/// call, where one call may need the discharge and another not.
+fn dead_discharge(op: &str, state: &str, lhs: &Expr, rhs: &Expr) -> Vec<TypeError> {
+    vec![TypeError::new(
+        format!("`{op}` has nothing to remove: this value cannot be {state}"),
+        Span::new(lhs.span.start, rhs.span.end),
+    )]
 }
 
 /// The operands of a discharge, `??` or `!!`.  The default may be the
@@ -4312,7 +5108,9 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         nonzero: false,
         nonneg: op == BinOp::Add && lf.nonneg && rf.nonneg,
         one: false,
+        value: None,
     };
+    let (opt, facts) = folded(op, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt, facts });
     let duration = Dimension::base("time")
         .expect("time is a base dimension")
@@ -4454,8 +5252,10 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         nonzero: false,
         nonneg: same_expr(lhs, rhs) || (lf.nonneg && rf.nonneg),
         one: false,
+        value: None,
     }
     .or_one(lf.one && rf.one);
+    let (opt, facts) = folded(BinOp::Mul, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     match (ld.dimension(), rd.dimension()) {
         (Some(a), Some(b)) => Ok(Ty::Value {
             domain: (a * b).applied(),
@@ -4517,15 +5317,19 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
     };
     // A divisor not known non-zero makes the quotient `real!`
     // (ADR 0056 decision 6).
+    let opt = join_opt(lo, ro).join(Optionality::new(false, !rf.nonzero));
+    let facts = Facts {
+        nonzero: false,
+        nonneg: lf.nonneg && rf.nonneg,
+        one: false,
+        value: None,
+    }
+    .or_one(lf.one && rf.one);
+    let (opt, facts) = folded(BinOp::Div, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     Ok(Ty::Value {
         domain: (a / b).applied(),
-        opt: join_opt(lo, ro).join(Optionality::new(false, !rf.nonzero)),
-        facts: Facts {
-            nonzero: false,
-            nonneg: lf.nonneg && rf.nonneg,
-            one: false,
-        }
-        .or_one(lf.one && rf.one),
+        opt,
+        facts,
     })
 }
 
@@ -4553,6 +5357,7 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         nonzero: false,
         nonneg: lf.nonneg,
         one: false,
+        value: None,
     }
     .or_one(lf.one && int_literal(rhs).is_some());
     if let ColumnType::Quantity(dim) = ld {
@@ -4571,13 +5376,19 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         };
         // A negative integer exponent divides: the base must be non-zero
         // (ADR 0056 decision 6).
+        let opt = lo.join(Optionality::new(false, n < 0 && !lf.nonzero));
+        let exponent = (
+            Optionality::Total,
+            Facts::of_known(Known::Int(i64::from(n))),
+        );
+        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, exponent).unwrap_or((opt, facts));
         return Ok(Ty::Value {
             domain: dim.pow(n).applied(),
-            opt: lo.join(Optionality::new(false, n < 0 && !lf.nonzero)),
+            opt,
             facts,
         });
     }
-    let rd = operand_domain(
+    let rd = operand_value(
         ctx,
         rhs,
         ColumnType::is_numeric,
@@ -4585,7 +5396,7 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let Some((rd, ro)) = rd else {
+    let Some((rd, ro, rf)) = rd else {
         return Err(errs);
     };
     if ld == rd {
@@ -4593,9 +5404,11 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         // unless the exponent is a non-negative literal (decision 6).
         // `int ^ int` keeps its rule: a negative exponent is an error.
         let fails = ld != ColumnType::Int && !(lf.nonneg && (lf.nonzero || nonneg_literal(rhs)));
+        let opt = join_opt(lo, ro).join(Optionality::new(false, fails));
+        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
         Ok(Ty::Value {
             domain: ld,
-            opt: join_opt(lo, ro).join(Optionality::new(false, fails)),
+            opt,
             facts,
         })
     } else {
@@ -4608,6 +5421,27 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
             lhs.span,
         )])
     }
+}
+
+/// An operation on two closed operands has the facts of the value it
+/// folds to, and cannot fail where folding succeeds (ADR 0077 decision 3).
+/// `None` where an operand is not a total known value or folding fails;
+/// the operation is then typed by the rules of ADR 0056 decision 7.  The
+/// folding is the const evaluator's own, so the value is the one a row
+/// computes.
+fn folded(
+    op: BinOp,
+    lhs: &Expr,
+    (lo, lf): (Optionality, Facts),
+    rhs: &Expr,
+    (ro, rf): (Optionality, Facts),
+) -> Option<(Optionality, Facts)> {
+    if lo != Optionality::Total || ro != Optionality::Total {
+        return None;
+    }
+    let (a, b) = (lf.value?.to_const(), rf.value?.to_const());
+    let v = crate::consts::fold_binary(op, lhs, a, rhs, b)?;
+    Some((Optionality::Total, Facts::of_known(Known::of_const(&v)?)))
 }
 
 /// Whether `e` is a numeric literal that is not negative.
@@ -4678,7 +5512,7 @@ fn adapt_result_literal(
         return Ok(());
     }
     let as_real = real_backed(other);
-    if ctx.foreign {
+    if ctx.scope.is_some() {
         // A bundled body is never rewritten, so it spells its reals.
         if as_real {
             return Err(vec![TypeError::new(
@@ -4943,7 +5777,7 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
     match op {
         UnOp::Neg => {
             let mut errs = Vec::new();
-            let d = operand_domain(
+            let d = operand_value(
                 ctx,
                 operand,
                 ColumnType::is_numeric,
@@ -4952,11 +5786,19 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 &mut errs,
             );
             match d {
-                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value {
-                    domain,
-                    opt,
-                    facts: Facts::NONE,
-                }),
+                Some((domain, opt, facts)) if errs.is_empty() => {
+                    // A negated constant folds (ADR 0077 decision 3).
+                    let known = facts
+                        .value
+                        .filter(|_| opt == Optionality::Total)
+                        .and_then(|k| crate::consts::fold_neg(k.to_const()))
+                        .and_then(|v| Known::of_const(&v));
+                    Ok(Ty::Value {
+                        domain,
+                        opt,
+                        facts: known.map_or(Facts::NONE, Facts::of_known),
+                    })
+                }
                 _ => Err(errs),
             }
         }
@@ -5327,6 +6169,15 @@ fn as_value(ty: &Ty, what: &str, span: Span) -> Result<(ColumnType, Optionality)
             ),
             span,
         )]),
+        // ADR 0078: a sequence is an order key, not a value tuple.
+        Ty::Lex(_) => Err(vec![TypeError::new(
+            format!(
+                "{what} expects a value, found a tuple; a tuple is not a \
+                 single value, and `(a, b)` is only an order key, as in \
+                 `|r| (r.a, r.b)` or `last (a, b)`"
+            ),
+            span,
+        )]),
         Ty::Fn(_) | Ty::Builtin(_) => Err(vec![TypeError::new(
             format!("{what} expects a value, found a function (apply it)"),
             span,
@@ -5445,6 +6296,7 @@ fn describe_ty(ty: &Ty) -> String {
         Ty::Rows(_) => "a bag of rows".to_string(),
         Ty::Record(_) => "a record".to_string(),
         Ty::Desc(inner) => format!("a descending {}", ty_name(inner)),
+        Ty::Lex(_) => "an order key `( ... )`".to_string(),
         Ty::Fn(_) | Ty::Builtin(_) => "a function".to_string(),
     }
 }
@@ -5609,12 +6461,7 @@ mod tests {
                 .expect("bundled")
                 .as_ref()
                 .expect("resolves cleanly");
-            let members = env
-                .values
-                .iter()
-                .filter_map(|(n, v)| Some((n.clone(), v.ty()?.from_module())))
-                .collect();
-            ambient.insert(name.to_string(), Ty::Record(members));
+            ambient.insert(name.to_string(), env.record());
         }
         // The declaration of `r.status`'s enum, as the resolver records it.
         ambient.insert(
@@ -5700,7 +6547,7 @@ mod tests {
     fn coalesce_discharges_optionality() {
         // ADR 0039 decision 2: `??` is the exit from optionality.  A total
         // default makes the result total; an optional default keeps the
-        // chain optional; a total left operand is legal.
+        // chain optional.
         let ctx = row_ctx();
         assert_eq!(ty_of(&ctx, "r.peak ?? 0.0"), Ok(total(ColumnType::Real)));
         assert_eq!(
@@ -5723,13 +6570,9 @@ mod tests {
             ty_of(&ctx, "r.note ?? \"unnamed\""),
             Ok(total(ColumnType::Text))
         );
-        assert_eq!(
-            ty_of(&ctx, "r.temperature ?? 0.0"),
-            Ok(total(ColumnType::Real))
-        );
         // A parenthesized comparison discharges to a total boolean.
         assert_eq!(
-            ty_of(&ctx, "(r.temperature > 1.0) ?? true"),
+            ty_of(&ctx, "(r.peak > 1.0) ?? true"),
             Ok(total(ColumnType::Bool))
         );
     }
@@ -6118,12 +6961,97 @@ mod tests {
             assert_eq!(markers(&ctx, src), (ColumnType::Real, want), "{src}");
         }
         // Missing values are never skipped: the fold inside rejects an
-        // optional bag, and the diagnostic lands on the call, not inside
+        // optional bag, and the diagnostic lands on the argument, not inside
         // the module's source.
         let src = "stats.std_samp b.peak";
         let errs = ty_of(&ctx, src).expect_err("an optional bag");
-        assert!(errs.iter().any(|e| e.message.contains("total")), "{errs:?}");
-        assert!(errs.iter().all(|e| e.span.end <= src.len()), "{errs:?}");
+        assert!(errs.iter().any(|e| e.message.contains("`??`")), "{errs:?}");
+        assert!(
+            errs.iter().all(|e| e.span.slice(src) == "b.peak"),
+            "{errs:?}"
+        );
+    }
+
+    // ADR 0075 decision 6: a call to a module function fails at the
+    // argument that causes it, in terms of what the function requires, and
+    // names nothing inside the body.
+    #[test]
+    fn a_module_call_reports_its_requirement_at_the_argument() {
+        for (ctx, src, needles, at) in [
+            (
+                row_ctx(),
+                "calendar.weekday r.temperature",
+                &["`calendar.weekday` takes `date`", "found `real`"][..],
+                "r.temperature",
+            ),
+            (
+                row_ctx(),
+                "calendar.weekday (if r.size > 1 then r.at else missing)",
+                &["takes `date`", "found `date?`", "`??`"],
+                "if r.size > 1 then r.at else missing",
+            ),
+            (
+                row_ctx(),
+                "math.close_abs 0.1 r.temperature r.note",
+                &["`math.close_abs` takes `real`", "found `text?`"],
+                "r.note",
+            ),
+            // A function that forwards to a primitive keeps the primitive's
+            // own rule, at the argument.
+            (
+                row_ctx(),
+                "calendar.month r.size",
+                &["`calendar.month` takes `date`"],
+                "r.size",
+            ),
+            (
+                bag_ctx(),
+                "stats.var_pop b.size",
+                &["`stats.var_pop` takes a bag of `real`", "cast[real]"],
+                "b.size",
+            ),
+            (
+                bag_ctx(),
+                "stats.quantile \"q\" b.temperature",
+                &["`stats.quantile` takes `real`", "found `text`"],
+                "\"q\"",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter()
+                    .any(|e| needles.iter().all(|n| e.message.contains(n))),
+                "{needles:?} not found for `{src}`: {errs:?}"
+            );
+            for e in &errs {
+                assert_eq!(e.span.slice(src), at, "`{src}`: {}", e.message);
+                assert!(!e.message.contains("__"), "`{src}`: {}", e.message);
+            }
+        }
+    }
+
+    // ADR 0075 decision 3: an importer sees the exports only.
+    #[test]
+    fn a_private_module_binding_is_not_a_member() {
+        let ctx = bag_ctx();
+        for (src, needle) in [
+            ("stats.n b.temperature", "`n` is not exported by `stats`"),
+            ("stats.meen b.temperature", "did you mean `mean`"),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
+    // ADR 0075 decision 4: a primitive is in its own module's scope only.
+    #[test]
+    fn primitives_leave_the_initial_environment() {
+        assert!(intrinsics().keys().all(|n| !mensura_syntax::is_reserved(n)));
+        let math = primitives_of("math");
+        assert!(math.contains_key("__sqrt") && !math.contains_key("__month"));
     }
 
     #[test]
@@ -6635,6 +7563,58 @@ mod tests {
         );
     }
 
+    /// A sequence key (ADR 0078) is compared component by component, each
+    /// under the scalar rules, and is tie-free when its projected columns
+    /// with the key reach a grading: the union, not any one component.
+    #[test]
+    fn a_lexicographic_key_is_checked_by_its_components() {
+        let ctx = bag_ctx_graded_by(&[&["machine", "at"]]);
+        for src in [
+            "scan `+` (|r| r.temperature) (|r| (r.temperature, r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| (r.temperature, desc r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| desc (r.temperature, desc r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| ((r.size, r.temperature), r.at)) b",
+            // A computed component projects nothing and spoils nothing.
+            "fold_by `:>` (|r| r.temperature) (|r| (r.size + 1, r.at)) b",
+            "map_ranked (|_| 1) (|below| |_| |_| below) (|r| (r.size, desc r.temperature)) b",
+        ] {
+            assert!(ty_of(&ctx, src).is_ok(), "{src}: {:?}", ty_of(&ctx, src));
+        }
+        for (src, needle) in [
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.size)) b",
+                "may have ties",
+            ),
+            // The remedy names the column that completes the grading.
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.size)) b",
+                "here `at`",
+            ),
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.peak)) b",
+                "no position in the order",
+            ),
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.at, r.status)) b",
+                "orderable domain",
+            ),
+            ("desc (1, \"x\")", "orderable domain"),
+            // A key is not a value: it is neither mapped nor computed with.
+            ("map (|r| (r.temperature, r.at)) b", "must produce a value"),
+            ("fold `+` (|r| (r.size, r.size)) b", "must produce a value"),
+            (
+                "fold `+` (|r| r.size + (r.size, r.size)) b",
+                "a tuple is not a single value",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {errs:?}"
+            );
+        }
+    }
+
     #[test]
     fn an_ungraded_or_computed_order_key_is_rejected() {
         let ctx = bag_ctx_graded_by(&[]);
@@ -6747,11 +7727,9 @@ mod tests {
                 err.message
             );
         }
-        // The note still names the binding the demand arrived through.
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("while applying `series.running_max` here")
-        }));
+        // A binding that forwards to `scan` is checked as that `scan` call,
+        // in the program's file.
+        assert_eq!(errs[0].span.slice(src), "series.running_max", "{errs:?}");
     }
 
     #[test]
@@ -6964,8 +7942,6 @@ mod tests {
             (format!("({both} ?? 0) !! 0"), (Int, "")),
             (format!("({both} !! 0) ?? 0"), (Int, "")),
             ("r.peak ?? invalid".to_string(), (Real, "!")),
-            // A discharge of a value without the marker is legal.
-            ("r.size !! 0".to_string(), (Int, "")),
             // Decision 4: the tests are total and do not narrow.
             (format!("({both}) is invalid"), (Bool, "")),
             (format!("({both}) is missing"), (Bool, "")),
@@ -7001,9 +7977,15 @@ mod tests {
             (&row, format!("1.0 / {t}"), "!"),
             (&row, format!("{t} / 2.0"), ""),
             (&row, format!("{t} / 0.0"), "!"),
-            (&row, format!("{t} / (0.0 - 2.0)"), "!"),
+            // A closed divisor has the facts of its folded value
+            // (ADR 0077 decision 3).
+            (&row, format!("{t} / (0.0 - 2.0)"), ""),
+            (&row, format!("{t} / -2.0"), ""),
+            (&row, format!("{t} / (2.0 - 2.0)"), "!"),
             (&row, format!("{t} / cast[real] 3"), ""),
-            (&row, format!("{t} / (2.0 * 3.0)"), "!"),
+            (&row, format!("{t} / (2.0 * 3.0)"), ""),
+            (&row, format!("{t} / (1e-200 * 1e-200)"), "!"),
+            (&row, "(0.0 - 4.0) ^ 0.5".to_string(), "!"),
             (&row, format!("({t} / 2.0) / ({t} - {t})"), "!"),
             // A count and a `+` fold of positives are non-zero.
             (&bag, "1.0 / cast[real] #b".to_string(), ""),
@@ -7052,7 +8034,9 @@ mod tests {
             ("1.0 / second ^ 2", ""),
             ("1.0 / (meter * second) ^ -2", ""),
             ("1.0 / (meter / second)", ""),
-            ("1.0 / (2.0 * second)", "!"),
+            ("1.0 / (2.0 * second)", ""),
+            ("1.0 / (60.0 * second)", ""),
+            ("1.0 / (second - second)", "!"),
             ("1.0 / (1.0 * second)", ""),
             ("(r.kelvin_reading - r.kelvin_reading) ^ -1", "!"),
             ("r.kelvin_reading ^ 2", ""),
@@ -7291,9 +8275,28 @@ mod tests {
                 "if not (r.peak is missing) and r.flag then 0.0 else r.peak",
                 (Real, "?"),
             ),
-            // `??` carries no fact.
+            // `?? false` makes its true branch see every path present
+            // (ADR 0077 decision 5); its false branch learns nothing.
             (
                 "if (r.peak > 0.0) ?? false then r.peak else 0.0",
+                (Real, ""),
+            ),
+            (
+                "if (r.peak > 0.0) ?? false then 0.0 else r.peak",
+                (Real, "?"),
+            ),
+            ("if (r.peak > 0.0) ?? true then 0.0 else r.peak", (Real, "")),
+            (
+                "if (r.peak > 0.0) ?? true then r.peak else 0.0",
+                (Real, "?"),
+            ),
+            (
+                "if (r.peak + 1.0 > 0.0 and r.flag) ?? false then r.peak else 0.0",
+                (Real, ""),
+            ),
+            // A discharge inside the condition hides its operand.
+            (
+                "if ((r.peak ?? r.peak) > 0.0) ?? false then r.peak else 0.0",
                 (Real, "?"),
             ),
             // A computed expression has no path to narrow.
@@ -7316,6 +8319,108 @@ mod tests {
             "if r.peak is missing then 0 else if r.peak > 1.0 then 1 else 2",
         )
         .expect("narrowed comparison is a total condition");
+    }
+
+    // ADR 0077.  `r.temperature` is a `real` with no facts, `r.size` an
+    // `int`, `r.peak` a `real?`.
+
+    #[test]
+    fn a_comparison_guard_gives_its_branches_sign_facts() {
+        let ctx = row_ctx();
+        let t = "r.temperature";
+        for (src, want) in [
+            // Decision 1: each row, read in either operand order.
+            (format!("if {t} > 0.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if 0.0 < {t} then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} > 0.0 then {t} ^ 0.5 else 0.0"), ""),
+            (format!("if {t} >= 0.0 then 1.0 / {t} else 0.0"), "!"),
+            (format!("if {t} >= 0.0 then math.sqrt {t} else 0.0"), ""),
+            (format!("if {t} >= 1.0 then math.ln {t} else 0.0"), ""),
+            (format!("if {t} < 0.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} <= -1.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} <= 0.0 then 1.0 / {t} else 0.0"), "!"),
+            (format!("if {t} < 2.0 then 1.0 / {t} else 0.0"), "!"),
+            // Where a comparison is false, its converse holds.
+            (format!("if {t} < 0.0 then 0.0 else math.sqrt {t}"), ""),
+            (format!("if {t} <= 0.0 then 0.0 else 1.0 / {t}"), ""),
+            (format!("if {t} >= 0.0 then 0.0 else 1.0 / {t}"), ""),
+            (format!("if {t} > 0.0 then 0.0 else 1.0 / {t}"), "!"),
+            // `int` equality.
+            ("if r.size != 0 then 1.0 / r.size else 0.0".to_string(), ""),
+            ("if r.size == 0 then 0.0 else 1.0 / r.size".to_string(), ""),
+            ("if r.size == 2 then 1.0 / r.size else 0.0".to_string(), ""),
+            ("if r.size == 0 then 1.0 / r.size else 0.0".to_string(), "!"),
+            // Decision 2: connectives, and the facts both sides share.
+            (
+                format!("if {t} < 0.0 or {t} > 0.0 then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if {t} > 0.0 or r.flag then 1.0 / {t} else 0.0"),
+                "!",
+            ),
+            (
+                format!("if r.flag and {t} > 0.0 then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if not ({t} <= 0.0 or r.flag) then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if {t} >= 1.0 and r.flag then 0.0 else 1.0 / {t}"),
+                "!",
+            ),
+            // A fact stays in its branch: a binding made before the guard
+            // keeps its type, one made inside sees the fact, and a computed
+            // expression is not a path.
+            (
+                format!("{{ let inv = 1.0 / {t}; if {t} > 0.0 then inv else 0.0 }}"),
+                "!",
+            ),
+            (
+                format!("if {t} > 0.0 then {{ let inv = 1.0 / {t}; inv }} else 0.0"),
+                "",
+            ),
+            (
+                format!("{{ let d = {t} - 1.0; if d > 0.0 then 1.0 / d else 0.0 }}"),
+                "",
+            ),
+            (
+                format!("if {t} - 1.0 > 0.0 then 1.0 / ({t} - 1.0) else 0.0"),
+                "!",
+            ),
+            // Decision 4: a narrowed path, then a guard on its value.
+            (
+                "if r.peak is missing then 0.0 \
+                 else if r.peak > 0.0 then 1.0 / r.peak else 0.0"
+                    .to_string(),
+                "",
+            ),
+            // Decision 5: a defaulted condition.
+            (
+                "if (r.peak > 0.0) ?? false then 1.0 / r.peak else 0.0".to_string(),
+                "",
+            ),
+            (
+                "if (r.peak <= 0.0) ?? true then 0.0 else 1.0 / r.peak".to_string(),
+                "",
+            ),
+            // A dimensioned path against a dimensioned zero.
+            (
+                "if r.kelvin_reading > 0.0 * kelvin then 1.0 / r.kelvin_reading \
+                 else 1.0 / kelvin"
+                    .to_string(),
+                "",
+            ),
+        ] {
+            assert_eq!(markers(&ctx, &src).1, want, "{src}");
+        }
+        // `math.div` and `math.mod` take the same facts on an `int`.
+        assert_eq!(
+            markers(&ctx, "if r.size > 0 then math.mod 7 r.size else 0"),
+            (ColumnType::Int, "")
+        );
     }
 
     #[test]
@@ -7355,6 +8460,47 @@ mod tests {
             (&row, format!("{failing} !! 0.0"), "same type"),
             (&row, format!("{failing} !! invalid"), "discharges nothing"),
             (&row, "r.peak ?? missing".to_string(), "discharges nothing"),
+            // ADR 0077 decision 2: `and` is strict, so its right side
+            // gets no fact from its left.
+            (
+                &row,
+                "if r.temperature > 0.0 and 1.0 / r.temperature > 1.0 then 1 else 0".to_string(),
+                "`!! true` or `!! false`",
+            ),
+            // ADR 0077 decision 6: a discharge with nothing to remove.
+            (
+                &row,
+                "r.size !! 0".to_string(),
+                "`!!` has nothing to remove",
+            ),
+            (
+                &row,
+                "r.size ?? 0".to_string(),
+                "`??` has nothing to remove",
+            ),
+            (&row, "r.peak !! missing".to_string(), "cannot be invalid"),
+            (
+                &row,
+                "(r.size > 0) ?? false".to_string(),
+                "cannot be missing",
+            ),
+            // A lambda is checked where it is written, even when a module
+            // function applies it.
+            (
+                &bag,
+                "bag.count_if (|v| v ?? false) b.flag".to_string(),
+                "`??` has nothing to remove",
+            ),
+            (
+                &row,
+                "if r.temperature > 0.0 then 1.0 / r.temperature !! 0.0 else 0.0".to_string(),
+                "`!!` has nothing to remove",
+            ),
+            (
+                &row,
+                "if r.peak is missing then 0.0 else r.peak ?? 0.0".to_string(),
+                "`??` has nothing to remove",
+            ),
             // Decision 9: a literal needs a position that types it.
             (&row, "invalid".to_string(), "has no type here"),
             (&row, "missing + 1".to_string(), "has no type here"),

@@ -396,15 +396,14 @@ Output: windowed, incrementally refreshed views over device streams.
 - The temporal and dependency typing rules, and temporal referential integrity
   (the "outlives" constraint), extending `docs/language/08-lineage.md`.
 
-  The tie model's **tier 1 and tier 3 are enforced**: a scan demands a
-  tie-free order key, discharged from a grading where the shape allows it (a
-  key projected out of the key, ADR 0024's fact surviving `demote`) and by
+  The tie model's **three tiers are enforced**: a scan demands a tie-free
+  order key, discharged from a grading where the shape allows it (a key
+  projected out of the key, ADR 0024's fact surviving `demote`) and by
   `assume { arranged }` otherwise, the way a reducing `map_bags` demands
-  completeness.  One gap is recorded rather than closed: lexicographic
-  **tuple keys** (tier 2) need a value-tuple type the checker does not have,
-  and adding one collides with ADR 0030 Decision 2's tupled-lambda
-  convention; scalar keys cover the whole shipped vocabulary, and when tier 2
-  lands the grading lookup must extend to a tuple's whole component set.
+  completeness.  Tier 2 is the lexicographic order key `(a, desc b)` of
+  ADR 0078, a checker-internal key rather than a value tuple, so ADR 0030
+  Decision 2's tupled-lambda convention is untouched; the grading lookup
+  extends to the union of its projected columns, or to every column.
 
 ## M6 - ML strategies and validation
 
