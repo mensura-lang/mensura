@@ -1,9 +1,9 @@
-# 0079: `invalid` may carry a reason; a surely invalid call is an error
+# 0079: `invalid` carries a reason; a surely invalid call is an error
 
 ## Status
 
 Proposed.  Amends `0056-failure-marker.md` decision 9: the `invalid`
-literal may carry a reason, `invalid "msg"`.  Builds on
+literal carries a required reason, `invalid "msg"`.  Builds on
 `0075-module-scope-and-exports.md` (private module helpers, call errors
 reported at the argument) and `0077-guards-discharge-failure.md` (the
 folding of closed expressions, decision 3), both Proposed; this ADR
@@ -38,27 +38,40 @@ need, and a library hook for one function would not serve the next.
 
 ## Decision
 
-### 1.  `invalid "msg"`: a reason, fixed at compile time
+### 1.  `invalid "msg"`: the reason is required
 
-`invalid` may be followed by a string literal, its **reason**:
+In value position, `invalid` is followed by a string literal, its
+**reason**:
 
 ```mensura
 if r.age >= 0 then r.age else invalid "an age is never negative"
 ```
 
-The reason is a string literal only: no expression, no const, no
-interpolation.  The message is then fixed at compile time and can be
-shown as written.  A reasoned `invalid` types exactly as a plain one
-(ADR 0056 decision 9), and evaluates to the same failed value.  Plain
-`invalid` stays.  The discharges ADR 0056 rejects as doing nothing,
-`x !! invalid`, stay rejected with a reason.
+A bare `invalid` used as a value is a compile error that asks for a
+reason.  The reason is a string literal only: no expression, no const,
+no interpolation, so the message is fixed at compile time and can be
+shown as written.  `invalid "msg"` types as `invalid` did (ADR 0056
+decision 9) and evaluates to the failed value.
 
-Today `invalid` followed by a string is an error, so the form takes no
-accepted program away, and the parser decides it with one token of
-lookahead.  To pass a plain `invalid` and then a text as two arguments,
-the first is parenthesized, `(invalid)`.
+In the state test, `x is invalid`, no string follows.  The position
+decides which form is meant, so the grammar stays LL(1) with no special
+case.  The discharge ADR 0056 rejects as doing nothing, `x !! invalid
+"msg"`, stays rejected.
 
-### 2.  Folding decides booleans
+### 2.  Built-in failures carry built-in reasons
+
+Division by zero, a failed cast, a statistic over too few values, and
+every other failure the language or a bundled module produces carry a
+reason of their own.  So every invalid value has an explanation: none
+is "cause unknown", now at compile time and later in run-time
+diagnostics.
+
+`missing` takes no reason.  An absent value is not an error: it states
+that nothing was recorded, and needs no explanation for that to be
+true.  An invalid value states that a computation broke a rule, and
+the rule is the explanation.
+
+### 3.  Folding decides booleans
 
 ADR 0077 decision 3 folds an expression built from literals, top-level
 consts, units, and operators on them.  This decision adds the boolean
@@ -69,7 +82,7 @@ decide an unknown one.  The assumption is ADR 0077's: the value the
 checker folds is the value evaluation computes, so a comparison of
 folded values (which does not round) has the result evaluation has.
 
-### 3.  An `if` whose condition folds takes its branch
+### 4.  An `if` whose condition folds takes its branch
 
 Where the condition of an `if` folds, the `if` has the type of the
 branch it takes.  If that branch has a `!` and the other does not, the
@@ -79,41 +92,38 @@ the `if` is typed as today.
 
 This is what makes a domain rule free on the calls that satisfy it.
 
-### 4.  A call that is surely invalid with a reason is a compile error
+### 5.  A surely invalid call is a compile error
 
 Every call is checked by substituting its arguments into the body (ADR
-0030 decision 4).  If, at a call, folding decides that the value is a
-reasoned `invalid`, the call is a compile error whose message is the
-reason.  It is reported where ADR 0075 decision 6 reports a call error:
-at the argument whose value decided it, phrased for the function the
-user called, never inside the body or naming a private helper.  When no
-single argument decided it, the error is at the call.  An expression
-written directly in a view, not reached through a call, is reported at
-the condition.
+0030 decision 4).  If, at a call, folding decides that the value is
+invalid, the call is a compile error whose message is the reason,
+written or built-in.  It is reported where ADR 0075 decision 6 reports
+a call error: at the argument whose value decided it, phrased for the
+function the user called, never inside the body or naming a private
+helper.  When no single argument decided it, the error is at the call.
+An expression written directly in a view, not reached through a call,
+is reported at the condition or the failing operation.
 
-A plain `invalid` that folding reaches stays a `T!` value: the author
-gave no rule to report, and a failure that is a value (ADR 0056) is not
-promoted to an error behind the author's back.  A top-level const that
-folds to a reasoned `invalid` is the const failure ADR 0056 decision 5
-already rejects, now with the reason as its message.
-
-So the outcomes at a call are three:
+A top-level const that folds to an invalid value is the const failure
+ADR 0056 decision 5 already rejects, now with the reason as its
+message.  So the outcomes at a call are three:
 
 | Folding of the deciding condition | Result |
 |---|---|
 | selects the value branch | the value branch's type, plain if it is |
-| selects a reasoned `invalid` | compile error, the reason, at the argument |
+| selects an invalid value | compile error, the reason, at the argument |
 | does not fold | `T!`, as today |
 
-### 5.  Reasons are compile-time only
+### 6.  Reasons are compile-time only, for now
 
 A failed value at run time carries no reason.  ADR 0056 decision 1 (a
 failure carries no payload) and its alternative 4 stand for values: the
-reason belongs to the source text of the literal, and the checker reads
-it there.  Carrying a reason into run-time diagnostics or storage is a
-separate decision (see "Future work").
+reason belongs to the source text, and the checker reads it there.
+Carrying reasons into run-time diagnostics or storage is a separate
+decision (see "Future work"); decision 2 ensures that, when it comes,
+every failure has one.
 
-### 6.  The worked example: `stats.quantile`
+### 7.  The worked example: `stats.quantile`
 
 The `stats` module gains a private helper (ADR 0075 decision 3), and
 both quantiles wrap their unchanged bodies in it:
@@ -141,21 +151,21 @@ a positive total".  The results:
 The clamping goes, with the sentence documenting it in the module
 source and the book, and the runtime tests that pin it.  `fraction`
 also shows that a checked precondition (the built-in `ensure` of
-alternative 2) needs no primitive: it is a two-line function.
+alternative 6) needs no primitive: it is a two-line function.
 
 ## Formal backing
 
-Decision 2 extends a premise ADR 0077 already makes, and decision 4
-needs that a reasoned `invalid` is an ordinary failure.  One small
-statement covers both:
+Decision 3 extends a premise ADR 0077 already makes, and decision 5
+needs that `invalid "msg"` is an ordinary failure.  One small statement
+covers both:
 
 > **Boolean folding.**  For the boolean operators (comparisons, `and`,
 > `or`, `not`), if every operand folds to the value it evaluates to,
-> the expression folds to the value it evaluates to.  A reasoned
-> `invalid` evaluates to the failed value, as `invalid` does.
+> the expression folds to the value it evaluates to.  `invalid "msg"`
+> evaluates to the failed value, whatever its reason.
 
 With ADR 0059's `narrowIf_eq` (the branch taken is the branch typed),
-decision 3 follows.  No table rule or qualifier changes.
+decision 4 follows.  No table rule or qualifier changes.
 
 ## Consequences
 
@@ -163,25 +173,37 @@ decision 3 follows.  No table rule or qualifier changes.
   its message, and every literal misuse is a compile error at the
   user's argument.  Calls that satisfy it pay nothing.
 - `stats.quantile` rejects `90.0` and no longer clamps a computed `p`.
-- One new error can come from folding, and only where an author wrote
-  a reason.  Folding failures elsewhere stay silent, as ADR 0077
-  decision 3 says.
+- Every failure has a reason, so a program that surely fails is
+  rejected with an explanation, never with a bare "invalid".
+- Every bare `invalid` used as a value in the bundled modules, the
+  corpus, `docs/examples`, and the book gains a reason at
+  implementation.  A one-time cleanup: nothing is in production.
 
 ## Alternatives considered
 
-1. **A `require c else "msg"` or `assert c else "msg"` statement.**
+1. **`fail "msg"`.**  Suggests aborting the run, while the result is an
+   ordinary `T!` per row.
+2. **`error "msg"` or `reject "msg"`.**  The same objection as `fail`.
+3. **`undefined "msg"`.**  A second name for the state `invalid`
+   already names, in `T!` and `is invalid`.
+4. **`invalid because "msg"`.**  Wordy, for something every failing
+   library function writes.
+5. **An optional reason.**  Keeps a parse edge case (`invalid` then a
+   string argument) and splits failures into reasoned and plain, with
+   only the first reported when folding reaches it.
+6. **A built-in `ensure c "msg" e`.**  Pure sugar over this decision,
+   and writable as a library helper (`fraction` is one).
+7. **A `require c else "msg"` or `assert c else "msg"` statement.**
    Statement-only: it does not compose as an expression, so it cannot
    sit in a branch or a helper.  `assert` also stays reserved, with no
    accepted use (ADR 0063).
-2. **A built-in `ensure c "msg" e`.**  Pure sugar over this decision,
-   and writable as a library helper (`fraction` is one).
-3. **An infix `e ensuring c else "msg"`.**  A new precedence level for
+8. **An infix `e ensuring c else "msg"`.**  A new precedence level for
    no added power.
-4. **A special case keyed on `stats.quantile`.**  A one-off hook that
+9. **A special case keyed on `stats.quantile`.**  A one-off hook that
    serves no other function.
-5. **A dedicated `[0, 1]` range fact and a primitive to check it.**
-   Hard-wired to one range, and less general than folding the rule the
-   author wrote.
+10. **A dedicated `[0, 1]` range fact and a primitive to check it.**
+    Hard-wired to one range, and less general than folding the rule the
+    author wrote.
 
 ## Future work
 
