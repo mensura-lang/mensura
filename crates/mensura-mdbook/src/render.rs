@@ -22,9 +22,15 @@ pub fn rewrite_markdown(content: &str) -> Result<String, Vec<String>> {
     let lines: Vec<&str> = content.split('\n').collect();
     let mut out: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+    let mut in_other_fence = false;
     let mut i = 0;
     while i < lines.len() {
-        let Some(modifiers) = mensura_fence(lines[i]) else {
+        let Some(modifiers) = mensura_fence(lines[i]).filter(|_| !in_other_fence) else {
+            if lines[i].trim_start().starts_with("```") {
+                in_other_fence = !in_other_fence;
+            } else if !in_other_fence && lines[i].contains("\\|") {
+                errors.push(escaped_pipe(lines[i]));
+            }
             out.push(lines[i].to_string());
             i += 1;
             continue;
@@ -53,6 +59,18 @@ pub fn rewrite_markdown(content: &str) -> Result<String, Vec<String>> {
     } else {
         Err(errors)
     }
+}
+
+/// The error for a prose line with a `\|`.  The book's raw Markdown is also
+/// what agents read (the documentation pack carries it unrendered), and
+/// there a pipe escaped for a table stays `\|`, which an agent copies into
+/// its code: a form with a `|` belongs outside a table.
+fn escaped_pipe(line: &str) -> String {
+    format!(
+        "an escaped pipe `\\|` reads as written in the raw Markdown agents are \
+         given; write the form outside a table (a list, prose, or a code block):\n  {}",
+        line.trim()
+    )
 }
 
 /// If `line` opens a Mensura fence (` ```mensura ` with optional modifiers),
@@ -189,6 +207,22 @@ mod tests {
         let err = rewrite_markdown(md).unwrap_err();
         assert_eq!(err.len(), 1);
         assert!(err[0].contains("failed to check"));
+    }
+
+    #[test]
+    fn an_escaped_pipe_in_prose_fails_the_build() {
+        for (md, fails) in [
+            ("| stage | `flat_map \\|k, r\\| record` |", true),
+            ("- `flat_map |k, r| record`: rewrite rows.", false),
+            ("```rust\nlet re = \"a\\|b\";\n```", false),
+        ] {
+            let errors = rewrite_markdown(md).err().unwrap_or_default();
+            assert_eq!(
+                errors.iter().any(|e| e.contains("escaped pipe")),
+                fails,
+                "{md}"
+            );
+        }
     }
 
     #[test]

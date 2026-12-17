@@ -112,6 +112,17 @@ ahead of the implementation) or a deliberately rejected program shown to
 explain an error.  It is still colored, best-effort, from whatever the lexer
 and parser recover.
 
+### No escaped pipes in prose
+
+The book's raw Markdown is also what agents read: the documentation pack
+carries the pages unrendered.  A `|` inside a table cell must be escaped
+as `\|`, and the escape survives in the raw text, where an agent copies
+it into its code (`flat_map \|k, r\| record`).  So the preprocessor fails
+the build on any `\|` outside a code fence, and a form with a `|` (a
+lambda, the pipe `|>`) is written in a list, in prose, or in a code block
+instead of a table.  Code fences are exempt: there the text is code, and
+a backslash is its own.
+
 ### Bypassing highlight.js
 
 mdBook ships highlight.js and colors `<code>` blocks in the browser.  The

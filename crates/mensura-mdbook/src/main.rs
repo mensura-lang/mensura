@@ -63,7 +63,7 @@ fn run() -> Result<String, String> {
     }
     if !errors.is_empty() {
         return Err(format!(
-            "{} Mensura example(s) failed to check:\n\n{}",
+            "{} problem(s) in the book (examples that fail to check, escaped pipes):\n\n{}",
             errors.len(),
             errors.join("\n\n")
         ));
