@@ -28,6 +28,24 @@ pub enum Item {
     Partition(PartitionDecl),
     Import(ImportDecl),
     Let(LetDecl),
+    Export(ExportDecl),
+}
+
+/// `export let ...` or `export name`: what a module offers its importers
+/// (`docs/language/12-modules-and-imports.md`).  Only a bundled module's
+/// source gives it a meaning; a program file rejects it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportDecl {
+    pub exported: Exported,
+    pub span: Span,
+}
+
+/// The two forms after `export`, selected by one token: `let` opens a
+/// binding, any other identifier re-exports a name in scope.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Exported {
+    Let(LetDecl),
+    Name(Ident),
 }
 
 /// `partition name { source { s } parts { ... } flow { ... } }`: a named
