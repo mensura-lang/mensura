@@ -58,16 +58,26 @@ impl ModuleEnv {
     }
 
     /// Why `module.member` does not resolve: a private binding says so
-    /// (ADR 0075 decision 3), and a suggestion draws on the exports only.
+    /// (ADR 0075 decision 3), and a suggestion draws on the exports only:
+    /// one close spelling, else the nearest few.
     pub(crate) fn missing_member(&self, module: &str, member: &str) -> String {
         if self.private.contains(member) {
-            format!("`{member}` is not exported by `{module}`")
-        } else {
-            format!(
-                "module `{module}` has no member `{member}`{}",
-                crate::suggest::suffix(member, self.values.keys().cloned())
-            )
+            return format!("`{member}` is not exported by `{module}`");
         }
+        let exports = self.values.keys().cloned();
+        let hint = match crate::suggest::did_you_mean(member, exports.clone()) {
+            Some(c) => format!("; did you mean `{c}`?"),
+            None => {
+                let near = crate::suggest::nearest(member, exports, 3);
+                if near.is_empty() {
+                    String::new()
+                } else {
+                    let list: Vec<String> = near.iter().map(|c| format!("`{c}`")).collect();
+                    format!("; its nearest members are {}", list.join(", "))
+                }
+            }
+        };
+        format!("module `{module}` has no member `{member}`{hint}")
     }
 }
 

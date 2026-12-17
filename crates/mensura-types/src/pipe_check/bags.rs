@@ -202,7 +202,15 @@ fn bag_record_content(
                     ),
                     span,
                 )),
-                None => errs.push(te(format!("field `{name}` is not a value or a bag"), span)),
+                None => errs.push(te(
+                    format!(
+                        "field `{name}` is not a value or a bag{}",
+                        value
+                            .map(crate::expr_check::under_applied_hint)
+                            .unwrap_or_default()
+                    ),
+                    span,
+                )),
             },
         }
     }
