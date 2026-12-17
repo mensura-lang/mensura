@@ -195,8 +195,13 @@ pub enum Ty {
     /// Never ascribable, and that falls out free: `desc` has no spelling in
     /// type position.  Because the marker sits on *values*, direction is
     /// per-component, which is what lets `|r| (r.date, desc r.priority)` mean
-    /// `ORDER BY date ASC, priority DESC` (once tuple keys exist).
+    /// `ORDER BY date ASC, priority DESC`.
     Desc(Box<Ty>),
+    /// A **lexicographic order key** `(a, desc b, ...)` (ADR 0078): two or
+    /// more components, each a `Value` or a `Desc`, flattened.  Like `Desc`
+    /// it is consumed only by the order-key sites and never stored, so it
+    /// is not a value tuple and ADR 0030's `f (a, b)` is untouched.
+    Lex(Vec<Ty>),
     /// A **builtin** function value (ADR 0031, Decision 11).  `fold`, `scan`,
     /// and `map` have function types but no lambda bodies: the language has no
     /// recursion and cannot express bag iteration, so they are primitives
@@ -1008,17 +1013,109 @@ pub struct FiberFacts {
     /// Exactly the fact a reducing `map_bags` consumes (ADR 0023); the
     /// fold-admitting scans consume it too (ADR 0037 decision 5).
     pub complete: bool,
+    /// Every column of the row, key columns included, for the every-column
+    /// discharge (ADR 0078).
+    pub columns: BTreeSet<String>,
+    /// The columns an order may end in: orderable and total (a failure is
+    /// never a column).
+    pub orderable: BTreeSet<String>,
 }
 
 impl FiberFacts {
-    /// Whether adding `column` to the key completes a grading, i.e. whether a
-    /// projection key on it is injective within each fiber.
-    fn grades(&self, column: &str) -> bool {
-        let mut with = self.key.clone();
-        with.insert(column.to_string());
-        // Functionality is monotone upward: a grading inside `key + {c}` means
-        // grouping by that superset is also at most one row.
-        self.gradings.iter().any(|g| g.is_subset(&with))
+    /// The facts of a table's fibers.
+    pub fn of(table: &TableType) -> FiberFacts {
+        FiberFacts {
+            key: table.key_names(),
+            gradings: table.qualifiers.functional.clone(),
+            assumed: table.qualifiers.arranged == Arranged::Assumed,
+            complete: table.qualifiers.cardinality == Cardinality::Singletons
+                || table.qualifiers.completeness == Completeness::Complete,
+            columns: table
+                .key_names()
+                .into_iter()
+                .chain(table.content.columns.iter().map(|c| c.name.clone()))
+                .collect(),
+            orderable: table
+                .content
+                .columns
+                .iter()
+                .filter(|c| c.domain.is_orderable() && table.qualifiers.totality.is_total(&c.name))
+                .map(|c| c.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Whether an order whose components project `projected` is tie-free.
+    fn tie_free(&self, projected: &BTreeSet<String>) -> bool {
+        tie_free(&self.key, &self.gradings, &self.columns, projected)
+    }
+
+    /// The remedy a tie diagnostic names first.
+    fn identity_hint(&self, projected: &BTreeSet<String>) -> Option<Vec<String>> {
+        identity_hint(
+            &self.key,
+            &self.gradings,
+            &self.columns,
+            &self.orderable,
+            projected,
+        )
+    }
+}
+
+/// Whether an order is tie-free on every fiber (ADR 0078 decision 2): the
+/// key columns with the projected ones contain a grading
+/// (`Mensura.keyInjOn_of_gradedOn`), or cover every column
+/// (`Mensura.keyInjOn_of_covers`).  A computed component projects nothing.
+pub(crate) fn tie_free(
+    key: &BTreeSet<String>,
+    gradings: &BTreeSet<BTreeSet<String>>,
+    columns: &BTreeSet<String>,
+    projected: &BTreeSet<String>,
+) -> bool {
+    let with: BTreeSet<String> = key.union(projected).cloned().collect();
+    // Functionality is monotone upward: a grading inside the union means
+    // grouping by the union is also at most one row.
+    gradings.iter().any(|g| g.is_subset(&with)) || columns.is_subset(&with)
+}
+
+/// The columns that, appended to an order, would make it tie-free: the
+/// fewest a grading lacks, else every column it does not reach, provided
+/// each may end an order.  `None` when no such ending exists.
+pub(crate) fn identity_hint(
+    key: &BTreeSet<String>,
+    gradings: &BTreeSet<BTreeSet<String>>,
+    columns: &BTreeSet<String>,
+    orderable: &BTreeSet<String>,
+    projected: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let with: BTreeSet<String> = key.union(projected).cloned().collect();
+    gradings
+        .iter()
+        .chain(std::iter::once(columns))
+        .map(|g| g.difference(&with).cloned().collect::<Vec<_>>())
+        .filter(|missing| !missing.is_empty() && missing.iter().all(|c| orderable.contains(c)))
+        .min_by_key(Vec::len)
+}
+
+/// The tie diagnostic's remedy (ADR 0078): end the order in the row's
+/// identity, naming the columns when the checker knows them, and only then
+/// the claim.
+pub(crate) fn tie_remedy(hint: Option<Vec<String>>) -> String {
+    match hint {
+        Some(cols) => {
+            let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
+            format!(
+                "end the order in the columns that identify the row, here {} \
+                 (an order `(a, b)` is compared component by component), or \
+                 claim it with `assume {{ arranged }}`",
+                names.join(", ")
+            )
+        }
+        None => "end the order in columns that identify the row (an order \
+                 `(a, b)` is compared component by component, and one that \
+                 ends in a column projected out of the key, which `demote` \
+                 tracks, has no ties), or claim it with `assume { arranged }`"
+            .to_string(),
     }
 }
 
@@ -1057,13 +1154,7 @@ impl Context {
             names: bind2(ambient, kname, key_record(table), bname, fiber(table)),
             ambient: ambient.clone(),
             fn_depth: 0,
-            fiber_facts: Some(FiberFacts {
-                key: table.key_names(),
-                gradings: table.qualifiers.functional.clone(),
-                assumed: table.qualifiers.arranged == Arranged::Assumed,
-                complete: table.qualifiers.cardinality == Cardinality::Singletons
-                    || table.qualifiers.completeness == Completeness::Complete,
-            }),
+            fiber_facts: Some(FiberFacts::of(table)),
             foreign: false,
             aliases: BTreeMap::new(),
         }
@@ -1610,6 +1701,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
             let (inner, tail) = bind_block(ctx, block)?;
             type_expr(&inner, tail)
         }
+        ExprKind::Tuple(items) if items.len() >= 2 => type_lex(ctx, items),
         ExprKind::Tuple(..) | ExprKind::Record(..) => {
             let what = match expr.kind {
                 ExprKind::Tuple(..) => "a tuple",
@@ -2788,6 +2880,12 @@ fn type_scan(
 /// changes the arrangement, not the obligation, since the dual of a total order
 /// is total (`Mensura.arrangeList` at `OrderDual`).
 fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<TypeError>> {
+    // A lexicographic key: each component obeys the scalar rules (ADR 0078).
+    if let Ty::Lex(parts) = key_ty {
+        return parts
+            .iter()
+            .try_for_each(|part| require_orderable_key(part, what, span));
+    }
     let inner = match key_ty {
         Ty::Desc(inner) => inner.as_ref(),
         other => other,
@@ -2830,13 +2928,11 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
             }
             Ok(())
         }
-        // A tuple key would order lexicographically (ADR 0031, Decision 7's
-        // tier 2), but a value tuple has no type yet, so say that rather than
-        // reporting a generic "unsupported" from the tuple itself.
+        // A record's labels carry no meaning in an order (ADR 0078).
         Ty::Record(_) => Err(vec![TypeError::new(
             format!(
-                "{what}'s order key must be a single orderable value; \
-                 lexicographic tuple keys are not yet supported"
+                "{what}'s order key must be an orderable value or a \
+                 sequence of them, as in `|r| (r.a, desc r.b)`, not a record"
             ),
             span,
         )]),
@@ -2862,16 +2958,17 @@ fn require_orderable_key(key_ty: &Ty, what: &str, span: Span) -> Result<(), Vec<
 ///
 /// Two ways to discharge it:
 ///
-/// 1. **A grading.**  A projection key `|r| r.c` is injective on the fiber when
-///    `key + {c}` contains a grading (ADR 0024), because two rows of one fiber
-///    agreeing on `c` then agreed on a whole grading and are the same row.  This
-///    is `Mensura.keyInjOn_demote_tag`, and it makes the common window shape
-///    ceremony-free: a history keyed by `(entity, time)` and projected to
-///    `entity` carries the grading through `demote` unchanged.
-/// 2. **`assume { arranged }`**, for a computed key or an ungraded column: the
-///    claim ADR 0029 Decision 11 calls tier 3, admitted locally and visibly the
-///    way `assume { complete }` admits completeness (ADR 0017, whose block form
-///    was written to generalize this way).
+/// 1. **The row's identity, checked** (ADR 0078 decision 2).  The columns the
+///    key's components project (`r.c`, under `desc` or in a sequence), with
+///    the current key columns, contain a grading (ADR 0024), so two tied rows
+///    of one fiber agree on a whole grading and are the same row
+///    (`Mensura.keyInjOn_of_gradedOn`, generalizing
+///    `Mensura.keyInjOn_demote_tag`); or they cover every column, so two tied
+///    rows are equal rows (`Mensura.keyInjOn_of_covers`).  A computed
+///    component projects nothing and spoils nothing.
+/// 2. **`assume { arranged }`**, for an order no grading covers: the claim
+///    ADR 0029 Decision 11 calls tier 3, admitted locally and visibly the way
+///    `assume { complete }` admits completeness (ADR 0017).
 ///
 /// A `desc` marker is transparent: the dual of an injective key is injective.
 fn require_tie_free_key(
@@ -2889,27 +2986,29 @@ fn require_tie_free_key(
     if facts.assumed {
         return Ok(());
     }
-    match key_projection(key) {
-        Some(column) if facts.grades(&column) => Ok(()),
-        Some(column) => Err(vec![TypeError::new(
-            format!(
-                "{what}'s order key `{column}` may have ties, so the \
-                 arrangement is not determined: nothing says at most one row \
-                 per key shares it.  Order by a column projected out of the \
-                 key (`demote` carries that fact), or claim it with \
-                 `assume {{ arranged }}`"
-            ),
-            span,
-        )]),
-        None => Err(vec![TypeError::new(
-            format!(
-                "{what}'s order key is computed, so the checker cannot tell \
-                 whether it has ties; claim it with `assume {{ arranged }}` or \
-                 order by a column whose uniqueness is tracked"
-            ),
-            span,
-        )]),
+    let projected = key_projections(key);
+    if facts.tie_free(&projected) {
+        return Ok(());
     }
+    let order = if projected.is_empty() {
+        "is computed and may have ties".to_string()
+    } else {
+        let names: Vec<String> = projected.iter().map(|c| format!("`{c}`")).collect();
+        format!(
+            "on {} may have ties: nothing says at most one row per key \
+             shares {}",
+            names.join(", "),
+            if names.len() == 1 { "it" } else { "them" }
+        )
+    };
+    Err(vec![TypeError::new(
+        format!(
+            "{what}'s order key {order}, so the arrangement is not \
+             determined; {}",
+            tie_remedy(facts.identity_hint(&projected))
+        ),
+        span,
+    )])
 }
 
 /// `fold_by : (T -> T -> T) -> (row -> T) -> (row -> key) -> rows -> T`
@@ -3212,50 +3311,67 @@ fn require_complete_fiber(
     )])
 }
 
-/// The column a key lambda projects, if it is a bare projection (`|r| r.c`,
-/// possibly under `desc`).  `None` for a computed key, whose injectivity is not
-/// a question the checker can answer.
-fn key_projection(key: &Ty) -> Option<String> {
-    let Ty::Fn(c) = key else {
-        return None;
-    };
-    projected_column(&c.body, &c.names)
+/// The columns a key lambda's components project (`|r| r.c`, possibly under
+/// `desc`, possibly in a sequence).  A computed component projects nothing,
+/// since its injectivity is not a question the checker can answer.
+fn key_projections(key: &Ty) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Ty::Fn(c) = key
+        && let [row] = &c.params[..]
+    {
+        projected_columns(&c.body, &row.name, &c.names, &mut out);
+    }
+    out
 }
 
-/// The column an order-key body projects, looking through `desc` and through a
-/// lambda applied to the row.
+/// The columns an order-key body projects, looking through `desc`, into the
+/// components of a sequence (ADR 0078), and through a lambda applied to the
+/// row.
 ///
-/// The second case is not an edge case: `series.lead` is defined as
+/// The last case is not an edge case: `series.lead` is defined as
 /// `|value| |key| prescan `:>` value (|r| desc (key r))`, so once the caller's
 /// key is substituted the body reads `desc ((|r| r.taken_at) r)`.  Refusing to
 /// look through that application would make `lead` permanently unprovable while
 /// `lag` at the same column is fine, which would be an artefact of how the
 /// library happens to be written rather than a fact about the data.
-fn projected_column(body: &Expr, env: &BTreeMap<String, Ty>) -> Option<String> {
+fn projected_columns(
+    body: &Expr,
+    row: &str,
+    env: &BTreeMap<String, Ty>,
+    out: &mut BTreeSet<String>,
+) {
+    let is_row = |e: &Expr| matches!(&e.kind, ExprKind::Name(n) if n == row);
     match &body.kind {
         // `desc` is transparent: the dual of an injective key is injective.
         ExprKind::App(head, arg) if matches!(&head.kind, ExprKind::Name(n) if n == "desc") => {
-            projected_column(arg, env)
+            projected_columns(arg, row, env, out)
         }
-        ExprKind::App(head, _) => match &head.kind {
-            // A lambda applied to the row: its parameter is the row either way,
-            // so the projection is the same column.
+        ExprKind::Tuple(items) => {
+            for item in items {
+                projected_columns(item, row, env, out);
+            }
+        }
+        ExprKind::App(head, arg) if is_row(arg) => match &head.kind {
+            // A lambda applied to the row: its parameter is the row.
             ExprKind::Lambda { params, body, .. } if params.len() == 1 => {
-                projected_column(body, env)
+                projected_columns(body, &params[0].name, env, out)
             }
             // A *captured* function applied to the row.  This is the `lead`
             // case: the caller's key arrives in the closure's environment rather
             // than inlined in the body, so follow it there.
-            ExprKind::Name(n) => match env.get(n) {
-                Some(Ty::Fn(inner)) => projected_column(&inner.body, &inner.names),
-                _ => None,
-            },
-            _ => None,
+            ExprKind::Name(n) => {
+                if let Some(Ty::Fn(inner)) = env.get(n)
+                    && let [p] = &inner.params[..]
+                {
+                    projected_columns(&inner.body, &p.name, &inner.names, out);
+                }
+            }
+            _ => {}
         },
-        ExprKind::Member(base, field) if matches!(&base.kind, ExprKind::Name(_)) => {
-            Some(field.name.clone())
+        ExprKind::Member(base, field) if is_row(base) => {
+            out.insert(field.name.clone());
         }
-        _ => None,
+        _ => {}
     }
 }
 
@@ -3284,6 +3400,7 @@ fn ty_name(ty: &Ty) -> String {
         Ty::Rows(_) => "bag of rows".to_string(),
         Ty::Record(_) => "record".to_string(),
         Ty::Desc(inner) => format!("descending {}", ty_name(inner)),
+        Ty::Lex(_) => "order key".to_string(),
         Ty::Fn(_) | Ty::Builtin(_) => "function".to_string(),
     }
 }
@@ -3301,6 +3418,28 @@ fn ty_name(ty: &Ty) -> String {
 fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
     let span = arg.span;
     match type_expr(ctx, arg)? {
+        // `desc` of a sequence distributes, flipping each component
+        // (ADR 0078): the dual of a lexicographic order is the
+        // lexicographic order of the duals.
+        Ty::Lex(parts) => parts
+            .into_iter()
+            .map(|part| match part {
+                Ty::Desc(inner) => Ok(*inner),
+                Ty::Value { domain, opt, .. } if domain.is_orderable() => {
+                    Ok(Ty::Desc(Box::new(Ty::Value {
+                        domain,
+                        opt,
+                        facts: Facts::NONE,
+                    })))
+                }
+                Ty::Value { domain, .. } => Err(vec![not_orderable_desc(&domain, span)]),
+                other => Err(vec![TypeError::new(
+                    format!("`desc` orders a value, found {}", describe_ty(&other)),
+                    span,
+                )]),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Ty::Lex),
         Ty::Value { domain, opt, .. } if domain.is_orderable() => {
             Ok(Ty::Desc(Box::new(Ty::Value {
                 domain,
@@ -3308,16 +3447,7 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
                 facts: Facts::NONE,
             })))
         }
-        Ty::Value { domain, .. } => Err(vec![TypeError::new(
-            format!(
-                "`desc` orders an orderable domain (`int`, `real`, a \
-                 dimensioned real, `date`, `datetime`, `instant`, or an \
-                 ordered enum), found {}{}",
-                domain_name(&domain),
-                ordered_enum_hint(&domain)
-            ),
-            span,
-        )]),
+        Ty::Value { domain, .. } => Err(vec![not_orderable_desc(&domain, span)]),
         // The dual of the dual is the original order, so a double marker is
         // always a mistake rather than a no-op worth accepting silently.
         Ty::Desc(_) => Err(vec![TypeError::new(
@@ -3327,11 +3457,55 @@ fn type_desc(ctx: &Context, arg: &Expr) -> Result<Ty, Vec<TypeError>> {
         )]),
         other => Err(vec![TypeError::new(
             format!(
-                "`desc` marks a single orderable value as descending, found {}",
+                "`desc` marks an orderable value or an order key `(a, b)` \
+                 as descending, found {}",
                 describe_ty(&other)
             ),
             span,
         )]),
+    }
+}
+
+fn not_orderable_desc(domain: &ColumnType, span: Span) -> TypeError {
+    TypeError::new(
+        format!(
+            "`desc` orders an orderable domain (`int`, `real`, a \
+             dimensioned real, `date`, `datetime`, `instant`, or an \
+             ordered enum), found {}{}",
+            domain_name(domain),
+            ordered_enum_hint(domain)
+        ),
+        span,
+    )
+}
+
+/// A parenthesized sequence `(a, desc b, ...)` (ADR 0078): a lexicographic
+/// order key.  Each component is a value or a `desc`-marked one, and a
+/// nested sequence flattens into its place, since lexicographic comparison
+/// is associative.  The order-key rules (orderable, total, valid) are the
+/// key site's, as they are for a scalar key.
+fn type_lex(ctx: &Context, items: &[Expr]) -> Result<Ty, Vec<TypeError>> {
+    let mut parts = Vec::new();
+    let mut errs = Vec::new();
+    for item in items {
+        match type_expr(ctx, item) {
+            Ok(Ty::Lex(inner)) => parts.extend(inner),
+            Ok(ty @ (Ty::Value { .. } | Ty::Desc(_))) => parts.push(ty),
+            Ok(other) => errs.push(TypeError::new(
+                format!(
+                    "a tuple is not a single value; `( ... )` is only an \
+                     order key, whose components are values, found {}",
+                    describe_ty(&other)
+                ),
+                item.span,
+            )),
+            Err(e) => errs.extend(e),
+        }
+    }
+    if errs.is_empty() {
+        Ok(Ty::Lex(parts))
+    } else {
+        Err(errs)
     }
 }
 
@@ -5327,6 +5501,15 @@ fn as_value(ty: &Ty, what: &str, span: Span) -> Result<(ColumnType, Optionality)
             ),
             span,
         )]),
+        // ADR 0078: a sequence is an order key, not a value tuple.
+        Ty::Lex(_) => Err(vec![TypeError::new(
+            format!(
+                "{what} expects a value, found a tuple; a tuple is not a \
+                 single value, and `(a, b)` is only an order key, as in \
+                 `|r| (r.a, r.b)` or `last (a, b)`"
+            ),
+            span,
+        )]),
         Ty::Fn(_) | Ty::Builtin(_) => Err(vec![TypeError::new(
             format!("{what} expects a value, found a function (apply it)"),
             span,
@@ -5445,6 +5628,7 @@ fn describe_ty(ty: &Ty) -> String {
         Ty::Rows(_) => "a bag of rows".to_string(),
         Ty::Record(_) => "a record".to_string(),
         Ty::Desc(inner) => format!("a descending {}", ty_name(inner)),
+        Ty::Lex(_) => "an order key `( ... )`".to_string(),
         Ty::Fn(_) | Ty::Builtin(_) => "a function".to_string(),
     }
 }
@@ -6633,6 +6817,58 @@ mod tests {
             "unexpected: {}",
             errs[0].message
         );
+    }
+
+    /// A sequence key (ADR 0078) is compared component by component, each
+    /// under the scalar rules, and is tie-free when its projected columns
+    /// with the key reach a grading: the union, not any one component.
+    #[test]
+    fn a_lexicographic_key_is_checked_by_its_components() {
+        let ctx = bag_ctx_graded_by(&[&["machine", "at"]]);
+        for src in [
+            "scan `+` (|r| r.temperature) (|r| (r.temperature, r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| (r.temperature, desc r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| desc (r.temperature, desc r.at)) b",
+            "fold_by `:>` (|r| r.temperature) (|r| ((r.size, r.temperature), r.at)) b",
+            // A computed component projects nothing and spoils nothing.
+            "fold_by `:>` (|r| r.temperature) (|r| (r.size + 1, r.at)) b",
+            "map_ranked (|_| 1) (|below| |_| |_| below) (|r| (r.size, desc r.temperature)) b",
+        ] {
+            assert!(ty_of(&ctx, src).is_ok(), "{src}: {:?}", ty_of(&ctx, src));
+        }
+        for (src, needle) in [
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.size)) b",
+                "may have ties",
+            ),
+            // The remedy names the column that completes the grading.
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.size)) b",
+                "here `at`",
+            ),
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.temperature, r.peak)) b",
+                "no position in the order",
+            ),
+            (
+                "scan `+` (|r| r.temperature) (|r| (r.at, r.status)) b",
+                "orderable domain",
+            ),
+            ("desc (1, \"x\")", "orderable domain"),
+            // A key is not a value: it is neither mapped nor computed with.
+            ("map (|r| (r.temperature, r.at)) b", "must produce a value"),
+            ("fold `+` (|r| (r.size, r.size)) b", "must produce a value"),
+            (
+                "fold `+` (|r| r.size + (r.size, r.size)) b",
+                "a tuple is not a single value",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {errs:?}"
+            );
+        }
     }
 
     #[test]

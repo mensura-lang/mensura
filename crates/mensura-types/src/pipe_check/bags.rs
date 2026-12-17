@@ -194,6 +194,14 @@ fn bag_record_content(
                     ),
                     span,
                 )),
+                None if matches!(ty, Ty::Lex(_)) => errs.push(te(
+                    format!(
+                        "field `{name}` is an order key `( ... )`, which orders \
+                         a scan or `last` and is never stored; store each \
+                         component as its own field"
+                    ),
+                    span,
+                )),
                 None => errs.push(te(format!("field `{name}` is not a value or a bag"), span)),
             },
         }
