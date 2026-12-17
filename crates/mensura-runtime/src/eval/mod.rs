@@ -1155,7 +1155,7 @@ mod tests {
             r#"view svc {
                  machines |> flat_map |_, r| (
                    .svc  = r.last_service ?? r.last_service,
-                   .busy = (r.hours > 15) ?? false
+                   .busy = r.hours > 15
                  )
                }"#,
             vec![
@@ -2697,7 +2697,7 @@ mod tests {
             SAMPLES,
             &format!(
                 "view s {{ samples |> demote id |> assume {{ complete }} \
-                 |> map_bags |k, b| (.v = ({expr}) !! missing) }}"
+                 |> map_bags |k, b| (.v = try ({expr}) !! missing) }}"
             ),
             &samples(),
         );
@@ -3189,7 +3189,7 @@ mod tests {
             eval_over(
                 SAMPLES,
                 &format!(
-                    "view s {{ samples {prefix} |> map_bags |k, b| (.v = ({src}) !! missing) }}"
+                    "view s {{ samples {prefix} |> map_bags |k, b| (.v = try ({src}) !! missing) }}"
                 ),
                 &samples(),
             )
