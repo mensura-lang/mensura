@@ -6,6 +6,7 @@
 //! expression sublanguage through [`parse_expr`].
 
 pub mod ast;
+pub mod diagnostic;
 pub mod expr;
 pub mod formatting;
 pub mod lexer;

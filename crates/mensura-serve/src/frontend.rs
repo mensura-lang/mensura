@@ -4,11 +4,11 @@
 
 use std::path::Path;
 
-use mensura_syntax::{Span, parse, tokenize};
+use mensura_syntax::{Span, diagnostic, parse, tokenize};
 use mensura_types::ResolvedProgram;
 
 /// Resolve the program at `path`, or return every diagnostic in the
-/// `error: ...` / `--> file:line:col` form the CLI prints.
+/// form the CLI prints: message, `file:line:col`, and source excerpt.
 pub fn load_program(path: &Path) -> Result<ResolvedProgram, Vec<String>> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| vec![format!("error: cannot read {}: {e}", path.display())])?;
@@ -17,31 +17,9 @@ pub fn load_program(path: &Path) -> Result<ResolvedProgram, Vec<String>> {
 
 /// Resolve program text, attributing diagnostics to `path`.
 pub fn resolve_source(path: &Path, src: &str) -> Result<ResolvedProgram, Vec<String>> {
-    let report = |message: &str, span: Span| {
-        let (line, col) = line_col(src, span.start);
-        format!("error: {message}\n  --> {}:{line}:{col}", path.display())
-    };
+    let report = |message: &str, span: Span| diagnostic::render(path, src, message, span);
     let tokens = tokenize(src).map_err(|e| vec![report(&e.message, e.span)])?;
     let program = parse(&tokens).map_err(|e| vec![report(&e.message, e.span)])?;
     mensura_types::resolve(&program)
         .map_err(|errors| errors.iter().map(|e| report(&e.message, e.span)).collect())
-}
-
-/// A byte offset as a 1-based (line, column) pair, the column counted in
-/// Unicode scalar values.
-fn line_col(src: &str, offset: usize) -> (usize, usize) {
-    let mut line = 1;
-    let mut col = 1;
-    for (idx, ch) in src.char_indices() {
-        if idx >= offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
 }

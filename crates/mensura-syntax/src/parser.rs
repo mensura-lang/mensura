@@ -1545,9 +1545,17 @@ impl<'a> Parser<'a> {
         }
         // `let`/`assert` are reserved in expressions, so a statement keyword
         // here means the separator was forgotten; say so instead of the
-        // generic close-brace error.
-        if self.at_keyword("let") || self.at_keyword("assert") {
-            return Err(self.error("expected `;` before the next statement"));
+        // generic close-brace error.  The span is the statement's last
+        // token, so the reported line is the one that needs the `;`.
+        for kw in ["let", "assert"] {
+            if self.at_keyword(kw) {
+                return Err(ParseError {
+                    message: format!(
+                        "expected `;` after this, to end the statement before the next `{kw}`"
+                    ),
+                    span: self.tokens[self.pos - 1].span,
+                });
+            }
         }
         let end = self
             .expect(&TokenKind::RBrace, "`}` to close the block")?
@@ -2205,6 +2213,25 @@ mod tests {
                 "{case}: expected `{needle}` in: {}",
                 err.message
             );
+        }
+    }
+
+    /// A forgotten `;` is reported on the statement that lacks it, not on
+    /// the next statement's keyword.
+    #[test]
+    fn a_missing_semicolon_points_at_the_statement_before() {
+        for (src, last) in [
+            ("view v {\n  let t = a.b\n  let u = t; u }", "b"),
+            (
+                "view v {\n  s |> map_bags |_, b| {\n    let n = #b\n    assert n > 0; (.n = n) }\n}",
+                "b",
+            ),
+            ("view v {\n  let t = f (x)\n  assert t; t }", ")"),
+        ] {
+            let err = parse_str(src).expect_err("should not parse");
+            assert!(err.message.contains("expected `;`"), "{src}");
+            assert_eq!(&src[err.span.start..err.span.end], last, "{src}");
+            assert!(src[err.span.end..].starts_with('\n'), "{src}");
         }
     }
 
