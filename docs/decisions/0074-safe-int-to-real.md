@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Amends `0014-scalar-domain-taxonomy.md` ("Operator typing
+Accepted.  Amends `0014-scalar-domain-taxonomy.md` ("Operator typing
 (strict, no coercion)"): two narrow places now read an `int` as a
 `real`.  Everything else in that section stands.  Also makes a cast to
 the type its operand already has the identity, which
@@ -57,7 +57,9 @@ facts are those of its value, as for any literal.
 The literal adapts only where it is written.  A binding keeps the type
 of its own expression, so `let limit { 80 }` is an `int` wherever it is
 used; a function argument, a record field, and the exponent of `^` do
-not adapt.
+not adapt.  A literal that is a result (a default or a branch) inside a
+function body, which one view applies both to an `int` and to a `real`,
+is rejected: it would stand for both types at once.
 
 ### 2.  `/` reads an `int` operand as a dimensionless `real`
 
@@ -111,8 +113,9 @@ claim a failure an `int` cannot have.
 Decision 2 reuses the `cast[real]` row of ADR 0056 decision 7: an `int`
 read as a rounded `real` keeps non-zero and non-negative, because
 rounding is monotone and fixes zero, and no non-zero integer rounds to
-zero.  If `formal/Mensura/Expr/Sign.lean` does not yet state this for
-the conversion, the lemma lands there before the checker relies on it.
+zero where one and minus one are representable
+(`Rounding.intCast_nonneg`, `Rounding.intCast_ne_zero` in
+`formal/Mensura/Expr/Sign.lean`).
 Decision 1 needs none: an adapted literal is an ordinary `real` literal.
 Nor does decision 4: the identity keeps every fact of its operand.
 

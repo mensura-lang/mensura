@@ -414,8 +414,9 @@ rectangularization, not windowing (ADR 0038).
 `size` and `stride` are const expressions of type `diff(domain(p))`
 (ADR 0037 decision 3): `time[real]` for an `instant` point, `int` for an
 `int` point, both positive and, for an instant, a whole number of
-milliseconds.  Note `15.0 * si.minute` rather than `15 * si.minute`:
-`int` and `real` do not mix (ADR 0014).  `date` points wait on
+milliseconds.  `15 * si.minute` and `15.0 * si.minute` are the same
+duration: the integer literal reads as `real` beside one (ADR 0074).
+`date` points wait on
 `diff(date)` (ADR 0036 decision 4), and count-based windows over a rank
 need no special case, being windows over an `int` point.
 
@@ -689,7 +690,7 @@ there is no maximum of nothing, so `bag.max b.temperature` is
 That is where the information lives: an absent `peak` says no readings, a
 present low `peak` says cold readings, and without the stage those are
 the same row shape.  A ratio is the worked non-example:
-`(bag.sum b.v) / cast[real] #b` is two folds joined by a division, no
+`(bag.sum b.v) / #b` is two folds joined by a division, no
 single combiner produced it, and filling its parts would compute
 `0 / 0.0`, so the column is optional and honestly absent.  Note the trap
 in the decomposed spelling: `.sum` and `.n` each fill with a *total*
@@ -829,7 +830,7 @@ reduction brings a many-row bag down to one value (`fold` is the primitive,
 `scan` is its ordered sibling, `#` counts, `in` tests membership, and the
 named reductions and windows are `bag` and `series` module
 bindings such as `bag.sum` and `series.cumsum`, with `mean` derived as
-`bag.sum b.x / cast[real] #b`; ADR 0031); and a missing value propagates
+`bag.sum b.x / #b`; ADR 0031); and a missing value propagates
 through the scalar operators and is made known by the `??` discharge
 (ADR 0039).  At the pipeline
 level `pivot` is
@@ -861,7 +862,7 @@ is.  A pipeline is a description of a table; the hosting site
 ```
 readings
 |> promote machine
-|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / cast[real] #b, .temp_max = bag.max b.temperature)
+|> map_bags |k, b| (.temp_mean = bag.sum b.temperature / #b, .temp_max = bag.max b.temperature)
 ```
 
 `promote` adds `machine` to the key (content: key grows; cardinality and

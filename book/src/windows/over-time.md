@@ -29,10 +29,10 @@ exist, and it stays where it was.  A row with point `p` lands in every window
 `w` where `w <= p < w + size`.
 
 The extents are compile-time constants of the point's difference type: for an
-`instant`, durations like `15.0 * si.minute` from the bundled `si` module.
-Note `15.0` and not `15`: `int` and `real` do not mix, and a duration is a
-real quantity.  (Dimensioned attribute types get their own chapter; here the
-durations are only arguments.)
+`instant`, durations like `15.0 * si.minute` from the bundled `si` module.  A
+duration is a real quantity; `15 * si.minute` is the same duration, since an
+integer literal beside a `real` reads as one.  (Dimensioned attribute types
+get their own chapter; here the durations are only arguments.)
 
 ## Where the windows are
 

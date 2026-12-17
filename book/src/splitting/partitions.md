@@ -132,7 +132,7 @@ previous page:
 view cohort_mean {
   patients |> demote id
            |> assume { complete }
-           |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+           |> map_bags |k, b| (.mean_age = bag.sum b.age / #b)
 }
 view train_features in by_patient.train {
   by_patient.train |> lookup_total cohort_mean |k, _| (.cohort = k.cohort)

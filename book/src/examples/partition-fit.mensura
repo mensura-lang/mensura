@@ -21,7 +21,7 @@ partition by_patient {
 view train_mean {
   by_patient.train |> demote id
                    |> assume { complete }
-                   |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+                   |> map_bags |k, b| (.mean_age = bag.sum b.age / #b)
 }
 view train_features in by_patient.train {
   by_patient.train |> lookup_total train_mean |k, _| (.cohort = k.cohort)

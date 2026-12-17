@@ -85,4 +85,4 @@ both rows.
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
-| 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Proposed; amends 0014 |
+| 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |

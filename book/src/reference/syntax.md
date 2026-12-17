@@ -198,8 +198,10 @@ Operators, from the loosest to the tightest:
 
 `x ?? d` is `d` when `x` is missing, and `x !! d` is `d` when `x` is
 invalid.  `<<` and `>>` are the smaller and the larger of two values, and
-`<:` and `:>` keep the left and the right.  Arithmetic never mixes `int`
-and `real`.  After `flat_map |_, r| if r.x is missing then () else r`,
+`<:` and `:>` keep the left and the right.  Arithmetic mixes `int` and
+`real` in two places only: an integer literal beside a `real` reads as one
+(`r.rate * 100`, `r.peak ?? 0`), and `/` divides truly whatever its
+operands (`hits / total` is a `real`).  After `flat_map |_, r| if r.x is missing then () else r`,
 `r.x` is total in the stages that follow, so a reducer over it needs no
 `??`.  See [Missing and invalid values](../transforming/missing-and-invalid.md).
 

@@ -330,13 +330,35 @@ The failure axis `!` lifts the same way (ADR 0056), and section 5.6 gives
 its rules: a failed operand makes the result failed, a failure wins over
 an absence, and the same boundaries demand a value free of `!`.
 
-The scalar domain also gates which operator applies, strictly and without
-coercion (ADR 0014): numeric `number` splits into `int` and `real`; `+ -`
-need matching numeric operands; `< <= > >=` and `min`/`max`
+The scalar domain also gates which operator applies (ADR 0014): numeric
+`number` splits into `int` and `real`; `+ -` need matching numeric
+operands; `< <= > >=` and `min`/`max`
 take the orderable domains (`int`, `real`, `date`, `datetime`,
 `instant`, and an `ordered` enum, section 5.7); and `== !=`
 take the equatable domains, so they are **not** defined on `real` or any
 `real`-backed domain.
+
+An `int` reads as a `real` in exactly two places, where nothing is lost
+(ADR 0074):
+
+- **An integer literal** (or a negated one) is read as the bare `real`
+  literal of its value when it is an operand of `+ - * /` or
+  `< <= > >=` whose other operand is `real`-backed, the default of `??`
+  or `!!` on a `real`-backed value, or a branch of an `if` whose other
+  branch is `real`-backed.  Every other rule then applies to it as to
+  `1.0`: `mass + 1` is rejected, `2 * mass` is a mass, and `x == 3` on a
+  `real` is still an error.  Its sign facts are those of its value.  The
+  literal adapts only where it is written: a binding (`let limit { 80 }`)
+  keeps its `int`, and a function argument, a record field, and the
+  exponent of `^` do not adapt.  A literal in a function body that one
+  view applies both to an `int` and to a `real` is rejected, since it
+  would stand for both.
+- **An operand of `/`** of type `int` is read as a bare `real`, keeping
+  its sign facts (Div below).
+
+Everywhere else `int` and `real` do not mix: `+ - *` and the orderings
+between an `int`-typed expression (a column, a count, a binding) and a
+`real` are errors whose diagnostic names `cast[real]`.
 
 The two temporal domains are different families (ADR 0036): `date` is a
 civil calendar day, `instant` an absolute moment (UTC, millisecond
@@ -367,8 +389,9 @@ A `real`-backed domain carries a dimension exponent vector, with bare
   and `meter + 1.0` are rejected;
 - `*` and `/` combine two `real`-backed operands, adding (respectively
   subtracting) their exponent vectors; a zero result vector is bare
-  `real`.  `*` on matching `int`s stays `int`; `/` never applies to
-  `int` (unchanged);
+  `real`.  `*` on matching `int`s stays `int`; `/` reads an `int`
+  operand as bare `real`, so `int / int` is a `real` and a dimensioned
+  value divided by an `int` keeps its dimension;
 - `^` on a dimensioned base takes an integer-literal exponent (optionally
   negated) and scales the vector; `^ 0` yields bare `real`.  On
   dimensionless operands `^` keeps the matching-domain rule
@@ -384,12 +407,15 @@ Gamma |- a : U[m1, f1]    Gamma |- b : V[m2, f2]    nz(b)
 Gamma |- a / b : (U/V)[m1 or m2, f1 or f2]
 ```
 
+Here `U` and `V` are `real`-backed, an `int` operand standing as bare
+`real` with its facts (`Rounding.intCast_nonneg` and
+`Rounding.intCast_ne_zero` in `formal/Mensura/Expr/Sign.lean`).
 Without `nz(b)` the result also carries `!`.  `a ^ b` with a `real`
 exponent carries `!` unless `nn(a)` holds and either `nz(a)` holds or `b`
 is a non-negative literal; on a dimensioned base a negative exponent
 needs `nz(a)`.  `int ^ int` is unchanged.
 
-Since nothing coerces, a conversion is written as `cast` (ADR 0053,
+Outside those two places, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result
 type, the failure marker `!` included (ADR 0056), over a closed table:
 
@@ -398,7 +424,15 @@ Gamma |- e : int    ==>  Gamma |- cast[real] e : real
 Gamma |- e : real   ==>  Gamma |- cast[int, m] e : int
                          m in { floor, ceil, trunc, round, round_even }
 Gamma |- e : real   ==>  Gamma |- cast[int!, exact] e : int!
+Gamma |- e : real   ==>  Gamma |- cast[real] e : real
+Gamma |- e : int    ==>  Gamma |- cast[int] e : int
+Gamma |- e : int    ==>  Gamma |- cast[int, m] e : int
+                         m in { floor, ceil, trunc, round, round_even, exact }
 ```
+
+The last three rows are the identity (ADR 0074 decision 4): the result
+is the operand, with every fact it has, so code written once for `int`
+and `real` alike can convert unconditionally.
 
 The operand lifts: an optional operand makes the result optional (so the
 exact cast of a `real?` is an `int?!`), and a
@@ -408,7 +442,8 @@ with one), a target with a `?`,
 a missing or inapplicable mode (the diagnostic lists the valid
 ones), a dimensioned operand or target (multiply or divide by a unit), a
 `text` operand or target (text is format and parse, not a cast),
-`bool` to `int` (`bag.count_true`, `bag.count_if`), and an identity cast.
+`bool` to `int` (`bag.count_true`, `bag.count_if`), and `cast[int!, m]`
+of an `int`, which cannot fail.
 Brackets are accepted on `cast` and `parse` alone.  At evaluation, `round` is ties
 away from zero, `round_even` ties to even, and a rounded value outside
 the `int` range is unrepresentable (section 5.6); `exact` yields the failed value
@@ -694,7 +729,7 @@ computes it (`Mensura.rankedList_arrange_eq`): one sort, O(n log n).
 row of the table; `bag.count_if` takes a predicate first and becomes one
 once it is applied.  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
-`mean` is expressible rather than primitive (`bag.sum b.x / cast[real] #b`),
+`mean` is expressible rather than primitive (`bag.sum b.x / #b`),
 and is named `stats.mean` in the statistics module below.
 
 **`#` is cardinality**, replacing `count`: `#b` is the fiber's row count.

@@ -61,11 +61,13 @@ operations a value of that type admits.
   `min visit_date` are well-typed, while strings and plain enums are compared
   only for equality.
 - **numeric** values support arithmetic (`+ - * / ^`) and the `sum` aggregate.
-  Arithmetic is strict: both operands must be the *same* numeric type, with no
-  silent `int`-to-`real` conversion, and `/` (which can produce a fraction) is
-  defined on `real` only.  Convert explicitly with `cast` when you need to,
-  for example `bag.sum b.x / cast[real] #b`; see
-  [Converting between numbers](#converting-between-numbers) below.
+  Both operands of `+ - *` must be the *same* numeric type, with two
+  exceptions where nothing is lost.  An integer literal beside a `real`
+  reads as a `real`, so `r.duration > 180` and `r.rate * 100` need no `.0`.
+  And `/` is true division with a `real` result whatever its operands, so
+  `hits / total` and `bag.sum b.x / #b` give the fraction, never a
+  truncated integer.  Anywhere else an `int` meets a `real` through `cast`;
+  see [Converting between numbers](#converting-between-numbers) below.
 - **enumerable** types have a finite, listable set of values.  Only `enum`
   qualifies; this is what lets a reshape spread the values across column names.
 
@@ -142,15 +144,28 @@ points are assigned, and are accepted.
 
 ## Converting between numbers
 
-Because arithmetic never converts silently, a conversion is written with
-`cast`.  The brackets name the type you want, and, where there is more than
-one way to get there, how:
+An integer literal adapts only where it is written.  A named value keeps its
+type, so after `let limit { 80 }`, `limit` is an `int` everywhere, and
+`r.duration > limit` on a `real` duration is an error; a literal also does
+not adapt as a function argument, a record field, or the exponent of `^`.
+An `int` column beside a `real` is likewise an error, and the message names
+the conversion: `r.count * r.rate` is written `cast[real] r.count * r.rate`.
+
+Outside the literal and `/`, a conversion is written with `cast`.  The
+brackets name the type you want, and, where there is more than one way to
+get there, how:
 
 | from     | to     | write                  | result                                  |
 | ---      | ---    | ---                    | ---                                     |
 | `int`    | `real` | `cast[real] n`         | always succeeds                         |
 | `real`   | `int`  | `cast[int, round] x`   | rounds; the mode is required            |
 | `real`   | `int!` | `cast[int!, exact] x`  | invalid unless `x` is a whole number    |
+
+A cast to the type a value already has returns the value: `cast[real] x` of a
+`real` is `x`, and `cast[int, round] n` of an `int` is `n`, whatever the
+mode.  So a function meant for both kinds of number can convert its argument
+without knowing which one it received.  Such a cast still cannot fail, so
+`cast[int!, exact]` of an `int` is an error.
 
 The rounding modes are `floor`, `ceil`, `trunc`, `round`, and `round_even`.
 `round` sends a half away from zero (`2.5` becomes `3`, `-2.5` becomes `-3`);

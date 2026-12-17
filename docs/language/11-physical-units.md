@@ -179,8 +179,11 @@ bare `real`):
 - **Keys**: a dimensioned column is not key-eligible, exactly as `real`
   is not.
 
-Mixing `int` with any `real`-backed domain remains a type error (no
-coercion, ADR 0014).
+Mixing an `int` with a `real`-backed domain is a type error (ADR 0014),
+except for an integer literal, which reads as bare `real` (so `2 * mass`
+is a mass and `mass + 1` a dimension error), and an `int` operand of `/`,
+which reads as bare `real` too (so `d / n` keeps `d`'s dimension;
+ADR 0074).
 
 ## Conversion and normalization
 

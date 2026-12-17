@@ -102,6 +102,7 @@ same value however its rows were ordered or split, and a sum like
 A statistic never skips a missing value silently.  Over an optional column
 it is an error, and the program says what a missing value should count as
 before reducing, for example
-`stats.mean (map (|v| v ?? 0.0) b.temperature)`.  The same goes for an
-`int` column, which is converted first:
-`stats.mean (map (|c| cast[real] c) b.cycles)`.
+`stats.mean (map (|v| v ?? 0.0) b.temperature)`.  An `int` column works
+as it is with `stats.mean` and `stats.median`, whose division reads it as
+`real`: `stats.mean b.cycles`.  The other statistics take it converted:
+`stats.var_samp (map (|c| cast[real] c) b.cycles)`.
