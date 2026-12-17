@@ -1148,6 +1148,10 @@ pub struct FiberFacts {
     /// The columns an order may end in: orderable and total (a failure is
     /// never a column).
     pub orderable: BTreeSet<String>,
+    /// The keyless `store` the table reads whole, if it does, so a missing
+    /// completeness is best fixed at its declaration.  Set by the caller,
+    /// which knows the sources.
+    pub keyless_store: Option<String>,
 }
 
 impl FiberFacts {
@@ -1171,6 +1175,7 @@ impl FiberFacts {
                 .filter(|c| c.domain.is_orderable() && table.qualifiers.totality.is_total(&c.name))
                 .map(|c| c.name.clone())
                 .collect(),
+            keyless_store: None,
         }
     }
 
@@ -1290,6 +1295,14 @@ impl Context {
             aliases: BTreeMap::new(),
             in_fn_body: false,
             dead: false,
+        }
+    }
+
+    /// Mark the fiber in scope as a keyless `store`'s, for the
+    /// completeness remedy.
+    pub(crate) fn mark_keyless_store(&mut self, store: Option<String>) {
+        if let Some(facts) = &mut self.fiber_facts {
+            facts.keyless_store = store;
         }
     }
 
@@ -3998,9 +4011,8 @@ fn require_whole_fiber(ctx: &Context, what: &str, span: Span) -> Result<(), Vec<
         Some(facts) if !facts.complete => Err(vec![TypeError::new(
             format!(
                 "{what} weighs each element against the whole bag, so it \
-                 needs completeness over the current key like any reducer; \
-                 establish it with `assume {{ complete }}` first, after any \
-                 `demote` (the fact does not survive a key coarsening)"
+                 needs completeness over the current key like any reducer; {}",
+                completeness_remedy(facts.keyless_store.as_deref())
             ),
             span,
         )]),
@@ -4126,15 +4138,33 @@ fn require_complete_fiber(
     Err(vec![TypeError::new(
         format!(
             // ADR 0037 decision 5.
-            "{what} at `` `{}` `` contains its reduction (every output row \
-             folds a prefix of the bag, and its last row is the fold itself), \
-             so it needs completeness over the current key like any reducer; \
-             establish it with `assume {{ complete }}` first, \
-             after any `demote` (the fact does not survive a key coarsening)",
-            row.spelling
+            "{what} at the combiner `{}` contains its reduction (every output \
+             row folds a prefix of the bag, and its last row is the fold \
+             itself), so it needs completeness over the current key like any \
+             reducer; {}",
+            row.spelling,
+            completeness_remedy(facts.keyless_store.as_deref())
         ),
         span,
     )])
+}
+
+/// How to establish the completeness a reducer demands.  Over a keyless
+/// `store` read whole, declaring it a `registry` makes the fact hold by
+/// mechanism (ADR 0076); elsewhere the claim is `assume { complete }`,
+/// after any `demote`, since a registry's fact does not survive a
+/// coarsening (ADR 0035).
+pub(crate) fn completeness_remedy(keyless_store: Option<&str>) -> String {
+    match keyless_store {
+        Some(store) => format!(
+            "`{store}` is a keyless `store`, so declare it a `registry` \
+             instead, which is complete by mechanism, or else establish \
+             completeness with `assume {{ complete }}` first"
+        ),
+        None => "establish it with `assume { complete }` first, after any \
+                 `demote` (the fact does not survive a key coarsening)"
+            .to_string(),
+    }
 }
 
 /// The columns a key lambda's components project (`|r| r.c`, possibly under

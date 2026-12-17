@@ -2,7 +2,9 @@
 
 use mensura_syntax::{Expr, ExprKind, RecordItem, Span};
 
-use crate::expr_check::{Context, Ty, TypeError, field_reduction, peel_block, type_expr};
+use crate::expr_check::{
+    Context, Ty, TypeError, completeness_remedy, field_reduction, peel_block, type_expr,
+};
 use crate::record::Elaborated;
 use crate::table::{
     Arranged, Cardinality, Column, Completeness, Content, Functional, Qualifiers, Rectangles,
@@ -37,7 +39,9 @@ pub(super) fn op_map_bags(
 ) -> Result<PipeTy, Vec<TypeError>> {
     let table = expect_table(input, span)?;
     let (params, body) = lambda_params(args, "map_bags", 2, span)?;
-    let ctx = Context::bag(&sources.ambient, params[0], params[1], &table);
+    let keyless_store = sources.keyless_store(&table);
+    let mut ctx = Context::bag(&sources.ambient, params[0], params[1], &table);
+    ctx.mark_keyless_store(keyless_store.clone());
     // A block body is read through to its result (ADR 0072).
     let (inner, body) = peel_block(&ctx, body)?;
     let ctx = inner.unwrap_or(ctx);
@@ -48,9 +52,11 @@ pub(super) fn op_map_bags(
         && table.qualifiers.completeness != Completeness::Complete
     {
         return Err(error(
-            "a reducing `map_bags` needs completeness over the current key (a \
-             fold over a partial bag is silently wrong); establish it with \
-             `assume { complete }` first, after any `demote` (the fact does not survive a key coarsening)",
+            format!(
+                "a reducing `map_bags` needs completeness over the current key \
+                 (a fold over a partial bag is silently wrong); {}",
+                completeness_remedy(keyless_store.as_deref())
+            ),
             span,
         ));
     }
