@@ -30,6 +30,24 @@ pub(crate) fn did_you_mean(
         .map(|(_, c)| c)
 }
 
+/// The `k` candidates nearest `name`: those containing it, or contained in
+/// it, first (`argmax` finds `max`), then by edit distance.
+pub(crate) fn nearest(
+    name: &str,
+    candidates: impl IntoIterator<Item = String>,
+    k: usize,
+) -> Vec<String> {
+    let mut ranked: Vec<(bool, usize, String)> = candidates
+        .into_iter()
+        .map(|c| {
+            let unrelated = !(c.contains(name) || name.contains(c.as_str()));
+            (unrelated, distance(name, &c), c)
+        })
+        .collect();
+    ranked.sort();
+    ranked.into_iter().take(k).map(|(_, _, c)| c).collect()
+}
+
 /// `"; did you mean `x`?"` or `""`.
 pub(crate) fn suffix(name: &str, candidates: impl IntoIterator<Item = String>) -> String {
     match did_you_mean(name, candidates) {

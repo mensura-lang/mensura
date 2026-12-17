@@ -779,7 +779,9 @@ computes it (`Mensura.rankedList_arrange_eq`): one sort, O(n log n).
 `bag.count_true` are const bindings in the bundled `bag` module
 (`12-modules-and-imports.md`), each a partial application of `fold` at one
 row of the table; `bag.count_if` takes a predicate first and becomes one
-once it is applied.  They are imported
+once it is applied.  `bag.first_by` and `bag.last_by` are `fold_by` at
+`` `<:` `` and `` `:>` ``, taking a value mapper, an order key, and the
+fiber (ADR 0080).  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
 `mean` is expressible rather than primitive (`bag.sum b.x / #b`),
 and is named `stats.mean` in the statistics module below.
@@ -1514,7 +1516,8 @@ key columns contain a grading or cover every column, so `last
 needs no claim when those are its only attributes.  A missing value has
 no place in the order and no rule places it first or last: a placement is
 a leading component computed upstream.  A field of the row at an extreme
-is `` fold_by `:>` `` (or `` `<:` ``) with a sequence key, and every tied
+is `bag.last_by` (or `bag.first_by`), `` fold_by `:>` `` (or `` `<:` ``)
+with a sequence key, and every tied
 row is `map_ranked` with `through == #b`, which carries no tie demand.
 The mode is the counting case: count per value, `demote` the value, then
 `last (n, v)`, the direction of `v` choosing among equally frequent

@@ -58,16 +58,26 @@ impl ModuleEnv {
     }
 
     /// Why `module.member` does not resolve: a private binding says so
-    /// (ADR 0075 decision 3), and a suggestion draws on the exports only.
+    /// (ADR 0075 decision 3), and a suggestion draws on the exports only:
+    /// one close spelling, else the nearest few.
     pub(crate) fn missing_member(&self, module: &str, member: &str) -> String {
         if self.private.contains(member) {
-            format!("`{member}` is not exported by `{module}`")
-        } else {
-            format!(
-                "module `{module}` has no member `{member}`{}",
-                crate::suggest::suffix(member, self.values.keys().cloned())
-            )
+            return format!("`{member}` is not exported by `{module}`");
         }
+        let exports = self.values.keys().cloned();
+        let hint = match crate::suggest::did_you_mean(member, exports.clone()) {
+            Some(c) => format!("; did you mean `{c}`?"),
+            None => {
+                let near = crate::suggest::nearest(member, exports, 3);
+                if near.is_empty() {
+                    String::new()
+                } else {
+                    let list: Vec<String> = near.iter().map(|c| format!("`{c}`")).collect();
+                    format!("; its nearest members are {}", list.join(", "))
+                }
+            }
+        };
+        format!("module `{module}` has no member `{member}`{hint}")
     }
 }
 
@@ -579,20 +589,23 @@ mod tests {
         }
     }
 
-    /// The `bag` oracle (ADR 0031, Decision 8): each binding and the combiner
-    /// it folds with.  Editing `stdlib/bag.mensura` without editing this fails
-    /// the test in both directions, exactly as `si_oracle` does.
-    fn bag_oracle() -> Vec<(&'static str, &'static str)> {
+    /// The `bag` oracle (ADR 0031, Decision 8): each binding, the fold it
+    /// is (`fold`, or `fold_by` for the ordered pair of ADR 0080), and the
+    /// combiner it folds with.  Editing `stdlib/bag.mensura` without editing
+    /// this fails the test in both directions, exactly as `si_oracle` does.
+    fn bag_oracle() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
-            ("sum", "+"),
-            ("prod", "*"),
-            ("min", "<<"),
-            ("max", ">>"),
-            ("any", "or"),
-            ("all", "and"),
-            ("count_known", "+"),
-            ("count_true", "+"),
-            ("count_if", "+"),
+            ("sum", "fold", "+"),
+            ("prod", "fold", "*"),
+            ("min", "fold", "<<"),
+            ("max", "fold", ">>"),
+            ("any", "fold", "or"),
+            ("all", "fold", "and"),
+            ("count_known", "fold", "+"),
+            ("count_true", "fold", "+"),
+            ("count_if", "fold", "+"),
+            ("first_by", "fold_by", "<:"),
+            ("last_by", "fold_by", ":>"),
         ]
     }
 
@@ -603,13 +616,14 @@ mod tests {
             .as_ref()
             .expect("bag resolves cleanly");
         let oracle = bag_oracle();
-        for (name, combiner) in &oracle {
+        for (name, primitive, combiner) in &oracle {
             let value = env
                 .values
                 .get(*name)
                 .unwrap_or_else(|| panic!("bag has no binding `{name}`: stale oracle row"));
-            // Each binding is a partial `fold`, eta-expanded to a closure at
-            // const evaluation; the combiner is the backticked token inside.
+            // Each binding is a partial `fold` or `fold_by`, eta-expanded to
+            // a closure at const evaluation; the combiner is the backticked
+            // token inside.
             let ConstValue::Closure(c) = value else {
                 panic!("`{name}` is not a function binding");
             };
@@ -619,14 +633,14 @@ mod tests {
                 "`{name}` does not fold with `{combiner}`"
             );
             assert!(
-                rendered.contains("Name(\"fold\")"),
-                "`{name}` is not a `fold` (the ordered siblings live in \
-                 `series`)"
+                rendered.contains(&format!("Name(\"{primitive}\")")),
+                "`{name}` is not a `{primitive}` (the per-row siblings live \
+                 in `series`)"
             );
         }
         for name in env.values.keys() {
             assert!(
-                oracle.iter().any(|(n, _)| n == name),
+                oracle.iter().any(|(n, ..)| n == name),
                 "binding `{name}` has no oracle row: add it to `bag_oracle`"
             );
         }

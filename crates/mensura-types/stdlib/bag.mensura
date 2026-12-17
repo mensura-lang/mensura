@@ -2,7 +2,8 @@
 // Decision 8).
 //
 // Every binding here is a *definition*, not a builtin: a partial application
-// of `fold` at one row of the closed combiner table (ADR 0031, Decision 6),
+// of `fold`, or of `fold_by` for `first_by` and `last_by`, at one row of the
+// closed combiner table (ADR 0031, Decision 6),
 // written in the language and readable by anyone who asks what `max` means.
 // That is the point of the module, and the reason the aggregate vocabulary
 // left the initial environment: with `fold` a builtin there is no reason to
@@ -37,3 +38,14 @@ export let all   { fold `and` (|v| v) }
 export let count_known { fold `+`  (|v| if v is missing then 0 else 1) }
 export let count_if    { |p| fold `+` (|v| if p v then 1 else 0) }
 export let count_true  { count_if (|v| v) }
+
+// The value at the first row of the arrangement, and at the last (ADR
+// 0080).  Unlike the bindings above, these take a value mapper and an order
+// key over the row, then the fiber, not a projected bag: the order reads a
+// sibling of the value, so the row carrying both must be seen.  The value at
+// the maximum of an order is `last_by` with the measured value leading a
+// lexicographic key, its tie order after it:
+//
+//     bag.last_by (|r| r.label) (|r| (r.level, r.seq)) b
+export let first_by { fold_by `<:` }
+export let last_by  { fold_by `:>` }

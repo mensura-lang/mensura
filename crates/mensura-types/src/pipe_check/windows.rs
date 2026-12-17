@@ -2,7 +2,9 @@
 
 use mensura_syntax::{Expr, ExprKind, Span};
 
-use crate::expr_check::{FiberFacts, TypeError, identity_hint, tie_free, tie_remedy};
+use crate::expr_check::{
+    FiberFacts, TypeError, completeness_remedy, identity_hint, tie_free, tie_remedy,
+};
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Column, Completeness, WindowFact};
 
@@ -229,7 +231,12 @@ fn point_argument(arg: &Expr) -> Result<Vec<(&str, Span)>, TypeError> {
 /// injective, so both obligations discharge by the same rules.  There is no
 /// `earliest`: direction is already a value-level marker, and a dual name per
 /// point-reduction would double the vocabulary.
-pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeTy, Vec<TypeError>> {
+pub(super) fn op_last(
+    sources: &Sources,
+    input: PipeTy,
+    args: &[&Expr],
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
     let mut table = expect_table(input, span)?;
     let [p_arg] = args else {
         // `last desc p` flattens to two arguments, so the arity error is
@@ -325,10 +332,12 @@ pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeT
         && table.qualifiers.completeness != Completeness::Complete
     {
         return Err(error(
-            "`last` reduces each fiber to one row, which is silently wrong \
-             on a partial bag, so it needs completeness over the current key; \
-             establish it with `assume { complete }` first, after any \
-             `demote` (the fact does not survive a key coarsening)",
+            format!(
+                "`last` reduces each fiber to one row, which is silently wrong \
+                 on a partial bag, so it needs completeness over the current \
+                 key; {}",
+                completeness_remedy(sources.keyless_store(&table).as_deref())
+            ),
             span,
         ));
     }

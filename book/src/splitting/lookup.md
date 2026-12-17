@@ -357,9 +357,12 @@ are about.
   `int` ```: check which column the value reads.
 - ``` `code` of the key record may be missing ```: supply a default with
   `??`, as in `(.code = r.site ?? "none")`.
-- `` join would duplicate column `hours` ``: the looked-up table has a
-  column with the same name as one of the input's.  Rename it in a `let`
-  binding with `flat_map` and look into the binding.
+- ``the lookup into `rosters` would duplicate column `hours` ``: the
+  looked-up table has a column with the same name as one of the input's.
+  Rename it in a `let` binding with `flat_map` and look into the binding.
+  When the message adds that `rosters` demotes `hours` without reducing
+  its bags, the fix is upstream: that table still has a row per `hours`,
+  so reduce each bag with `map_bags` (or drop the column) there.
 - `a join's right side must be a source name`: the first argument is a
   pipeline written in place.  Bind it with `let` and pass the name.
 - ``a lookup into `sites` needs a key function giving the key record of
