@@ -86,3 +86,4 @@ both rows.
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
 | 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |
+| 0076 | A batch load establishes no completeness; a whole file is a keyless `attr*` registry; no implicit row key | Proposed |
