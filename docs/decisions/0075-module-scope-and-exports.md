@@ -7,10 +7,12 @@ names resolve where the module defines it, not at the call site.
 Amends `0027-modules-and-imports.md` Decision 2: a module exports only
 the bindings it marks, and lifts the deferral of imports inside a
 module.  Amends `0061-scalar-modules.md` decision 1: each primitive is
-private to the module that wraps it.  Implementation touches
-`docs/language/12-modules-and-imports.md`, `04-grammar.md`, the
-bundled module sources, `expr_check`, and lowering.  No `formal/`
-backing is needed (see "Formal note").  Issues #159 and #194.
+private to the module that wraps it.  Amends
+`0028-standard-library-si.md`: `si` re-exports the seven base units.
+Implementation touches `docs/language/12-modules-and-imports.md`,
+`04-grammar.md`, the bundled module sources, `expr_check`, and
+lowering.  No `formal/` backing is needed (see "Formal note").
+Issues #159, #191, and #194.
 
 ## Context
 
@@ -99,7 +101,42 @@ collide with its names (ADR 0027 decision 3 applies to exports only).
 
 Until a program file can be imported, `export` outside a bundled
 module's source is rejected as not yet supported, so the language
-accepts no marker without a meaning.
+accepts no marker without a meaning.  The message says why and what to
+do: `export` marks what a module offers to importers, a program file
+cannot be imported yet so it has nothing to export, and removing the
+word fixes it.
+
+### 3a.  A re-export item names a binding the module does not define
+
+```
+export_decl = "export" ( let_decl | ident ) ;
+```
+
+`export second` re-exports an unqualified name that is in the module's
+scope but not defined by it; today that means the built-in names.  One
+name per item and no terminator, mirroring `import_decl = "import"
+ident`.  The grammar stays LL(1): after `export`, the word `let`
+selects the binding form and any other identifier the re-export, so a
+binding literally named `let` cannot be re-exported.
+
+- **No new binding.**  A re-export does not define the name again, so
+  it cannot collide with the built-in (ADR 0030 makes collisions
+  errors) and cannot refer to itself.  The built-in base units stay
+  where ADR 0026 put them.
+- **Explicit, not implicit.**  "Imports are never re-exported"
+  (decision 5) is about a module's imports leaking to its importer
+  without a word; a re-export item is a deliberate line in the module.
+- **Imported members are deferred.**  `export math.sqrt` is not
+  accepted yet.
+
+### 3b.  `si` re-exports the seven base units
+
+`si` carries `export second`, `export meter`, `export kilogram`,
+`export ampere`, `export kelvin`, `export mole`, and `export candela`,
+so `si.second` works beside the bare `second`.  A writer who reaches
+for `si.` because scaled units live there (`si.kilometer`) no longer
+trips on the base units (#191).  This amends the contents of `si`
+fixed by ADR 0028.
 
 ### 4.  Each primitive is private to the module that wraps it
 
@@ -114,9 +151,10 @@ for names the compiler generates.
 
 An `import` inside a module is resolved in the module's environment
 and follows the program rules: qualified, collision-free, acyclic
-(ADR 0027 decision 3).  Imports are never re-exported: a module that
-imports `math` does not expose `math` to its importer.  This is what
-lets `stats` write `math.sqrt` instead of `__sqrt`, and it is the rule a
+(ADR 0027 decision 3).  Imports are never re-exported implicitly: a
+module that imports `math` does not expose `math` to its importer
+(an explicit re-export item is decision 3a).  This is what lets
+`stats` write `math.sqrt` instead of `__sqrt`, and it is the rule a
 third-party module needs in any case.
 
 ### 6.  A call is checked against what the function requires, at the call
@@ -180,6 +218,7 @@ substitution.
 - The initial environment a program sees shrinks by every primitive.
 - Every bundled module marks its API with `export`, one word per
   exported binding.
+- `si.second` and the other base units resolve through `si`.
 - Call errors on module functions name the function the user called.
 
 ## Alternatives considered
@@ -201,9 +240,6 @@ substitution.
 
 ## Open questions
 
-- Whether `export` in a program file should be accepted and inert
-  rather than rejected, once the distribution layer defines when a
-  program file is importable.
 - `exposing` lists (selective unqualified import) are the importer's
   side of visibility and stay deferred (ADR 0027 open questions).
 
@@ -213,5 +249,8 @@ substitution.
   bundled resolution) and `docs/decisions/0030-const-functions.md`
   (call-site typing and inlining).
 - `docs/decisions/0061-scalar-modules.md` (the primitives).
+- `docs/decisions/0026-dimensional-physical-units.md` (the base units)
+  and `docs/decisions/0028-standard-library-si.md` (the contents of
+  `si`).
 - `docs/language/12-modules-and-imports.md` (the implemented surface
   this changes).

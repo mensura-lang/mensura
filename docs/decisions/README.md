@@ -39,7 +39,7 @@ both rows.
 | 0025 | Nomenclature sweep; the translation reference | Accepted; `lookup_total` per 0065 |
 | 0026 | Dimensions as `D[real]` over the seven SI bases | Accepted |
 | 0027 | Top-level `let`, `import`, bundled modules | Accepted; exports and module imports per 0075 |
-| 0028 | The bundled `si` standard library | Accepted |
+| 0028 | The bundled `si` standard library | Accepted; re-exports base units per 0075 |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
 | 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072; module scope per 0075 |
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
@@ -86,4 +86,4 @@ both rows.
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
 | 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |
-| 0075 | A module body resolves names in its module; bindings are private unless marked `export` | Proposed; amends 0027, 0030, 0061 |
+| 0075 | A module body resolves names in its module; bindings are private unless marked `export` | Proposed; amends 0027, 0028, 0030, 0061 |
