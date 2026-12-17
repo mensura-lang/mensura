@@ -905,6 +905,20 @@ mod tests {
                 "unknown column `machine`",
             ),
             ("readings |> union", "expects a pair"),
+            // A schema mismatch names its first difference.
+            (
+                "(readings, readings |> demote ts) |> union",
+                "`ts` is a key column of the first table but an attribute of the second",
+            ),
+            (
+                "(readings, readings |> flat_map |k, r| (.extra = 1, ...r)) |> union",
+                "`extra` is an attribute of the second table only",
+            ),
+            (
+                "(readings |> flat_map |k, r| (.x = r.machine), \
+                  readings |> flat_map |k, r| (.x = r.temperature)) |> union",
+                "`x` is text in the first table but real in the second",
+            ),
             ("readings |> demote bogus", "not a key column `bogus`"),
             (
                 "readings |> promote machine |> demote machine machine",
