@@ -33,6 +33,7 @@ view whole_only {
   readings
     |> flat_map |_, r|
          if (cast[int!, exact] r.level) is invalid then ()
+         // The cast cannot fail here, so the `0` is never stored.
          else (.level = cast[int!, exact] r.level !! 0)
 }
 
