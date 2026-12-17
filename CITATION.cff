@@ -20,6 +20,7 @@ authors:
     affiliation: "Instituto Curvelo; Universidade Federal de São Paulo (UNIFESP)"
 version: 0.1.0
 date-released: 2026-12-17
+doi: 10.5281/zenodo.25338669
 license:
   - MIT
   - Apache-2.0
