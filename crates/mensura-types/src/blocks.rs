@@ -196,7 +196,7 @@ fn each_child(e: &Expr, mut f: impl FnMut(&Expr)) {
         | ExprKind::Float(_)
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
-        | ExprKind::Marker(_)
+        | ExprKind::Marker(..)
         | ExprKind::Name(_)
         | ExprKind::Combiner(_)
         | ExprKind::TypeApp { .. } => {}

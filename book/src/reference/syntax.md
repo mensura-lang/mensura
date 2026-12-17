@@ -107,7 +107,8 @@ The stages:
 - `unpivot name value`: gather columns into an enum column.
 - `window w column width step`: assign rows to windows of time.
 - `closed`: keep only finished windows.
-- `last column`, or `last (desc column)`: keep each bag's newest row.
+- `last column`, `last (desc column)`, or `last (column, column, ...)`:
+  keep each bag's row with the largest point, later columns breaking ties.
 - `dense w population column`: complete the window grid.
 - `assume { complete }`, `assume { arranged }`, `assume { confined }`:
   state a fact the checker cannot derive.
@@ -151,7 +152,8 @@ The expressions:
   `s |> parse[real!] "{:,}"`: a value from a text.
 - `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as
   `(parse[...] t s).a`: a record from a text.
-- `missing`, `invalid`: a missing or invalid value.
+- `missing`, `invalid "reason"`: a missing or invalid value; the reason, a
+  string literal, is required and says which rule the value broke.
 - `{ let a = x; let b = a * 2.0; (.a = a, .b = b) }`: a block, anywhere
   its result may stand.
 
@@ -219,7 +221,11 @@ operands (`hits / total` is a `real`).  After `flat_map |_, r| if r.x is missing
 ## Library
 
 A module is used after `import`, and its members are written
-`module.name`.
+`module.name`.  The helpers a module defines for itself are not
+members (`stats.n` is an error), and your own names never
+change what a module's function computes.  When a call to a module
+function fails, the error points at the argument and says what the
+function takes.
 
 **`bag`** reduces a bag's column to one value: `bag.sum b.x`.
 
@@ -240,6 +246,7 @@ A module is used after `import`, and its members are written
 | `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
 | `cov_pop`, `cov_samp`, `corr` | of two columns |
 | `quantile_w q x n` | each row counts `n` times |
+| `mode` | the most frequent value, the smallest among ties; any orderable column |
 
 The two-column functions read each column with a function:
 `stats.corr (|r| r.x) (|r| r.y) b`, and
@@ -285,11 +292,14 @@ the value and the second reads what to order by.
 | `rank` | takes the order only |
 
 `series.rank (|r| r.at) b` ranks by `at`.  Wrap an order in `desc` to
-reverse it.
+reverse it.  An order may be several values in parentheses,
+`|r| (r.day, desc r.seq)`: compared on the first, and on the next only
+among rows equal on the ones before.
 
 **`si`** is units of measure: `15.0 * si.minute`, `2.0 * si.kilometer`.
 The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
-and `candela` need no import.
+and `candela` need no import, and `si` offers them too: `si.second` is
+`second`.
 
 The reductions are built from four functions that need no import, and
 that take an operator in backticks: `fold` reduces a bag, `scan` and
@@ -303,6 +313,7 @@ through it, equal for ties.
 fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
 fold_by (unicode.join ", ") (|r| r.name) (|r| r.at) b
+fold_by `:>` (|r| r.name) (|r| (r.x, r.at)) b
 map_ranked (|_| 1) (|below| |through| |r| below + 1) (|r| r.x) b
 ```
 

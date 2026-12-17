@@ -212,6 +212,14 @@ fn collect_declarations<'a>(
                 check_case(&i.name.name, i.name.span, Case::Snake, "import", errors);
                 imports.push(i);
             }
+            // Only a bundled module's source gives `export` a meaning
+            // (ADR 0075 decision 3).
+            Item::Export(e) => errors.push(ResolveError::new(
+                "`export` in a program file is not yet supported: it marks what a \
+                 module offers its importers, and a program file cannot be imported \
+                 yet, so it has nothing to export; remove the word `export`",
+                Span::new(e.span.start, e.span.start + "export".len()),
+            )),
             Item::Let(l) => match &l.kind {
                 LetKind::DimAlias { params, body } => {
                     collect_dim_alias(&l.name, params, body, &mut dim_aliases, errors);
@@ -422,7 +430,7 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
         resolve_type(ty, units, enums, dim_aliases)
     };
     let (const_values, const_errors) =
-        eval_const_bindings(const_decls, &modules, &ascription, false);
+        eval_const_bindings(const_decls, &modules, &ascription, None);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -438,16 +446,7 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
         }
     }
     for (name, env) in &modules {
-        // `from_module` marks a member function's body as belonging to another
-        // file, so a diagnostic from inside it reports at the call site rather
-        // than at an offset into the module's source (spans have no file
-        // identity yet, as the import diagnostics above also work around).
-        let members = env
-            .values
-            .iter()
-            .filter_map(|(n, v)| Some((n.clone(), v.ty()?.from_module())))
-            .collect();
-        ambient.insert(name.clone(), crate::expr_check::Ty::Record(members));
+        ambient.insert(name.clone(), env.record());
     }
     // The enums, under names no program can write, so that a bracket naming
     // one types (`parse[Status!]`, ADR 0068) and its lowering can carry the
@@ -1138,7 +1137,7 @@ mod tests {
             ),
             ("let x: int! { 1 }", &["takes no `!`"]),
             // A const expression has no failure either.
-            ("let x { invalid }", &["not a const expression"]),
+            ("let x { invalid \"never\" }", &["always invalid: never"]),
             ("let x { 1 !! 2 }", &["`!!`"]),
             // `id` is both the key field and a declared attribute.
             (
@@ -1176,6 +1175,9 @@ mod tests {
                 &["unknown name `stats`", "add `import stats`"],
             ),
             ("let x { math.sqrt 2.0 }", &["unknown module `math`", "add `import math`"]),
+            // A program file cannot be imported, so it has nothing to export.
+            ("export let x { 1 }", &["not yet supported", "remove the word `export`"]),
+            ("export second", &["not yet supported", "nothing to export"]),
             ("let x { 2.0 * unicode }", &["unknown name `unicode`", "add `import unicode`"]),
             // An `attr` column in a `bag` store is deferred (ADR 0022).
             (

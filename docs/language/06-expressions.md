@@ -66,6 +66,10 @@ Each bracket has exactly one role:
   (`docs/decisions/0043-record-spread.md`).  A `( )` is *either* a
   positional collection or all record items, never mixed.  A
   heterogeneous sequence `([ ... ])` is reserved for the future (ADR 0015).
+  In an **order key**, `(a, desc b, ...)` is a lexicographic key (ADR
+  0078): compared on `a`, then on `b` among elements equal on `a`, each
+  component in its own direction.  Its components need not share a type,
+  and it is not a value: it cannot be stored or computed with.
 - **`{ }`** is for blocks and declaration bodies.  In expression
   position it is a block, `{ let a = x; result }`, a value wherever its
   result may stand ("Blocks" below,
@@ -307,6 +311,19 @@ A backtick-quoted operator (`` `+` ``, `` `<<` ``, `` `:>` ``) is a
 **combiner**, the argument the reductions take.  The set of admissible
 operators is closed, so an unknown combiner is an error naming the table;
 it extends by decision record, never by assertion at a call site.
+
+An **order key** is the lambda the ordered primitives (`scan`,
+`prescan`, `fold_by`, `map_ranked`) take, and `last`'s point is its
+column-name form.  It lands in an orderable domain, total and valid,
+since a missing or failed value has no place in the order; `desc e`
+orders by the dual; and a parenthesized sequence `|r| (r.day, desc
+r.seq)` orders lexicographically, the later components deciding only
+among elements equal on the earlier ones (ADR 0078).  `desc` of a
+sequence flips each component, and a nested sequence flattens.  No rule
+places missing values first or last: a placement is written as a leading
+component (`|r| (if r.x is missing then 0 else 1, r.x ?? 0.0, r.at)`).
+The typing of keys, and when an order is tie-free, is
+`09-typing-reference.md` section 5.4.
 
 ### Temporal arithmetic (ADR 0036)
 
@@ -624,7 +641,7 @@ The rules mirror the missing axis, one for one:
   has none.
 
 What produces a `!` is the exact cast, `cast[int!, exact] x`, the literal
-`invalid`, and the two operations the data can make undefined (ADR 0056,
+`invalid "reason"`, and the two operations the data can make undefined (ADR 0056,
 Decisions 6 and 7): `a / b` unless `b` is known non-zero, and `a ^ b` with
 a `real` exponent unless `a` is known non-negative and, when `b` is not a
 non-negative literal, non-zero (a negative integer exponent on a
@@ -638,8 +655,15 @@ positives positive, since a bag is never empty; an `if` keeps what both
 branches share.  Non-zero does not survive `*` or `^`, because a product
 of two small values rounds to zero, except for values that are exactly
 one: a unit is, and so is a product, quotient, or integer power of ones,
-so `9.8 * meter / second^2` is plain.  Anything else has no fact.  The
-rules are proved in `formal/Mensura/Expr/Sign.lean`.
+so `9.8 * meter / second^2` is plain.  An expression built only from
+literals, consts, units, and operators on them has the facts of the value
+it folds to, computed as the evaluator computes it, so
+`x / (60.0 * si.minute)` is plain (ADR 0077 decision 3); a closed
+expression that folds to a value cannot fail, and one that folds to a
+failure, `x / (2.0 - 2.0)`, is an error (below).  A comparison in
+an `if` condition gives its branch facts on a path (below).  Anything
+else has no fact.  The rules are proved in
+`formal/Mensura/Expr/Sign.lean`.
 
 **Undefined and unrepresentable** (ADR 0060).  An undefined result has
 no correct answer, and is the `!` above.  An unrepresentable result has
@@ -666,20 +690,60 @@ fold over `int` accumulates exactly and checks only its result, so
 whether a sum is unrepresentable does not depend on the order of its
 values.
 
-`missing` and `invalid` are **literals**: the absent value and the failed
-one.  With the first a failure discharges into an absence,
+`missing` and `invalid "reason"` are **literals**: the absent value and
+the failed one.  With the first a failure discharges into an absence,
 `cast[int!, exact] r.x !! missing`.  With the second a program declares
-its own failures, which is how a domain rule rejects a value:
+its own failures, which is how a domain rule rejects a value, and says
+which rule (ADR 0079):
 
 ```mensura
-if r.age >= 0 then r.age else invalid
+if r.age >= 0 then r.age else invalid "an age is never negative"
 ```
 
-Neither has a scalar type of its own.  It takes one as the default of
-`??` or `!!` (from the left operand) or from the other branch of an `if`,
-and is an error anywhere else.  A discharge whose default is the state it
-discharges (`x ?? missing`, `x !! invalid`) is rejected, since it does
-nothing.  Typing a literal from a record field's annotation,
+The reason is required and is a string literal, fixed at compile time;
+a bare `invalid` used as a value is an error asking for one.  `missing`
+takes none: an absent value states that nothing was recorded, not that
+a rule was broken.  Every built-in failure has a reason of its own too
+("real division by zero").  A reason is compile-time only: a failed
+value at run time carries none.
+
+Neither literal has a scalar type of its own.  It takes one as the
+default of `??` or `!!` (from the left operand) or from the other branch
+of an `if`, and is an error anywhere else.  A discharge whose default is
+the state it discharges (`x ?? missing`, `x !! invalid "msg"`) is
+rejected, since it does nothing.
+
+**Folding decides.**  Folding extends to booleans (ADR 0079): a
+comparison whose operands both fold, and `not`, `and`, and `or` over
+operands that all fold, fold to `true` or `false`; a connective needs
+every operand, since it is strict.  An `if` whose condition folds has
+the type of the branch it takes, so `if 1 > 0 then a / b else 0.0` is
+typed as `a / b` is.  The branch not taken is still checked, but nothing
+in it is reached.  A value that folding decides is invalid is a compile
+error whose message is the reason:
+
+- Written directly in a view, it is reported at the condition that
+  selects the `invalid` or at the failing operation (`1.0 / 0`).
+- Reached through a call, the body is typed with the arguments' values
+  (`12-modules-and-imports.md`), and the error is reported at the
+  argument whose value decides it, phrased for the function called:
+  ``stats.quantile 90.0 b.x`` is "`stats.quantile` is always invalid
+  here: `p` is a fraction in [0, 1] ...", at `90.0`.  Where no single
+  argument decides it, the error is at the call.
+
+So a function with a domain rule on a parameter states it once, and a
+call whose literal satisfies it pays nothing: `stats.quantile 0.9 b.x`
+is a plain `real`, while a computed `p` gives `real!`.
+
+A discharge with **nothing to remove** is rejected too (ADR 0077
+decision 6): a `!!` on a value with no `!` ("`!!` has nothing to remove:
+this value cannot be invalid") and a `??` on a value with no `?`, a value
+a guard or a narrowing has made total included.  The rule is not checked
+inside a function body, a const function or a bundled module's binding,
+since the body is typed at each call and a discharge one call needs may
+be dead at another; a lambda written in a view is checked.
+
+Typing a literal from a record field's annotation,
 `(.rate : real? = missing)`, waits for field annotations to be checked.
 
 ### Missing and invalid values, and the row
@@ -697,11 +761,52 @@ path (a name or a field path at any depth), the branch where the test is
 false sees the path without the tested marker: in
 `if r.previous is missing then a else b`, `b` sees `r.previous : real`.
 `not` swaps the branches, `a and b` narrows the `then` branch by the facts
-of both sides, and `a or b` the `else` branch.  Any other condition, `??`
-included, carries no fact, and a computed expression is not narrowed.  A
-`flat_map` body that forwards `r` from a narrowed branch outputs the
+of both sides, and `a or b` the `else` branch; `a or b` gives its `then`
+branch, and `a and b` its `else` branch, the facts both sides share.
+`and` and `or` are strict, so `b` is typed without `a`'s facts: in
+`r.n > 0 and r.x / r.n > 1.0` the division is still `real!`, and the guard
+is written as an enclosing `if`.  A computed expression is not narrowed;
+a block names it, `{ let d = r.a - r.b; if d > 0.0 then x / d else 0.0 }`.
+A `flat_map` body that forwards `r` from a narrowed branch outputs the
 narrowed columns as total.  The discharges for a default are `??` and
 `!!`, above.
+
+A **comparison** gives its branch sign facts on a path
+(`docs/decisions/0077-guards-discharge-failure.md`), so a guard that
+rules a failure out discharges it:
+`if r.sd > 0.0 then (r.x - r.mean) / r.sd else 0.0` is a plain `real`.
+For a path `p` and an expression `e` with the facts above:
+
+| `c` | `p` where `c` is true |
+|---|---|
+| `p > e`, `e` non-negative | positive |
+| `p >= e`, `e` non-negative | non-negative; positive if `e` is |
+| `p < e`, `e` a constant `<= 0` | non-zero |
+| `p <= e`, `e` a constant `< 0` | non-zero |
+| `p == e`, `int` | `e`'s facts |
+| `p != e`, `int` | non-zero if `e` is the constant `0` |
+
+A row reads with the operands in either order (`0.0 < p` is `p > 0.0`).
+Where a comparison is false its converse holds, the orderings being
+total on present values, so the `else` of `if p <= 0.0` sees `p`
+positive and the `else` of `if p == 0` sees it non-zero.  Orderings apply
+to `int`, `real`, and quantities (against a dimensioned zero,
+`0.0 * si.meter`), equality to `int` only.  A path's facts accumulate
+(`p != 0 and p >= 0` makes an `int` positive) and join those it already
+has.  The facts unlock `/`, `^`, `math.sqrt`, `math.ln`, `math.div`, and
+`math.mod` as the facts of an expression do.  A fact lives in its branch:
+a binding made before the guard keeps the type it was given, and no
+column carries a sign fact.
+
+A **defaulted condition** gives the facts of its sure branch:
+`(c) ?? false` is true only where `c` is present and true, so its `then`
+branch sees every path `c` tests (under operators that lift) present and
+has the facts of `c`; its `else` branch gets nothing.  `(c) ?? true` is the
+mirror for the `else` branch, and `(c) !! false` and `(c) !! true` the same
+for a failure.  So
+`if (r.sd > 0.0) ?? false then (r.x - r.mean) / r.sd else 0.0` is plain
+where `r.sd` is a `real?`.  The checker's facts are proved sound in
+`formal/Mensura/Expr/Guard.lean`.
 
 A *row* (an entity) being absent is a different thing: it is the key
 having no rows at all (`card 0`), "not sampled."  A value-scoped

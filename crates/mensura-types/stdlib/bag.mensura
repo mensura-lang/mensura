@@ -28,12 +28,12 @@
 // value counts as (`count_if (|v| v ?? false)`) rather than having it
 // skipped silently (ADR 0039, Decision 3).
 
-let sum   { fold `+`  (|v| v) }
-let prod  { fold `*`  (|v| v) }
-let min   { fold `<<` (|v| v) }
-let max   { fold `>>` (|v| v) }
-let any   { fold `or`  (|v| v) }
-let all   { fold `and` (|v| v) }
-let count_known { fold `+`  (|v| if v is missing then 0 else 1) }
-let count_if    { |p| fold `+` (|v| if p v then 1 else 0) }
-let count_true  { count_if (|v| v) }
+export let sum   { fold `+`  (|v| v) }
+export let prod  { fold `*`  (|v| v) }
+export let min   { fold `<<` (|v| v) }
+export let max   { fold `>>` (|v| v) }
+export let any   { fold `or`  (|v| v) }
+export let all   { fold `and` (|v| v) }
+export let count_known { fold `+`  (|v| if v is missing then 0 else 1) }
+export let count_if    { |p| fold `+` (|v| if p v then 1 else 0) }
+export let count_true  { count_if (|v| v) }

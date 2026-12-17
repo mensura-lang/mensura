@@ -1,0 +1,21 @@
+import stats
+
+unit Reading {}
+
+registry readings {
+  unit { Reading }
+  attr* { temperature: real }
+}
+
+view temperature_stats {
+  readings |> map_bags |_, b| (
+    .mean = stats.mean b.temperature,
+    .sd = stats.std_samp b.temperature !! missing)
+}
+
+view scored {
+  readings |> lookup_total temperature_stats
+           |> flat_map |_, r| (
+                .temperature = r.temperature,
+                .z = (r.temperature - r.mean) / r.sd !! missing)
+}

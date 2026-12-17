@@ -6,9 +6,10 @@
 //! on the `Ident` text in the position where they are expected.
 
 use crate::ast::{
-    Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
-    LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
-    ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
+    Attr, DomainEntry, EnumDecl, ExportDecl, Exported, Field, FlowEdge, Ident, ImportDecl, Item,
+    LatenessEntry, LetDecl, LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl,
+    Program, ShapeArg, ShapeDecl, ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr,
+    TypeKind, UnitDecl, ViewDecl,
 };
 use crate::expr::{
     BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, TypeArg, UnOp,
@@ -236,12 +237,35 @@ impl<'a> Parser<'a> {
             Ok(Item::Let(self.parse_let_decl()?))
         } else if self.at_keyword("import") {
             Ok(Item::Import(self.parse_import_decl()?))
+        } else if self.at_keyword("export") {
+            Ok(Item::Export(self.parse_export_decl()?))
         } else {
             Err(self.error(
                 "expected a `unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`, \
-                 `let`, or `import` declaration",
+                 `let`, `import`, or `export` declaration",
             ))
         }
+    }
+
+    /// `export_decl = "export" ( let_decl | ident )`.  After `export`, the
+    /// word `let` selects the binding form and any other identifier the
+    /// re-export, so one token decides.
+    fn parse_export_decl(&mut self) -> Result<ExportDecl, ParseError> {
+        let start = self.cur_span().start;
+        self.bump_keyword(); // `export`
+        let exported = if self.at_keyword("let") {
+            Exported::Let(self.parse_let_decl()?)
+        } else {
+            Exported::Name(self.expect_ident("`let` or the name to re-export after `export`")?)
+        };
+        let end = match &exported {
+            Exported::Let(l) => l.span.end,
+            Exported::Name(n) => n.span.end,
+        };
+        Ok(ExportDecl {
+            exported,
+            span: Span::new(start, end),
+        })
     }
 
     /// `partition_decl = "partition" ident "{" source_block parts_block
@@ -1298,13 +1322,32 @@ impl<'a> Parser<'a> {
                 if is_expr_reserved(&s) {
                     return Err(self.error(format!("`{s}` is a reserved operator, not a value")));
                 }
+                // In value position `invalid` takes its reason, a string
+                // literal (ADR 0079 decision 1); `is invalid` is parsed
+                // elsewhere, so the position decides.
+                if s == "invalid" {
+                    self.pos += 1;
+                    let TokenKind::Str(reason) = self.cur_kind().clone() else {
+                        return Err(ParseError {
+                            message: "`invalid` needs a reason: write `invalid \"...\"`, \
+                                      saying which rule the value breaks"
+                                .to_string(),
+                            span,
+                        });
+                    };
+                    let end = self.cur_span().end;
+                    self.pos += 1;
+                    return Ok(Expr {
+                        kind: ExprKind::Marker(Marker::Invalid, Some(reason)),
+                        span: Span::new(span.start, end),
+                    });
+                }
                 let kind = match s.as_str() {
                     "true" => ExprKind::Bool(true),
                     "false" => ExprKind::Bool(false),
                     // ADR 0056 decision 9: reserved in value position, as
                     // `true` and `false` are.
-                    "missing" => ExprKind::Marker(Marker::Missing),
-                    "invalid" => ExprKind::Marker(Marker::Invalid),
+                    "missing" => ExprKind::Marker(Marker::Missing, None),
                     _ => ExprKind::Name(s),
                 };
                 self.pos += 1;
@@ -2272,6 +2315,18 @@ mod tests {
                 "unit U { x: (length / time^2.0)[real] }",
                 "integer exponent",
             ),
+            // ADR 0079 decision 1: a value-position `invalid` takes a
+            // string-literal reason.
+            (
+                "bare invalid",
+                "view v { if a then b else invalid }",
+                "needs a reason",
+            ),
+            (
+                "invalid with a computed reason",
+                "view v { if a then b else invalid msg }",
+                "needs a reason",
+            ),
         ] {
             let err = parse_str(src)
                 .err()
@@ -2374,6 +2429,21 @@ mod tests {
             panic!("expected an ascribed value let");
         };
         assert_eq!(ty.named().unwrap().name, "real");
+    }
+
+    #[test]
+    fn export_selects_a_binding_or_a_re_export() {
+        let src = "export let km { 1000.0 * meter }\nexport second";
+        let program = parse_str(src).unwrap();
+        let Item::Export(km) = &program.items[0] else {
+            panic!("expected an export");
+        };
+        assert!(matches!(&km.exported, Exported::Let(l) if l.name.name == "km"));
+        let Item::Export(second) = &program.items[1] else {
+            panic!("expected an export");
+        };
+        assert!(matches!(&second.exported, Exported::Name(n) if n.name == "second"));
+        assert_eq!(second.span.slice(src), "export second");
     }
 
     #[test]
@@ -2538,6 +2608,10 @@ mod tests {
             ("registry r { unit { U } }", &["registry", "unit"]),
             (r#"enum Severity ordered { "low" }"#, &["enum", "ordered"]),
             ("import si\nlet km { 1000.0 * meter }", &["import", "let"]),
+            (
+                "export let n { 1 }\nexport second",
+                &["export", "let", "export"],
+            ),
         ] {
             let tokens = tokenize(src).expect("should lex");
             let parsed = parse_with_meta(&tokens).expect("should parse");
@@ -2598,8 +2672,10 @@ mod tests {
             ExprKind::Float(f) => f.to_string(),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Bool(b) => b.to_string(),
-            ExprKind::Marker(Marker::Missing) => "missing".to_string(),
-            ExprKind::Marker(Marker::Invalid) => "invalid".to_string(),
+            ExprKind::Marker(Marker::Missing, _) => "missing".to_string(),
+            ExprKind::Marker(Marker::Invalid, reason) => {
+                format!("(invalid {:?})", reason.as_deref().unwrap_or_default())
+            }
             ExprKind::Name(s) => s.clone(),
             ExprKind::Combiner(s) => format!("`{s}`"),
             ExprKind::TypeApp { head, args } => {
@@ -2962,7 +3038,10 @@ mod tests {
         assert_eq!(sexpr(&expr("a !! b !! c")), "(!! a (!! b c))");
         assert_eq!(sexpr(&expr("a / b !! missing")), "(!! (/ a b) missing)");
         assert_eq!(sexpr(&expr("(x ?? 0.0) !! 1.0")), "(!! (?? x 0) 1)");
-        assert_eq!(sexpr(&expr("if a then b else invalid")), "(if a b invalid)");
+        assert_eq!(
+            sexpr(&expr("if a then b else invalid \"why\"")),
+            "(if a b (invalid \"why\"))"
+        );
         // The two discharges have no rank against each other.
         for src in ["x ?? 0.0 !! 1.0", "x !! 1.0 ?? 0.0", "a !! b < c"] {
             assert!(expr_err(src).message.contains("needs parentheses"), "{src}");

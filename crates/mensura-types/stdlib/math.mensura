@@ -1,8 +1,9 @@
 // The `math` standard library: scalar functions on numbers (ADR 0061).
 //
-// Six bindings are the toolchain's primitives, named here and only here: a
-// program cannot write `__sqrt`, and reaches each as `math.sqrt` (ADR 0061
-// decision 1).  The rest are definitions over them, readable below.
+// Six bindings are the toolchain's primitives, in scope here and only here:
+// a program cannot write `__sqrt`, and reaches each as `math.sqrt`, as does
+// a module that imports `math` (ADR 0075 decision 4).  The rest are
+// definitions over them, readable below.  Every binding is exported.
 //
 // Bundled with the toolchain: a bare `import math` resolves here and only
 // here (ADR 0027, Decision 6).  The oracle test in
@@ -24,33 +25,33 @@
 //   `exp` and `ln` take dimensionless values only.
 
 // The absolute value of an `int`, a `real`, or a quantity.
-let abs { __abs }
+export let abs { __abs }
 
 // The square root, correctly rounded.
-let sqrt { __sqrt }
+export let sqrt { __sqrt }
 
 // `e` raised to a dimensionless value, and the natural logarithm.
-let exp { __exp }
-let ln { __ln }
+export let exp { __exp }
+export let ln { __ln }
 
 // Floor division of `int`s and its remainder: `div a b` rounds toward
 // negative infinity, and `mod a b` has the divisor's sign, so
 // `div a b * b + mod a b == a` and `mod a b` is in `[0, b)` for a positive
 // `b`.  `int / int` stays undefined; round a `real` with `cast[int, mode]`.
-let div { __div }
-let mod { __mod }
+export let div { __div }
+export let mod { __mod }
 
 // `-1.0`, `0.0`, or `1.0`, of any quantity: comparing `x` with `-x` needs no
 // zero of `x`'s dimension.
-let sign { |x| if x < -x then -1.0 else if -x < x then 1.0 else 0.0 }
+export let sign { |x| if x < -x then -1.0 else if -x < x then 1.0 else 0.0 }
 
 // Closeness, a predicate only: it is not transitive, so it is never a key or
 // a `lookup` criterion.  There is no default tolerance.
 //
 // `close_abs tol a b`: within `tol`, which has the operands' dimension.
-let close_abs { |tol| |a| |b| __abs (a - b) <= tol }
+export let close_abs { |tol| |a| |b| abs (a - b) <= tol }
 
 // `close_rel r a b`: within the fraction `r` of the larger magnitude.
 // Nothing is relatively close to zero but zero; `close_abs t a b or
 // close_rel r a b` is Python's `isclose`.
-let close_rel { |r| |a| |b| __abs (a - b) <= r * (__abs a >> __abs b) }
+export let close_rel { |r| |a| |b| abs (a - b) <= r * (abs a >> abs b) }

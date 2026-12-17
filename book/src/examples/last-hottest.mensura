@@ -1,0 +1,26 @@
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr { temperature: real }
+}
+
+// The hottest reading per machine; among equally hot readings, the latest.
+// The order ends in `taken_at`, which identifies a machine's reading, so
+// it has no ties and needs no claim.
+view hottest_reading {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> last (temperature, taken_at)
+}
+
+// The coldest reading per machine; among equally cold readings, the
+// latest.  `desc` of the whole order turns each part around.
+view coldest_reading {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> last (desc (temperature, desc taken_at))
+}

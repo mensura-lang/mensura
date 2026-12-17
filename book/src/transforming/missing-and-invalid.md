@@ -45,19 +45,31 @@ be both, write both, with parentheses: `(x ?? 0) !! 0`.  The checker asks
 for the parentheses, because the two operators have no order between
 them.
 
-## The literals `missing` and `invalid`
+## The literals `missing` and `invalid "reason"`
 
-`missing` is the missing value and `invalid` is the invalid one.
+`missing` is the missing value and `invalid "reason"` is the invalid one.
 
 - `x !! missing` turns a failure into a missing value, which a column can
-  hold.  In the example, `whole_level` is an `int?`.
-- `if r.age_days >= 0 then r.age_days else invalid` declares a failure of
-  your own: a rule of the domain that a value must pass.
+  hold.  In the example, `whole_level` is an `int?`.  Prefer it to a
+  literal default unless that number is meant: a failure replaced by `0`
+  reads downstream as a computed zero, while a missing value stays
+  visible.
+- `if r.age_days >= 0 then r.age_days else invalid "an age is never
+  negative"` declares a failure of your own: a rule of the domain that a
+  value must pass.  The string after `invalid` is required, and says
+  which rule the value broke; it is a string literal, written as it
+  should be read.  `missing` takes none: nothing was recorded, and no
+  rule was broken.
 
 A literal has no type by itself.  It takes the type of the value beside
 it: the left side of `??` or `!!`, or the other branch of an `if`.
 Anywhere else the checker rejects it, and it also rejects `x ?? missing`
-and `x !! invalid`, which would change nothing.
+and `x !! invalid "..."`, which would change nothing.
+
+The same goes for a default with nothing to replace: `x ?? d` where `x`
+cannot be missing, and `x !! d` where it cannot be invalid, are errors.
+Delete the `??` or the `!!`.  A default the data can never reach would tell
+a reader that a failure is possible where it is not.
 
 ## Testing: `is missing` and `is invalid`
 
@@ -72,16 +84,65 @@ sees `r.previous` as present, so it can compare it without a default.
 `not` swaps the branches, `and` combines what both sides establish in
 the `then` branch, and `or` does the same in the `else` branch:
 `if x is missing or y is missing then a else b` sees both present in `b`.
-Any other condition, `(x > y) ?? false` included, removes nothing.
 
 A row forwarded past the test keeps the narrowed field, so the output
 column is not optional: `rising` in the example drops the rows without a
 `previous` and its `previous` column is total.
 
 A test on a computed value removes nothing, since there is no name to
-narrow.  After `if (cast[int!, exact] r.level) is invalid then ...`, the
-`else` branch still casts again and discharges with `!!`, as `whole_only`
-does in the example.
+narrow.  Name the value in a block first, as `whole_only` does in the
+example: `let whole = cast[int!, exact] r.level;` and then
+`if whole is invalid then () else (.level = whole)`.  The kept rows need no
+default.
+
+## A guard that rules out a failure
+
+A comparison in an `if` condition tells its branches about the sign of a
+name or a field.  In
+
+```mensura,ignore
+if r.sd > 0.0 then (r.x - r.mean) / r.sd else 0.0
+```
+
+the division runs only where `r.sd` is positive, so it cannot fail, and
+the result is a plain `real` with no `!!`.  The same holds for a root
+(`if x >= 0.0 then math.sqrt x else 0.0`), a logarithm, a fractional
+power, and `math.div` or `math.mod` (`if n != 0 then math.mod k n else 0`).
+`per_day` in the example divides by an `int` age only where it is
+positive.
+
+- `p > e` makes `p` positive where `e` is not negative, `p >= 0.0` makes it
+  not negative, and `p < 0.0` makes it not zero.  The operands may come in
+  either order: `0.0 < p` is `p > 0.0`.
+- The `else` branch sees the opposite: after `if p <= 0.0 then ...`, the
+  `else` branch sees `p` positive.
+- On an `int`, `p != 0` makes `p` not zero, and so does the `else` of
+  `if p == 0`.
+- `not`, `and`, and `or` combine the facts as for `is missing`.  An `or`
+  that holds keeps what both sides say: `p < 0.0 or p > 0.0` makes `p`
+  not zero.
+
+A guard reaches a name or a field, never a computed value: name the value
+in a block first, `{ let d = r.a - r.b; if d > 0.0 then x / d else 0.0 }`.
+What the guard establishes stays in its branch.  A value bound before the
+`if` keeps the type it had, and a column carries no such fact to the next
+stage.
+
+`and` evaluates both sides, so `r.n > 0 and r.x / r.n > 1.0` still divides
+where `r.n` is zero, and the condition may be invalid.  Write the guard as
+an `if` around the division instead.
+
+A value that may be missing is compared after a test, or with its default
+in the condition.  `if (r.previous > 0.0) ?? false then a else b` sees
+`r.previous` present and positive in `a`, since the condition is true only
+where the comparison had an answer: `ratio` in the example does this.  Its
+`else` branch learns nothing, since `false` comes from either case.
+`?? true` gives the `else` branch the same, and `!! false` and `!! true` do
+it for an invalid value.
+
+A guard on a statistic's input does not help the statistic itself:
+`stats.std_samp` fails on a group of one, and no comparison names that.
+Store it with `!! missing`, as [Statistics](statistics.md) does.
 
 ## Where a marker must be gone
 
@@ -106,15 +167,44 @@ Two things produce an invalid value:
 
 - the exact conversion `cast[int!, exact] x`, when `x` is not a whole
   number ([Scalar types](../modelling/scalar-types.md));
-- the literal `invalid`;
+- the literal `invalid "reason"`;
 - a division `a / b`, unless `b` is known not to be zero;
 - a power `a ^ b` with a `real` exponent, unless `a` is known not to be
   negative (and not to be zero, when `b` may be negative).
 
 The checker knows a value is not zero or not negative from how it was
 computed: a literal, a unit, a count `#b`, a square `x * x`, and sums,
-products, and quotients of such values.  So `x / 2.0` and `x / #b` are
-plain, while `x / (a - b)` may be invalid.
+products, and quotients of such values.  An expression made only of
+literals, constants, and units has the sign of its value, so
+`x / (60.0 * second)` is plain too.  So `x / 2.0` and `x / #b` are plain,
+while `x / (a - b)` may be invalid, unless a guard rules zero out.
+
+## A value that is always invalid
+
+The checker works out the value of an expression made only of literals,
+constants, and units, comparisons and `and`, `or`, `not` included.  An
+`if` whose condition it works out this way has the type of the branch it
+takes: `if 1 > 0 then x / y else 0.0` is typed as `x / y` is.  The other
+branch is still checked.
+
+When the value it works out is invalid, the program is rejected, and
+the message is the reason: the string written after `invalid`, or the
+language's own for a built-in failure, such as `real division by zero`
+for `1.0 / 0`.  The same holds through a function call.  A function that
+rejects some of its arguments with `invalid "reason"` costs nothing at a
+call whose arguments pass, and a call whose argument fails is an error
+at that argument:
+
+```mensura
+{{#include ../examples/invalid-reason.mensura}}
+```
+
+Here `share 0.25 r.weight` is a plain `real`, and `share r.ratio
+r.weight` a `real!`, since the ratio is known only per row.  Writing
+`share 25.0 r.weight` would be rejected at `25.0`, with "`share` is
+always invalid here: a share is a fraction in [0, 1]".  The bundled
+statistics work the same way: `stats.quantile 90.0 b.x` is rejected at
+`90.0`.
 
 ## Catching a result too large: `try`
 
@@ -145,12 +235,24 @@ total is, whatever the order of the values.
 
 ## Errors you may see
 
-- `` `n` may be invalid, and a failure is never a column ``: add `!! d`
-  with a default, or `!! missing` to store the value as missing.
+- `` `n` may be invalid, and a failure is never a column ``: add
+  `!! missing` to store the value as missing, or `!! d` when the default
+  `d` is the value you mean.
 - `` an `if` condition may be invalid ``: add `!! true` or `!! false` to
   the condition, in parentheses.
 - `` an `if` condition may be missing ``: add `?? true` or `?? false`.
 - ``mixing `??` with `!!` needs parentheses``: write `(x ?? a) !! b`.
 - `` `invalid` has no type here ``: use it as the default of `!!` or as a
   branch of an `if` whose other branch is a value.
+- `` `invalid` needs a reason ``: write the rule the value breaks as a
+  string after it, `invalid "an age is never negative"`.
+- `` `f` is always invalid here: ... `` and `` this value is always
+  invalid: ... ``: the value can never be computed; the message is the
+  reason, at the argument or the operation that decides it.  Fix the
+  argument, such as `0.9` for a 90th percentile.
 - `` `is known` was removed ``: write `not (x is missing)`.
+- `` `!!` has nothing to remove: this value cannot be invalid ``: delete
+  the `!!`.  A guard, a test, or the value's own facts already rule the
+  failure out.
+- `` `??` has nothing to remove: this value cannot be missing ``: delete
+  the `??`, for the same reason.

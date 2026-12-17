@@ -1,0 +1,42 @@
+// Accepted: the most frequent value is the row at the maximum of a count,
+// with the value itself as the tie order.
+//
+// After the second `demote`, `{machine_id, status}` is a grading, so
+// `(n, desc status)` is tie-free and the result is determined: among
+// equally frequent statuses, the first declared.  `last n` alone would be
+// rejected, since two statuses can share a count.  The second completeness
+// claim is true by construction, but no tracked fact carries it through
+// the coarsening `demote`.  Over a projected bag the same reduction is
+// `stats.mode`.
+import stats
+
+enum Status ordered { "idle" "running" "fault" }
+
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr {
+    status: Status
+    level:  int
+  }
+}
+
+view usual_status {
+  readings |> demote taken_at
+           |> promote status
+           |> assume { complete }
+           |> map_bags |_, b| (.n = #b)
+           |> demote status
+           |> assume { complete }
+           |> last (n, desc status)
+}
+
+view usual_level {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> map_bags |_, b| (.level = stats.mode b.level, .status = stats.mode b.status)
+}

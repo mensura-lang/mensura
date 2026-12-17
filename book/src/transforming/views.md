@@ -158,7 +158,30 @@ machine's group the time is unique.  Nothing is claimed, because nothing needs
 to be.  This is the shape worth reaching for, and it is also just honest
 modelling: a reading really is identified by when it was taken.
 
-When the order genuinely can tie, say so:
+**An order can be several columns.**  Write them in parentheses,
+`|r| (r.temperature, r.taken_at)`: rows are compared on the first, and on
+the next only when they are equal on the ones before.  The later columns
+are the **tie order**, and when the order ends in the columns that
+identify a row, it has no ties, whatever the first columns are: two rows
+equal on all of them are the same row.  So ranking readings by temperature
+becomes unambiguous by adding the time:
+
+```mensura,ignore
+readings
+  |> demote taken_at
+  |> assume { complete }
+  |> map_bags |k, b| (.hottest = series.rank (|r| (desc r.temperature, r.taken_at)) b)
+```
+
+Among equally hot readings, the earlier one ranks first.  The compiler
+checks this the same way it checked the single column: the columns the
+order reads, together with the key, must identify the row.  An order that
+reads every column of the row is also accepted, since two rows equal in
+every column cannot be told apart, and keeping either is keeping the same
+row.  When the order can still tie, the error names the columns that would
+end it.
+
+When the order genuinely can tie, and any of the tied rows will do, say so:
 
 ```mensura,ignore
 readings
@@ -186,7 +209,10 @@ because every row sees at least itself.  `series.lead` is the mirror image: it
 is `lag` under the reversed order, so there the *last* row is the missing one.
 
 Descending order is marked on the key value (`desc r.temperature`), not on the
-operator, so each part of a key can go its own way.
+operator, so each part of a key can go its own way: `(desc r.temperature,
+r.taken_at)` is hottest first, earliest first among equals.  A `desc` in
+front of a whole order, `desc (r.temperature, r.taken_at)`, turns every
+part around.
 
 The window vocabulary is a library, not language: `cumsum`, `rank`, `lag`,
 `lead`, `first_value`, `last_value`, `running_min`, and `running_max` are
@@ -226,8 +252,12 @@ function, as `.seqs` does, so `9` comes before `10`.
 **Its demands are a reducer's and a scan's.**  The result speaks for the
 whole bag, so it needs completeness, like any reduction.  And the order must
 be unambiguous, like any scan: here `seq` came out of the key, so no two
-rows of a sensor share it.  When the order can tie, claim it with
-`assume { arranged }`, or the compiler reports it.
+rows of a sensor share it.  When the order can tie, end it in the columns
+that identify the row, as `.highest` does with `|r| (r.level, r.seq)`, or,
+if any order among the tied rows will do, claim it with
+`assume { arranged }`; otherwise the compiler reports it.  With
+`` `:>` `` and such an order, `fold_by` gives a value of the row at the
+largest key: `.highest` is the label of the tag with the highest level.
 
 Missing values do not enter the fold: give a default with `??` in the
 value function, or filter the rows first.  A bag is never empty, so the

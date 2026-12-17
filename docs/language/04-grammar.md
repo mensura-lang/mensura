@@ -56,8 +56,9 @@ they are expected*, not by reserving them globally.
 
 An **identifier** is a UAX#31 identifier, with a leading `_` allowed.
 A name starting with `__` is **reserved for the toolchain** and is a
-lex error in a program: the primitives a bundled module binds
-(`__sqrt`, `docs/decisions/0061-scalar-modules.md`) and the names the
+lex error in a program: the primitives a bundled module wraps
+(`__sqrt`, in scope in `math`'s source only,
+`docs/decisions/0061-scalar-modules.md`) and the names the
 compiler generates use that prefix, so neither can collide with a
 program's own names.  The same rule holds for a name a template builds.
 The lexer converts it to NFC, so two spellings equal by canonical
@@ -110,7 +111,7 @@ program       = { item } EOF ;
 
 item          = unit_decl | store_decl | registry_decl | shape_decl
               | enum_decl | view_decl | partition_decl | let_decl
-              | import_decl ;
+              | import_decl | export_decl ;
 
 unit_decl     = "unit" ident "{" { field } "}" ;
 field         = ident ":" type ;
@@ -155,6 +156,7 @@ let_decl      = "let" ident ( value_let | alias_let ) ;
 value_let     = [ ":" type ] block ;
 alias_let     = "[" ident { "," ident } "]" "{" tl_expr "}" ;
 import_decl   = "import" ident ;
+export_decl   = "export" ( let_decl | ident ) ;
 
 type          = tl_expr [ "?" ] [ "!" ] ;
 tl_expr       = tl_term { ( "*" | "/" ) tl_term } ;
@@ -169,8 +171,8 @@ tl_factor     = ident [ "[" ident "]" ]
   `store` selects `store_decl`, `registry` selects `registry_decl`, `shape`
   selects `shape_decl`, `enum` selects `enum_decl`, `view` selects
   `view_decl`, `partition` selects `partition_decl`, `let` selects
-  `let_decl`, and `import` selects `import_decl`; the nine FIRST sets are
-  disjoint words.
+  `let_decl`, `import` selects `import_decl`, and `export` selects
+  `export_decl`; the ten FIRST sets are disjoint words.
 - **`partition_decl`** (ADR 0050): its three blocks come in a fixed
   order, each opened by its own word (`source`, `parts`, `flow`).  Inside
   `parts`, after a name and `{`, the word `otherwise` or a `|` (a lambda)
@@ -194,7 +196,7 @@ tl_factor     = ident [ "[" ident "]" ]
   (an ascription) or `{` continues the value form, whose body is the
   ordinary expression-grammar `block`.  One token decides.
 - **Item bodies are brace-closed.**  Every item with a body ends at a `}`
-  (`import` has no body), which is what makes item boundaries independent
+  (`import` and a re-export have none), which is what makes item boundaries independent
   of the expression grammar.  A top-level item has no terminator, so an
   unbraced expression body would let the application spine swallow the
   next item's leading keyword (`let x = 2.0 * meter let y = ...` would
@@ -205,6 +207,12 @@ tl_factor     = ident [ "[" ident "]" ]
   evaluator (not the grammar) enforcing what a constant may compute
   (`12-modules-and-imports.md`).
 - **`import_decl`**: `import` selects it and a single module name follows.
+- **`export_decl`** (`12-modules-and-imports.md`): after `export`, the
+  word `let` selects the exported binding and any other identifier the
+  re-export item, which has no body.  One token decides; a binding
+  literally named `let` cannot be re-exported, the price of the
+  keyword-free lexer.  Only a bundled module's source gives the item a
+  meaning; in a program file it parses and is then rejected.
 - **`view_decl`**: after the view name the next token is the word `in`
   (a part follows, ADR 0050), `:` (a `conforms` clause is present), or
   `{` (both are absent and the `block` body opens); after a `part_ref`,
@@ -485,7 +493,8 @@ app_expr    = card_expr { card_expr } ;
 card_expr   = "#" card_expr | postfix ;
 postfix     = primary { "." ident } ;
 primary     = number | string | ident [ "[" type_args "]" ] | combiner
-            | lambda | conditional | paren | block ;
+            | failure | lambda | conditional | paren | block ;
+failure     = "invalid" string ;
 type_args   = type_arg { "," type_arg } ;
 type_arg    = "." ident ":" type | type ;
 combiner    = template ;
@@ -509,8 +518,12 @@ Boolean literals (`true`, `false`), the literals `missing` and `invalid`
 (ADR 0056, Decision 9), and the word operators and statement keywords
 (`or`, `and`, `not`, `in`, `is`, `let`, `assert`) are `ident` tokens
 recognized by their text in the positions shown; see the reserved-words
-note below.  After `is`, the same two words `missing` and `invalid` name
-the test.  `"|>"` is a single token
+note below.  In value position `invalid` is always followed by a
+`string`, its reason (ADR 0079, Decision 1): a `failure`.  The reason is
+a string literal only, never an expression, and a bare `invalid` used as
+a value is a parse error asking for one.  After `is`, the same two words
+`missing` and `invalid` name the test, with no string, so the position
+decides which form is meant and the grammar stays LL(1).  `"|>"` is a single token
 (`PipeArrow`): the lexer munches it maximally, so a lone `|` stays a `Pipe`
 (a lambda bar), with the closing-bar caveat in `06-expressions.md`.
 
@@ -529,7 +542,10 @@ and `map`, so none of them is a reserved word and the M0 freeze surface
 (the reserved list below, and the FIRST/FOLLOW table) is untouched.
 ADR 0031 Decision 7's choice to make a scan's order key an *argument* rather
 than a `by` clause is what buys that: a clause would have needed a
-production, a reserved word, and a lookahead argument.
+production, a reserved word, and a lookahead argument.  A lexicographic
+order key `(a, desc b)` (ADR 0078) is the existing `paren` production's
+`(a, b, ...)` form; that it orders lexicographically, and is admitted
+only in key position, is the checker's business.
 
 The type application `ident [ type_args ]` is the one bracket form in
 expression position (`docs/decisions/0053-cast.md`): `cast[real] n`,

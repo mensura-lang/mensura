@@ -17,9 +17,10 @@ pub mod token;
 pub mod unicode;
 
 pub use ast::{
-    Attr, DomainEntry, EnumDecl, Field, FlowEdge, Ident, ImportDecl, Item, LatenessEntry, LetDecl,
-    LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl, Program, ShapeArg, ShapeDecl,
-    ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr, TypeKind, UnitDecl, ViewDecl,
+    Attr, DomainEntry, EnumDecl, ExportDecl, Exported, Field, FlowEdge, Ident, ImportDecl, Item,
+    LatenessEntry, LetDecl, LetKind, NameSeg, NameTemplate, PartDecl, PartRef, PartitionDecl,
+    Program, ShapeArg, ShapeDecl, ShapeParam, ShapeRef, StoreDecl, StoreKind, StrLit, TypeExpr,
+    TypeKind, UnitDecl, ViewDecl,
 };
 pub use expr::{
     BinOp, Block, Expr, ExprKind, Marker, Presence, RecordField, RecordItem, Stmt, TypeArg, UnOp,

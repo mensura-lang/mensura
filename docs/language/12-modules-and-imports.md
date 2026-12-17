@@ -91,8 +91,8 @@ known.  Either way the runtime never sees a const name or a function
 import si
 ```
 
-- **A module is a file** that exports its const bindings and type-level
-  names (dimension aliases).  It does not export stores, views, or
+- **A module is a file** that exports the const bindings it marks
+  `export` (below).  It does not export stores, views, or
   pipelines: those are materialized, site-specific resources
   (ADR 0027, Decision 2).  A `registry` is never importable: its
   completeness guarantee comes from being the sole intake for its
@@ -116,6 +116,44 @@ import si
   unknown name is a compile error at the import site.  The
   manifest-resolved marked form for third-party modules is provisional
   and not implemented (ADR 0027, Decision 7).
+
+## Module scope and exports
+
+`docs/decisions/0075-module-scope-and-exports.md` decides how a module's
+own source sees names and what its importers see.
+
+- **A module's body resolves its names in the module.**  A binding is
+  typed, evaluated, and inlined against the module's own environment:
+  its sibling bindings, its imports, the primitives it wraps (below), and
+  the intrinsics.  The importer's names are never in scope in it, so a
+  program binding or parameter named like a module's helper cannot
+  capture it when the call is inlined.  Sibling references are
+  non-recursive, as a program's bindings are.
+- **Private by default.**  A top-level `let` in a module is private
+  unless prefixed with `export`; an importer sees the exported names
+  only.  `stats.n` names a binding that exists but is private, and says
+  so ("`n` is not exported by `stats`"); a suggestion for a misspelled
+  member draws on the exports only.  A private name never enters the
+  importer's environment, so it cannot collide with the importer's
+  names.  An exported function's inlined body may use private helpers.
+- **A re-export item** names a built-in the module does not define:
+  `export second`.  It binds nothing, so it cannot collide with the
+  built-in or refer to itself.  `si` re-exports the seven base units, so
+  `si.second` is the bare `second`.  Only the base units can be
+  re-exported for now; re-exporting an imported member
+  (`export math.sqrt`) or a primitive is not yet supported.
+- **A module may import other modules**, by the program rules:
+  qualified, collision-free, acyclic (an import cycle among modules is a
+  diagnostic).  An import is never re-exported: a module that imports
+  `math` does not expose `math` to its importers.
+- **`export` in a program file** is rejected as not yet supported: it
+  marks what a module offers its importers, and a program file cannot be
+  imported yet, so it has nothing to export.  Removing the word fixes it.
+
+```mensura
+let n { |xs| cast[real] (fold `+` (|_| 1) xs) }
+export let mean { |xs| fold `+` (|v| v) xs / n xs }
+```
 
 ## The intrinsic / library split
 
@@ -145,8 +183,9 @@ rather than being one, which is why they are a module of their own:
 `bag`'s members are each one row of the combiner table, and its oracle
 test pins that.  The order statistics (`median`, `quantile`, and
 `quantile_w`, the quantile of counted observations) fold over
-`map_ranked`, so they sort once rather than compare every pair.  `stats`
-adds no primitive and no combiner.  The module
+`map_ranked`, so they sort once rather than compare every pair, and so
+does `mode`, the smallest of the most frequent values, which takes a bag
+of any orderable domain.  `stats` adds no primitive and no combiner.  The module
 source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
 its members and their conventions; `09-typing-reference.md` section 5.4
 gives the typing rules every member inherits.
@@ -154,14 +193,15 @@ gives the typing rules every member inherits.
 The scalar functions on numbers live in the bundled `math` module
 (`docs/decisions/0061-scalar-modules.md`): `abs`, `sqrt`, `exp`, `ln`,
 `div`, `mod`, `sign`, `close_abs`, and `close_rel`.  The first six are
-the toolchain's **primitives**, in the initial environment under the
-names `__abs` and so on.  A name starting with `__` is reserved for the
-toolchain (`04-grammar.md`): a program cannot spell one, and only a
-bundled module's source may, so a program reaches them only as
-`math.sqrt` and the rest.  That keeps the initial environment as small
-as a program sees it while
-letting `math` (and `stats`, which takes the root of a variance) be
-written in Mensura.  The other three are definitions over them.  The
+the toolchain's **primitives**, named `__abs` and so on, and in scope
+in `math`'s own source and nowhere else: not in a program's initial
+environment, and not in another module's.  A name starting with `__` is
+reserved for the toolchain (`04-grammar.md`): a program cannot spell
+one, so a program reaches them only as `math.sqrt` and the rest, and a
+module that needs one imports `math` and calls its export, as `stats`
+does for the root of a variance and `calendar` for `div` and `mod`.
+Each primitive of `calendar` and `unicode` is likewise in its own
+module's scope only.  The other three are definitions over them.  The
 module source (`crates/mensura-types/stdlib/math.mensura`) states each
 function's rule for markers, failure, and dimensions.
 
@@ -181,11 +221,9 @@ renormalized to NFC), at the pinned Unicode version
 (`docs/toolkit/05-ingestion.md`).  Each module's source states its
 conventions; the ADR gives every signature.
 
-Two properties of the module language shape how `stats` is written.  A
-module binding cannot name a sibling: a module closure's free names
-resolve at the call site (ADR 0030), where only the qualified
-`stats.mean` exists.  So each binding is a const block whose local helper
-closures (`let mean = |xs| ...;`) its result captures.  And a two-pass
+`stats` shares its helpers (the count `n`, the sum of squared
+deviations) as private top-level bindings, which its exported
+statistics call by name.  A two-pass
 statistic subtracts a fold over the bag inside a fold over the same bag;
 the runtime evaluates such an element-independent subexpression once per
 fold rather than once per element, an evaluation strategy that the
@@ -222,18 +260,32 @@ effectively an internal error.  Attributing spans across files (a file
 identity on `Span`) is the prerequisite for the third-party layer, where
 module-internal diagnostics become user-facing; it lands with that layer.
 
+A **call** to a module function is a different case: its body is a
+closed term over its module, so a failure inside it is caused by an
+argument.  The diagnostic is reported at that argument, in the
+importing file, phrased as the function's own requirement on it:
+"`calendar.weekday` takes `date`, found `datetime`".  A function that
+forwards to a primitive (`calendar.month`, `bag.sum`) is checked as that
+primitive's call, with the primitive's own rule.  The body's internal
+names (siblings, private helpers, primitives) never appear in a call
+diagnostic.
+
 ## Grammar
 
 ```ebnf
-item        = ... | let_decl | import_decl ;
+item        = ... | let_decl | import_decl | export_decl ;
 let_decl    = "let" ident ( value_let | alias_let ) ;
 value_let   = [ ":" type ] block ;
 alias_let   = "[" ident { "," ident } "]" "{" tl_expr "}" ;
 import_decl = "import" ident ;
+export_decl = "export" ( let_decl | ident ) ;
 ```
 
-`let` and `import` are contextual keywords in item position, like the
-five existing declarations; the LL(1) argument is in `04-grammar.md`.
+`let`, `import`, and `export` are contextual keywords in item position,
+like the existing declarations; the LL(1) argument is in
+`04-grammar.md`.  After `export`, the word `let` selects the binding
+form and any other identifier the re-export, so a binding literally
+named `let` cannot be re-exported.
 
 ## Deferred
 
@@ -246,9 +298,10 @@ five existing declarations; the LL(1) argument is in `04-grammar.md`.
   bundled module first exports an alias.  For the same reason a module
   that *declares* a dimension alias is rejected (its type-level exports
   would be unreachable).
-- Imports *inside* a bundled module (with the DAG check they imply):
-  `si` imports nothing, so module-internal imports are rejected with
-  "not yet supported" until a second bundled module needs them.
+- Re-exporting an imported member (`export math.sqrt`) or a primitive.
+- Exported type aliases, and the rule that no exported signature names
+  a private type (ADR 0075 decision 7).
+- `export` in a program file, until a program file can be imported.
 - File identities on spans (above).
 - `assert` statements inside a const block (compile-time checked
   assertions); rejected with "not yet supported".
@@ -265,6 +318,8 @@ five existing declarations; the LL(1) argument is in `04-grammar.md`.
 
 - The decision record: `docs/decisions/0027-modules-and-imports.md`.
 - Const functions: `docs/decisions/0030-const-functions.md`.
+- Module scope and exports:
+  `docs/decisions/0075-module-scope-and-exports.md`.
 - The `si` library and its discipline:
   `docs/decisions/0028-standard-library-si.md`.
 - The units feature this ships: `11-physical-units.md` (ADR 0026).

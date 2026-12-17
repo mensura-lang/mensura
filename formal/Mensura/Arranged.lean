@@ -344,6 +344,96 @@ theorem keyInjOn_demote_tag [Fintype D] [LinearOrder D] [Inhabited D]
   -- so they are the same row and their elim-images agree.
   rw [eq_of_mem_card_le_one (hT (k, da)) hra hrb]
 
+/-! ### Lexicographic keys: a grading over the union of columns
+
+An order key may be a sequence of components compared lexicographically (ADR
+0078).  In the model it is a key into Mathlib's `Lex` of the components'
+orders, `OrderDual` where a component is descending, which is a
+`LinearOrder`, so every theorem of this file applies to it unchanged.  What is
+new is how the checker discharges its injectivity: the current key columns
+together with the columns the components project contain a grading, or cover
+every column.
+
+Within one fiber the key columns are fixed, so a grading restricted to a fiber
+says only that rows agreeing on its attribute columns `G` are the same row
+(`GradedOn`).  The discharge then needs each column of `G` to be readable off
+the key's value, and a key is injective when such a function of it is
+(`Set.InjOn.of_comp`): a sub-tuple determines nothing the tuple does not. -/
+
+/-- The table is **graded on `G` within each fiber**: two rows of one fiber
+that agree on every column of `G` are the same row.  This is what a grading
+over the key columns and `G` says about a single fiber, where the key columns
+are constant. -/
+def GradedOn (G : Set H) (T : Table K H σ) : Prop :=
+  ∀ k, ∀ a ∈ T.rows k, ∀ b ∈ T.rows k, (∀ h ∈ G, a h = b h) → a = b
+
+/-- `toLex` is a bijection, so a lexicographic key is injective exactly when
+the tuple of its components is. -/
+theorem injOn_toLex_iff {β γ : Type _} {c : α → β × γ} {s : Set α} :
+    Set.InjOn (fun a => toLex (c a)) s ↔ Set.InjOn c s :=
+  ⟨fun h _ ha _ hb hab => h ha hb (congrArg toLex hab),
+   fun h _ ha _ hb hab => h ha hb (toLex.injective hab)⟩
+
+/-- A demoted table is graded on its tag within each fiber: the grading
+`keyInjOn_demote_tag` rests on, stated as a `GradedOn` fact. -/
+theorem gradedOn_demote_tag [Fintype D] {T : Table (K × D) H σ}
+    (hT : Functional T) :
+    GradedOn (Set.singleton (Sum.inr ())) (demote T) := by
+  intro k a ha b hb hab
+  simp only [demote, Multiset.mem_sum, Multiset.mem_map] at ha hb
+  obtain ⟨da, -, ra, hra, rfl⟩ := ha
+  obtain ⟨db, -, rb, hrb, rfl⟩ := hb
+  have htag := hab (Sum.inr ()) rfl
+  simp only [Row.elim_inr] at htag
+  cases Option.some.inj htag
+  rw [eq_of_mem_card_le_one (hT (k, da)) hra hrb]
+
+/-- **The union rule.**  When the table is graded on `G` within each fiber and
+every column of `G` is a function of the key's value, the key is injective on
+every fiber.  This generalizes `keyInjOn_demote_tag` from the one demoted
+column to any set: the key's components may project the grading's columns
+among others, and a computed component, contributing no column, does not
+spoil the rest. -/
+theorem keyInjOn_of_gradedOn [LinearOrder ω] (key : K → Row H σ → ω)
+    {G : Set H} {T : Table K H σ} (hG : GradedOn G T)
+    (hP : ∀ k, ∀ h ∈ G, ∃ π : ω → Cell (σ h), ∀ r ∈ T.rows k,
+      r h = π (key k r)) :
+    KeyInjOn key T := by
+  intro k
+  choose π hπ using hP k
+  -- The columns of `G`, read off the key's value.
+  let read : ω → (h : G) → Cell (σ h) := fun w h => π h.1 h.2 w
+  have hcomp : Set.InjOn (read ∘ key k) {r | r ∈ T.rows k} := by
+    intro a ha b hb hab
+    refine hG k a ha b hb fun h hh => ?_
+    rw [hπ h hh a ha, hπ h hh b hb]
+    exact congrFun hab ⟨h, hh⟩
+  exact hcomp.of_comp
+
+/-- **The every-column rule.**  When every column is a function of the key's
+value, two tied rows of one fiber are equal as functions, so they are the
+same member of the fiber's support: equal rows are never a tie.  A bag with no
+grading reaches a determined arrangement this way. -/
+theorem keyInjOn_of_covers [LinearOrder ω] (key : K → Row H σ → ω)
+    {T : Table K H σ}
+    (hP : ∀ k, ∀ h, ∃ π : ω → Cell (σ h), ∀ r ∈ T.rows k,
+      r h = π (key k r)) :
+    KeyInjOn key T :=
+  keyInjOn_of_gradedOn key (G := Set.univ)
+    (fun _ _ _ _ _ hab => funext fun h => hab h trivial)
+    (fun k h _ => hP k h)
+
+/-- **A lexicographic key arranges a fiber uniquely** when the tuple of its
+components is injective on it: `IsArrangement.unique` at Mathlib's `Lex`
+order, here with a descending second component.  So the row at an extreme,
+`getLast` of the arrangement, is determined. -/
+theorem IsArrangement.unique_lex {β γ : Type _} [LinearOrder β]
+    [LinearOrder γ] (c : α → β × γᵒᵈ) {m : Multiset α}
+    (hinj : Set.InjOn c {a | a ∈ m}) {l₁ l₂ : List α}
+    (h₁ : IsArrangement (fun a => toLex (c a)) m l₁)
+    (h₂ : IsArrangement (fun a => toLex (c a)) m l₂) : l₁ = l₂ :=
+  IsArrangement.unique _ (injOn_toLex_iff.mpr hinj) h₁ h₂
+
 /-! ## The bridge to the algebra: an arranged verb is a safe fiber action
 
 The blueprint's reserved node called arranged verbs "deliberately not

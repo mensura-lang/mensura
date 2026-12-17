@@ -1,0 +1,24 @@
+// Accepted: an order over every column of the row is tie-free, because two
+// rows that tie on every column are equal rows, and choosing between equal
+// rows chooses the same row (`Mensura.keyInjOn_of_covers`).
+//
+// A bag registry seeds no grading, so `last sampled_at` alone may tie: two
+// samples can share an instant.  With `amplitude` the key columns and the
+// point cover the row, so the newest sample is determined, a shared
+// instant broken by amplitude, with no claim.  The registry is complete at
+// its own key, so no completeness claim is needed either.
+unit Machine {
+  id: text
+}
+
+registry vibrations {
+  unit { Machine }
+  attr* {
+    sampled_at: instant
+    amplitude:  real
+  }
+}
+
+view newest_sample {
+  vibrations |> last (sampled_at, amplitude)
+}
