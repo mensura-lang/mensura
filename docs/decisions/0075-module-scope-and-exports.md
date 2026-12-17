@@ -2,8 +2,10 @@
 
 ## Status
 
-Proposed.  Amends `0030-const-functions.md`: a module closure's free
-names resolve where the module defines it, not at the call site.
+Accepted and implemented, with a re-export item limited to the base
+units for now (decision 3a).  Amends `0030-const-functions.md`: a
+module closure's free names resolve where the module defines it, not
+at the call site.
 Amends `0027-modules-and-imports.md` Decision 2: a module exports only
 the bindings it marks, and lifts the deferral of imports inside a
 module.  Amends `0061-scalar-modules.md` decision 1: each primitive is
