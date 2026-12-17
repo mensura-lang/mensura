@@ -23,7 +23,7 @@ view places {
                            (|r| desc r.temperature) b,
     // Equal temperatures share the average of the places they cover.
     .midrank  = map_ranked (|_| 1)
-                           (|below| |through| |_| cast[real] (below + 1 + through) / 2.0)
+                           (|below| |through| |_| (below + 1 + through) / 2)
                            (|r| r.temperature) b,
     // How many observations were at or below this temperature, each
     // reading counting `repeats` times.

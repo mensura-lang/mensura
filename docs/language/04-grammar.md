@@ -372,9 +372,11 @@ to a unit (a compound field, ADR 0032):
 | `Name`     | a declared `enum`: one of its string variants    |
 | `D[real]`  | a dimensioned quantity (`temperature[real]`)     |
 
-`int` and `real` are distinct domains with no implicit widening between
-them; only the key-eligible types (`text`, `int`, `bool`, `date`, `enum`)
-may be key fields (ADR 0014).
+`int` and `real` are distinct domains; an `int` widens to `real` only as
+an integer literal beside a `real` or as an operand of `/`
+(`06-expressions.md`, "Conversions"; ADR 0074).  Only the key-eligible
+types (`text`, `int`, `bool`, `date`, `enum`) may be key fields
+(ADR 0014).
 
 A dimensioned type applies a dimension (a base dimension, an alias, or a
 parenthesized `tl_expr` such as `(length / time^2)`) to a backing, `real`

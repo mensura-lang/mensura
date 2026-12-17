@@ -105,7 +105,9 @@ pub(super) fn check_views(
                 }
                 continue;
             }
-            let typed = type_view(&sources, &v.body).and_then(|output| {
+            // The literals the check reads as `real` (ADR 0074).
+            let (typed, adapted) = crate::adapt::recording(|| type_view(&sources, &v.body));
+            let typed = typed.and_then(|output| {
                 let errs = view_demands(&sources, &output, v.part.as_ref(), v.name.span);
                 if errs.is_empty() {
                     Ok(output)
@@ -139,7 +141,7 @@ pub(super) fn check_views(
                     // reaches the runtime (`crate::lower`).
                     let body = lower_parts(&v.body, partitions);
                     let mut plan = view_plan(v, body, &output, &table_names);
-                    crate::lower::lower_view_body(&mut plan.body, subst);
+                    crate::lower::lower_view_body(&mut plan.body, &subst.for_view(adapted));
                     view_plans.push(plan);
                     sources = sources.with(&v.name.name, output);
                     for p in pending.iter().filter(|p| p.source.name == v.name.name) {

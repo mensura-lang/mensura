@@ -113,8 +113,8 @@ Two things produce an invalid value:
 
 The checker knows a value is not zero or not negative from how it was
 computed: a literal, a unit, a count `#b`, a square `x * x`, and sums,
-products, and quotients of such values.  So `x / 2.0` and
-`x / cast[real] #b` are plain, while `x / (a - b)` may be invalid.
+products, and quotients of such values.  So `x / 2.0` and `x / #b` are
+plain, while `x / (a - b)` may be invalid.
 
 ## Catching a result too large: `try`
 

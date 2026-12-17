@@ -30,7 +30,7 @@ partition inner {
 view train_mean {
   inner.train |> demote id
               |> assume { complete }
-              |> map_bags |k, b| (.mean_age = bag.sum b.age / cast[real] #b)
+              |> map_bags |k, b| (.mean_age = bag.sum b.age / #b)
 }
 view validation_features in inner.validation {
   inner.validation |> lookup train_mean |k, _| (.cohort = k.cohort)

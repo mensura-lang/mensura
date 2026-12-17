@@ -16,6 +16,10 @@ rounding.  Rounding is modelled as any monotone map fixing zero
   (`foldSum_pos`); a bag inside a group is never empty, which is what
   makes `stats.mean`'s divisor non-zero.
 * A fiber's count is positive (`card_pos`).
+* An `int` read as a `real` (`cast[real]`, an `int` operand of `/`)
+  keeps non-negative, non-zero, and one (`intCast_nonneg`,
+  `intCast_ne_zero`, `intCast_one`), the last two where one and minus
+  one are representable.
 * A `real` `+` fold is exact and rounded once (ADR 0062), so it is a
   function of the multiset (`exactSum`), splits into exact shard sums
   (`exactSum_add`), and keeps both facts above (`exactSum_nonneg`,
@@ -195,6 +199,35 @@ theorem fmod_nonneg (a : ℤ) {b : ℤ} (hb : 0 < b) : 0 ≤ Int.fmod a b :=
 theorem Rounding.rpow_nonneg (R : Rounding ℝ) {a : ℝ} (ha : 0 ≤ a) (y : ℝ) :
     0 ≤ R.rnd (a ^ y) :=
   R.rnd_nonneg (Real.rpow_nonneg ha y)
+
+namespace Rounding
+
+variable {K : Type*} [Field K] [LinearOrder K] [IsStrictOrderedRing K] (R : Rounding K)
+
+/-- An `int` read as a rounded `real` keeps non-negative. -/
+theorem intCast_nonneg {n : ℤ} (hn : 0 ≤ n) : 0 ≤ R.rnd (n : K) :=
+  R.rnd_nonneg (by exact_mod_cast hn)
+
+/-- An `int` read as a rounded `real` keeps non-zero, where one and minus
+one are representable: a non-zero integer is at least one in size, and
+rounding is monotone. -/
+theorem intCast_ne_zero (h1 : R.rnd 1 = 1) (hm1 : R.rnd (-1) = -1) {n : ℤ} (hn : n ≠ 0) :
+    R.rnd (n : K) ≠ 0 := by
+  rcases lt_or_gt_of_ne hn with h | h
+  · have hle : (n : K) ≤ -1 := by exact_mod_cast Int.le_sub_one_of_lt h
+    have hm := R.mono hle
+    rw [hm1] at hm
+    linarith
+  · have hle : (1 : K) ≤ n := by exact_mod_cast h
+    have hm := R.mono hle
+    rw [h1] at hm
+    linarith
+
+omit [IsStrictOrderedRing K] in
+/-- An `int` one read as a rounded `real` is one. -/
+theorem intCast_one (h1 : R.rnd 1 = 1) : R.rnd ((1 : ℤ) : K) = 1 := by simpa using h1
+
+end Rounding
 
 /-- A fiber, never empty, has a positive count. -/
 theorem card_pos {α : Type*} {s : Multiset α} (hs : s ≠ 0) : 0 < Multiset.card s :=

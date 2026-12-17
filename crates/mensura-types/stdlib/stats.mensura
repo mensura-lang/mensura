@@ -20,8 +20,10 @@
 //   projection such as `b.temperature`, and it is the trailing argument, so
 //   `b.x |> stats.mean` composes.  The two-column statistics (`cov_*`,
 //   `corr`) take two row mappers and the fiber, as `series` does, because
-//   pairing two columns needs the row that carries both.  An `int` column
-//   is converted first (`map (|v| cast[real] v) b.n`): `/` is `real`-only.
+//   pairing two columns needs the row that carries both.  `mean` and
+//   `median` take an `int` column as it is, since `/` reads an `int` as
+//   `real` (ADR 0074); the others need it converted first
+//   (`map (|v| cast[real] v) b.n`).
 // - **Missing values are not skipped.**  A fold accumulates total values,
 //   so a statistic over an optional column is rejected until the writer
 //   states a policy (`map (|v| v ?? 0.0) b.x`) (ADR 0039, Decision 3).

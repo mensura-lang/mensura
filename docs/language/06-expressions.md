@@ -382,8 +382,21 @@ them.
 
 ### Conversions: `cast` (ADR 0053)
 
-Typing is strict, with no implicit `int`/`real` coercion, so a
-conversion is always written.  It has one form, `cast[T] x`, or
+An `int` becomes a `real` without a cast in two places only, where
+nothing is lost (ADR 0074):
+
+- an integer literal beside a `real`-backed value, as an operand of
+  `+ - * /` or `< <= > >=`, the default of `??` or `!!`, or a branch of
+  an `if`: `r.duration > 180`, `r.rate * 100`, `r.peak ?? 0`.  It
+  becomes the bare `real` of its value, so `mass + 1` is still a
+  dimension error and `2 * mass` a mass.  A binding keeps its own type
+  (`let limit { 80 }` is an `int`), and a function argument, a record
+  field, and the exponent of `^` do not adapt;
+- an `int` operand of `/`, which is true division: `hits / total` is a
+  `real`, and `int / int` never truncates.
+
+Anywhere else an `int` and a `real` do not mix, and the conversion is
+written.  It has one form, `cast[T] x`, or
 `cast[T, mode] x` when there is more than one way to convert.  The
 bracket holds only compile-time choices (the target type, then a mode
 name); the operand is an ordinary argument, so `x |> cast[real]` is the
@@ -394,6 +407,12 @@ same cast.  The table is closed:
 | `int` to `real` | `cast[real] n` | total; exact up to 2^53 |
 | `real` to `int` | `cast[int, m] x` | `m` is `floor`, `ceil`, `trunc`, `round`, or `round_even` |
 | `real` to `int!` | `cast[int!, exact] x` | invalid unless `x` is a whole number |
+| `real` to `real` | `cast[real] x` | the identity |
+| `int` to `int` | `cast[int] n`, `cast[int, m] n` | the identity, for every mode `m` |
+
+A cast to the type its operand already has is the operand itself, so
+code written once for `int` and `real` alike may convert unconditionally.
+It still cannot fail: `cast[int!, exact]` of an `int` is an error.
 
 `round` rounds half away from zero (`2.5` is `3`, `-2.5` is `-3`);
 `round_even` rounds half to even (`2.5` is `2`, `0.5` is `0`).  A
@@ -515,7 +534,9 @@ bridges either gap:
   require **a single value**: cardinality 1.  Applying one to a bag is a
   **hard type error**, not an implicit fold.  Numeric splits into `int`
   and `real`, and operators are gated by the scalar domain (ADR 0014):
-  operands must match with no coercion, `/` is `real`-only, `==`/`!=` is
+  operands must match, except that an integer literal beside a `real`
+  and an `int` operand of `/` read as `real` ("Conversions" below),
+  `/` has a `real` result, `==`/`!=` is
   not defined on `real`, and ordering (`< <= > >=`) and `min`/`max`
   apply to the orderable domains (`int`, `real`, `date`, `datetime`,
   `instant`).
@@ -609,7 +630,8 @@ a `real` exponent unless `a` is known non-negative and, when `b` is not a
 non-negative literal, non-zero (a negative integer exponent on a
 dimensioned base needs a non-zero base).  The checker tracks the two
 facts conservatively.  A literal has its value's; a unit and a count `#b`
-(a fiber is never empty) are positive; `cast[real]` keeps them; a square
+(a fiber is never empty) are positive; `cast[real]` and an `int` read as
+`real` by `/` keep them; a square
 `e * e` and a product, sum, quotient, or power of non-negatives are
 non-negative; a `+` fold of non-negatives is non-negative and of
 positives positive, since a bag is never empty; an `if` keeps what both

@@ -77,6 +77,9 @@ pub(super) fn cast_value(spec: CastSpec, v: Value) -> Result<Value, EvalError> {
         (_, v @ Value::Unrepresentable(_)) => Ok(v),
         // Exact up to 2^53; beyond it the nearest representable real.
         (CastTarget::Real, Value::Int(i)) => Ok(Value::Real(i as f64)),
+        // A cast to the value's own type is the identity (ADR 0074
+        // decision 4); an `int` is whole under every mode.
+        (CastTarget::Real, v @ Value::Real(_)) | (CastTarget::Int, v @ Value::Int(_)) => Ok(v),
         (CastTarget::Int, Value::Real(x)) => match spec.mode {
             Some(mode) => real_to_int(x, mode),
             None => internal("a `real` to `int` cast without a mode"),

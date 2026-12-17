@@ -156,7 +156,7 @@ fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
         crate::resolve::resolve_type_builtin(ty)
     };
     let modules = BTreeMap::new();
-    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names);
+    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names, true);
     if errs.is_empty() {
         Ok(ModuleEnv { values })
     } else {
