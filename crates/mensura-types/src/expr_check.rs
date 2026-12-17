@@ -24,6 +24,7 @@ use mensura_syntax::{
     flatten_app,
 };
 
+use crate::consts::ConstValue;
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
 use crate::units::{BASE_UNITS, Dimension};
@@ -90,12 +91,15 @@ impl Optionality {
 /// only in facts compare equal; a merge keeps the facts both sides share.
 /// `one` marks a value that is exactly 1, such as a unit: products and
 /// integer powers of ones are exact, so they stay non-zero where a
-/// rounded product of non-zeros might not.
-#[derive(Clone, Copy, Debug, Default, Eq)]
+/// rounded product of non-zeros might not.  `value` is the exact value of
+/// a closed expression (literals, consts, units, and operators on them),
+/// which an operation on known values folds (ADR 0077 decision 3).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Facts {
     pub nonzero: bool,
     pub nonneg: bool,
     pub one: bool,
+    pub value: Option<Known>,
 }
 
 impl PartialEq for Facts {
@@ -104,21 +108,56 @@ impl PartialEq for Facts {
     }
 }
 
+impl Eq for Facts {}
+
+/// The value of a closed expression, as the const evaluator computes it:
+/// a scalar [`ConstValue`] that is `Copy`.  A `real` is its magnitude in
+/// base units with its dimension.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Known {
+    Int(i64),
+    Real { magnitude: f64, dim: Dimension },
+}
+
+impl Known {
+    /// The known value of a constant, if it is one the checker folds.
+    pub fn of_const(v: &ConstValue) -> Option<Known> {
+        match v {
+            ConstValue::Int(n) => Some(Known::Int(*n)),
+            ConstValue::Real { magnitude, dim } => Some(Known::Real {
+                magnitude: *magnitude,
+                dim: *dim,
+            }),
+            _ => None,
+        }
+    }
+
+    fn to_const(self) -> ConstValue {
+        match self {
+            Known::Int(n) => ConstValue::Int(n),
+            Known::Real { magnitude, dim } => ConstValue::Real { magnitude, dim },
+        }
+    }
+}
+
 impl Facts {
     pub const NONE: Facts = Facts {
         nonzero: false,
         nonneg: false,
         one: false,
+        value: None,
     };
     pub const POSITIVE: Facts = Facts {
         nonzero: true,
         nonneg: true,
         one: false,
+        value: None,
     };
     pub const ONE: Facts = Facts {
         nonzero: true,
         nonneg: true,
         one: true,
+        value: None,
     };
 
     /// The facts of a known number.
@@ -127,6 +166,19 @@ impl Facts {
             nonzero: v != 0.0,
             nonneg: v >= 0.0,
             one: v == 1.0,
+            value: None,
+        }
+    }
+
+    /// The facts of a known value, which they carry for folding.
+    pub fn of_known(k: Known) -> Facts {
+        let v = match k {
+            Known::Int(n) => n as f64,
+            Known::Real { magnitude, .. } => magnitude,
+        };
+        Facts {
+            value: Some(k),
+            ..Facts::of_value(v)
         }
     }
 
@@ -136,6 +188,7 @@ impl Facts {
             nonzero: self.nonzero && other.nonzero,
             nonneg: self.nonneg && other.nonneg,
             one: self.one && other.one,
+            value: None,
         }
     }
 
@@ -367,6 +420,7 @@ impl Builtin {
             nonzero: false,
             nonneg: true,
             one: false,
+            value: None,
         };
         let sig = |args, result, undefined, facts| {
             Some(Signature {
@@ -583,6 +637,11 @@ pub struct TyClosure {
     /// by [`apply_closure`].  Set where the module's members enter the ambient
     /// ([`Ty::from_module`]), the one place that knows the provenance.
     pub foreign: bool,
+    /// Whether the closure is a function body checked per call: a const
+    /// function or a bundled module's binding, or a lambda one of them
+    /// creates.  A dead discharge is not an error in it, since one call may
+    /// need a discharge another does not (ADR 0077 decision 6).
+    pub shared: bool,
 }
 
 impl Ty {
@@ -925,8 +984,12 @@ pub fn intrinsics() -> Ambient {
                 Ty::Value {
                     domain: ColumnType::Quantity(dim),
                     opt: Optionality::Total,
-                    // A unit is exactly 1 (ADR 0056 decision 7).
-                    facts: Facts::ONE,
+                    // A unit is exactly 1 (ADR 0056 decision 7), and it
+                    // folds (ADR 0077 decision 3).
+                    facts: Facts::of_known(Known::Real {
+                        magnitude: 1.0,
+                        dim,
+                    }),
                 },
             )
         })
@@ -980,6 +1043,9 @@ pub struct Context {
     /// (`let g = r.sensor`), so that a spread of `g` is a spread of the
     /// path, or `None` for a computed value, which no spread can take.
     aliases: BTreeMap<String, Option<Expr>>,
+    /// Whether the expression is inside a function body checked per call
+    /// ([`TyClosure::shared`]), where a dead discharge is not an error.
+    in_fn_body: bool,
 }
 
 /// The evidence a scan's demands can be discharged against.
@@ -1137,6 +1203,7 @@ impl Context {
             fiber_facts: None,
             foreign: false,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1157,6 +1224,7 @@ impl Context {
             fiber_facts: Some(FiberFacts::of(table)),
             foreign: false,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1170,6 +1238,7 @@ impl Context {
             fiber_facts: None,
             foreign: false,
             aliases: BTreeMap::new(),
+            in_fn_body: false,
         }
     }
 
@@ -1204,30 +1273,24 @@ impl Context {
 
     /// The context a branch guarded by `cond` types in: where `cond` is
     /// `truth`, each path its facts name loses the tested marker
-    /// (ADR 0059).  Values are immutable and only the taken branch runs,
-    /// so nothing inside the branch can undo a fact.
+    /// (ADR 0059) and gains the sign facts a comparison establishes
+    /// (ADR 0077).  Values are immutable and only the taken branch runs,
+    /// so nothing inside the branch can undo a fact.  The facts are those
+    /// of `Cond.guard_sound` in `formal/Mensura/Expr/Guard.lean`.
     pub fn narrowed(&self, cond: &Expr, truth: bool) -> Option<Context> {
-        let mut facts = Vec::new();
-        collect_facts(cond, truth, &mut facts);
+        let facts = guard_facts(self, cond, truth);
         if facts.is_empty() {
             return None;
         }
-        let mut names = self.names.clone();
-        for (path, test) in facts {
+        let mut out = self.clone();
+        for (path, fact) in facts {
             if let Some((head, rest)) = path.split_first()
-                && let Some(ty) = names.get_mut(*head)
+                && let Some(ty) = out.names.get_mut(*head)
             {
-                narrow_at(ty, rest, test);
+                narrow_at(ty, rest, fact);
             }
         }
-        Some(Context {
-            names,
-            ambient: self.ambient.clone(),
-            fn_depth: self.fn_depth,
-            fiber_facts: self.fiber_facts.clone(),
-            foreign: self.foreign,
-            aliases: self.aliases.clone(),
-        })
+        Some(out)
     }
 
     /// The context a const function's body types in: the pristine ambient,
@@ -1258,6 +1321,9 @@ impl Context {
             // A closure body is its own scope: the caller's bindings are
             // not visible in it.
             aliases: BTreeMap::new(),
+            // Where the lambda was written decides, not where it is
+            // applied: a view's lambda handed to `bag.count_if` is checked.
+            in_fn_body: closure.shared,
         }
     }
 }
@@ -1435,41 +1501,220 @@ fn narrowable_path(e: &Expr) -> Option<Vec<&str>> {
     }
 }
 
+/// What a guard establishes about one path: a marker removed
+/// (ADR 0059) or a sign fact (ADR 0077 decision 1).
+#[derive(Clone, Copy, Debug, Default)]
+struct PathFact {
+    no_missing: bool,
+    no_invalid: bool,
+    nonzero: bool,
+    nonneg: bool,
+}
+
+impl PathFact {
+    /// Both facts hold.
+    fn union(self, other: PathFact) -> PathFact {
+        PathFact {
+            no_missing: self.no_missing || other.no_missing,
+            no_invalid: self.no_invalid || other.no_invalid,
+            nonzero: self.nonzero || other.nonzero,
+            nonneg: self.nonneg || other.nonneg,
+        }
+    }
+
+    /// What both facts share.
+    fn common(self, other: PathFact) -> PathFact {
+        PathFact {
+            no_missing: self.no_missing && other.no_missing,
+            no_invalid: self.no_invalid && other.no_invalid,
+            nonzero: self.nonzero && other.nonzero,
+            nonneg: self.nonneg && other.nonneg,
+        }
+    }
+}
+
+/// The facts a condition establishes, path by path.
+type GuardFacts<'e> = BTreeMap<Vec<&'e str>, PathFact>;
+
+/// Both sets of facts hold: an `and` that is true, an `or` that is false.
+fn union_facts<'e>(mut a: GuardFacts<'e>, b: GuardFacts<'e>) -> GuardFacts<'e> {
+    for (path, fact) in b {
+        let entry = a.entry(path).or_default();
+        *entry = entry.union(fact);
+    }
+    a
+}
+
+/// The facts both sets share: one side holds, but not which (ADR 0077
+/// decision 2).
+fn common_facts<'e>(a: GuardFacts<'e>, b: &GuardFacts<'e>) -> GuardFacts<'e> {
+    a.into_iter()
+        .filter_map(|(path, fact)| {
+            let shared = fact.common(*b.get(&path)?);
+            Some((path, shared))
+        })
+        .collect()
+}
+
 /// The facts `cond` establishes where it evaluates to `truth`
-/// (ADR 0059 decision 2).  `and` and `or` are strict, so each side is read
-/// on its own.
-fn collect_facts<'e>(cond: &'e Expr, truth: bool, out: &mut Vec<(Vec<&'e str>, Presence)>) {
+/// (ADR 0059 decision 2, ADR 0077 decisions 1, 2, and 5).  `and` and `or`
+/// are strict, so each side is read on its own.
+fn guard_facts<'e>(ctx: &Context, cond: &'e Expr, truth: bool) -> GuardFacts<'e> {
+    let mut out = GuardFacts::new();
     match &cond.kind {
         ExprKind::Presence(base, test) if !truth => {
             if let Some(path) = narrowable_path(base) {
-                out.push((path, *test));
+                let fact = PathFact {
+                    no_missing: *test == Presence::Missing,
+                    no_invalid: *test == Presence::Invalid,
+                    ..PathFact::default()
+                };
+                out.insert(path, fact);
             }
         }
-        ExprKind::Unary(UnOp::Not, inner) => collect_facts(inner, !truth, out),
-        ExprKind::Binary(BinOp::And, a, b) if truth => {
-            collect_facts(a, true, out);
-            collect_facts(b, true, out);
+        ExprKind::Unary(UnOp::Not, inner) => return guard_facts(ctx, inner, !truth),
+        ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+            let fa = guard_facts(ctx, a, truth);
+            let fb = guard_facts(ctx, b, truth);
+            return if (*op == BinOp::And) == truth {
+                union_facts(fa, fb)
+            } else {
+                common_facts(fa, &fb)
+            };
         }
-        ExprKind::Binary(BinOp::Or, a, b) if !truth => {
-            collect_facts(a, false, out);
-            collect_facts(b, false, out);
+        // `(c) ?? false` is true only where `c` is present and true, and
+        // the three other forms likewise (ADR 0077 decision 5).
+        ExprKind::Binary(op @ (BinOp::Coalesce | BinOp::Recover), c, default) => {
+            if let ExprKind::Bool(b) = default.kind
+                && b != truth
+            {
+                let mut paths = Vec::new();
+                lifted_paths(c, &mut paths);
+                let removed = PathFact {
+                    no_missing: *op == BinOp::Coalesce,
+                    no_invalid: *op == BinOp::Recover,
+                    ..PathFact::default()
+                };
+                let present = paths.into_iter().map(|p| (p, removed)).collect();
+                return union_facts(present, guard_facts(ctx, c, truth));
+            }
+        }
+        ExprKind::Binary(
+            op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
+            lhs,
+            rhs,
+        ) => {
+            // Each side that is a path learns from the other; `0.0 < p`
+            // reads as `p > 0.0`.
+            for (p, e, op) in [(lhs, rhs, *op), (rhs, lhs, flip(*op))] {
+                if let Some(path) = narrowable_path(p)
+                    && let Some(fact) = comparison_fact(ctx, p, op, e, truth)
+                {
+                    out = union_facts(out, GuardFacts::from([(path, fact)]));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The comparison with its operands exchanged: `e < p` is `p > e`.
+fn flip(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+/// The sign facts `p op e` gives the path `p` where it evaluates to
+/// `truth` (ADR 0077 decision 1).  Where it is false the converse
+/// comparison holds, since the orderings are total on present values.
+/// `==` and `!=` give facts only on an `int`, since a `real` has no
+/// equality.
+fn comparison_fact(ctx: &Context, p: &Expr, op: BinOp, e: &Expr, truth: bool) -> Option<PathFact> {
+    let Ok(Ty::Value { domain, .. }) = type_expr(ctx, p) else {
+        return None;
+    };
+    let ordered = matches!(
+        domain,
+        ColumnType::Int | ColumnType::Real | ColumnType::Quantity(_)
+    );
+    let ef = match type_expr(ctx, e) {
+        Ok(Ty::Value { facts, .. }) => facts,
+        _ => return None,
+    };
+    // `e` is a constant with this sign.
+    let constant = |sign: fn(Facts) -> bool| ef.value.is_some() && sign(ef);
+    let sign = |nonzero: bool, nonneg: bool| PathFact {
+        nonzero,
+        nonneg,
+        ..PathFact::default()
+    };
+    let op = match (op, truth) {
+        (op, true) => op,
+        (BinOp::Lt, false) => BinOp::Ge,
+        (BinOp::Le, false) => BinOp::Gt,
+        (BinOp::Gt, false) => BinOp::Le,
+        (BinOp::Ge, false) => BinOp::Lt,
+        (BinOp::Eq, false) => BinOp::Ne,
+        (BinOp::Ne, false) => BinOp::Eq,
+        _ => return None,
+    };
+    match op {
+        BinOp::Gt if ordered => Some(sign(ef.nonneg, ef.nonneg)),
+        BinOp::Ge if ordered => Some(sign(ef.nonneg && ef.nonzero, ef.nonneg)),
+        // `p < e` with `e <= 0`, and `p <= e` with `e < 0`.
+        BinOp::Lt if ordered => Some(sign(constant(|f| !(f.nonzero && f.nonneg)), false)),
+        BinOp::Le if ordered => Some(sign(constant(|f| !f.nonneg), false)),
+        BinOp::Eq if domain == ColumnType::Int => Some(sign(ef.nonzero, ef.nonneg)),
+        BinOp::Ne if domain == ColumnType::Int => Some(sign(constant(|f| !f.nonzero), false)),
+        _ => None,
+    }
+}
+
+/// The paths whose absence or failure a value inherits: those under
+/// operators that lift (ADR 0039 decision 1, ADR 0056 decision 2).  A
+/// test, a discharge, an application, and an `if` are not entered, which
+/// only withholds a fact.
+fn lifted_paths<'e>(e: &'e Expr, out: &mut Vec<Vec<&'e str>>) {
+    if let Some(path) = narrowable_path(e) {
+        out.push(path);
+        return;
+    }
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg | UnOp::Not, a) => lifted_paths(a, out),
+        ExprKind::Binary(op, a, b)
+            if !matches!(
+                op,
+                BinOp::Coalesce | BinOp::Recover | BinOp::Pipe | BinOp::In
+            ) =>
+        {
+            lifted_paths(a, out);
+            lifted_paths(b, out);
         }
         _ => {}
     }
 }
 
-/// Remove the marker `test` checks from the value at `path` inside `ty`.
-fn narrow_at(ty: &mut Ty, path: &[&str], test: Presence) {
+/// Remove the markers `fact` rules out from the value at `path` inside
+/// `ty`, and add its sign facts.
+fn narrow_at(ty: &mut Ty, path: &[&str], fact: PathFact) {
     match (ty, path.split_first()) {
-        (Ty::Value { opt, .. }, None) => {
+        (Ty::Value { opt, facts, .. }, None) => {
             *opt = Optionality::new(
-                opt.may_be_missing() && test != Presence::Missing,
-                opt.may_fail() && test != Presence::Invalid,
+                opt.may_be_missing() && !fact.no_missing,
+                opt.may_fail() && !fact.no_invalid,
             );
+            facts.nonzero |= fact.nonzero;
+            facts.nonneg |= fact.nonneg;
         }
         (Ty::Record(fields), Some((head, rest))) => {
             if let Some(field) = fields.get_mut(*head) {
-                narrow_at(field, rest, test);
+                narrow_at(field, rest, fact);
             }
         }
         _ => {}
@@ -1632,9 +1877,15 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         // A literal's sign is its parsed value's (ADR 0056 decision 7).
         ExprKind::Int(n) => Ok(with_facts(
             total(ColumnType::Int),
-            Facts::of_value(*n as f64),
+            Facts::of_known(Known::Int(*n)),
         )),
-        ExprKind::Float(x) => Ok(with_facts(total(ColumnType::Real), Facts::of_value(*x))),
+        ExprKind::Float(x) => Ok(with_facts(
+            total(ColumnType::Real),
+            Facts::of_known(Known::Real {
+                magnitude: *x,
+                dim: Dimension::DIMENSIONLESS,
+            }),
+        )),
         ExprKind::Str(_) => Ok(total(ColumnType::Text)),
         ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
         // ADR 0056 decision 9: the literal has no type of its own.  The
@@ -1676,6 +1927,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
                 body: (**body).clone(),
                 names: ctx.names.clone(),
                 foreign: ctx.foreign,
+                shared: ctx.in_fn_body,
             })))
         }
         // A combiner is not a value: it names an operator whose *algebra* is
@@ -2443,6 +2695,7 @@ fn type_math_unary(which: Builtin, arg: &Ty, span: Span) -> Result<Ty, Vec<TypeE
                 nonzero: facts.nonzero,
                 nonneg: true,
                 one: facts.one,
+                value: None,
             },
         ),
         (Builtin::Abs, _) => return real_only("an `int`, a `real`, or a quantity"),
@@ -2472,6 +2725,7 @@ fn type_math_unary(which: Builtin, arg: &Ty, span: Span) -> Result<Ty, Vec<TypeE
                 nonzero: false,
                 nonneg: true,
                 one: false,
+                value: None,
             },
         ),
         (Builtin::Ln, ColumnType::Real) => (
@@ -2502,6 +2756,7 @@ fn sqrt_facts(facts: Facts) -> Facts {
         nonzero: facts.nonzero && facts.nonneg,
         nonneg: true,
         one: facts.one,
+        value: None,
     }
 }
 
@@ -2527,6 +2782,7 @@ fn type_int_division(which: Builtin, a: &Ty, b: &Ty, span: Span) -> Result<Ty, V
             nonzero: false,
             nonneg: true,
             one: false,
+            value: None,
         }
     } else {
         Facts::NONE
@@ -2694,6 +2950,7 @@ fn type_fold(
             nonzero: m.nonzero && m.nonneg,
             nonneg: m.nonneg,
             one: false,
+            value: None,
         }
     } else {
         Facts::NONE
@@ -3097,6 +3354,7 @@ fn type_map_ranked(
             nonneg: wf.nonneg,
             nonzero: wf.nonneg && wf.nonzero,
             one: false,
+            value: None,
         },
     );
     let result = apply_ranked_mapper(ctx, mapper, [below, through, element.clone()], span)?;
@@ -4234,8 +4492,13 @@ fn type_cast(
     } else {
         // `cast[real]` is exact on the values it converts, so it keeps the
         // sign (ADR 0056 decision 7); the identity keeps every fact.
-        let facts = if result_domain == ColumnType::Real || result_domain == domain {
+        let facts = if result_domain == domain {
             arg_facts
+        } else if result_domain == ColumnType::Real {
+            Facts {
+                value: None,
+                ..arg_facts
+            }
         } else {
             Facts::NONE
         };
@@ -4366,6 +4629,9 @@ fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
             rhs.span,
         )]);
     }
+    if !lo.may_be_missing() && !ctx.in_fn_body {
+        return Err(dead_discharge("??", "missing", lhs, rhs));
+    }
     // `??` leaves a failure failed (ADR 0056 decision 3): the left's `!`
     // stays, and the default's `!` arrives only where the default can.
     let opt = Optionality::new(
@@ -4395,6 +4661,9 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
             rhs.span,
         )]);
     }
+    if !lo.may_fail() && !ctx.in_fn_body {
+        return Err(dead_discharge("!!", "invalid", lhs, rhs));
+    }
     let opt = Optionality::new(
         lo.may_be_missing() || (lo.may_fail() && ro.may_be_missing()),
         lo.may_fail() && ro.may_fail(),
@@ -4404,6 +4673,16 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
         opt,
         facts: Facts::NONE,
     })
+}
+
+/// A discharge whose left side cannot be in the state it removes is an
+/// error (ADR 0077 decision 6), except in a function body checked per
+/// call, where one call may need the discharge and another not.
+fn dead_discharge(op: &str, state: &str, lhs: &Expr, rhs: &Expr) -> Vec<TypeError> {
+    vec![TypeError::new(
+        format!("`{op}` has nothing to remove: this value cannot be {state}"),
+        Span::new(lhs.span.start, rhs.span.end),
+    )]
 }
 
 /// The operands of a discharge, `??` or `!!`.  The default may be the
@@ -4486,7 +4765,9 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         nonzero: false,
         nonneg: op == BinOp::Add && lf.nonneg && rf.nonneg,
         one: false,
+        value: None,
     };
+    let (opt, facts) = folded(op, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt, facts });
     let duration = Dimension::base("time")
         .expect("time is a base dimension")
@@ -4628,8 +4909,10 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         nonzero: false,
         nonneg: same_expr(lhs, rhs) || (lf.nonneg && rf.nonneg),
         one: false,
+        value: None,
     }
     .or_one(lf.one && rf.one);
+    let (opt, facts) = folded(BinOp::Mul, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     match (ld.dimension(), rd.dimension()) {
         (Some(a), Some(b)) => Ok(Ty::Value {
             domain: (a * b).applied(),
@@ -4691,15 +4974,19 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
     };
     // A divisor not known non-zero makes the quotient `real!`
     // (ADR 0056 decision 6).
+    let opt = join_opt(lo, ro).join(Optionality::new(false, !rf.nonzero));
+    let facts = Facts {
+        nonzero: false,
+        nonneg: lf.nonneg && rf.nonneg,
+        one: false,
+        value: None,
+    }
+    .or_one(lf.one && rf.one);
+    let (opt, facts) = folded(BinOp::Div, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
     Ok(Ty::Value {
         domain: (a / b).applied(),
-        opt: join_opt(lo, ro).join(Optionality::new(false, !rf.nonzero)),
-        facts: Facts {
-            nonzero: false,
-            nonneg: lf.nonneg && rf.nonneg,
-            one: false,
-        }
-        .or_one(lf.one && rf.one),
+        opt,
+        facts,
     })
 }
 
@@ -4727,6 +5014,7 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         nonzero: false,
         nonneg: lf.nonneg,
         one: false,
+        value: None,
     }
     .or_one(lf.one && int_literal(rhs).is_some());
     if let ColumnType::Quantity(dim) = ld {
@@ -4745,13 +5033,19 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         };
         // A negative integer exponent divides: the base must be non-zero
         // (ADR 0056 decision 6).
+        let opt = lo.join(Optionality::new(false, n < 0 && !lf.nonzero));
+        let exponent = (
+            Optionality::Total,
+            Facts::of_known(Known::Int(i64::from(n))),
+        );
+        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, exponent).unwrap_or((opt, facts));
         return Ok(Ty::Value {
             domain: dim.pow(n).applied(),
-            opt: lo.join(Optionality::new(false, n < 0 && !lf.nonzero)),
+            opt,
             facts,
         });
     }
-    let rd = operand_domain(
+    let rd = operand_value(
         ctx,
         rhs,
         ColumnType::is_numeric,
@@ -4759,7 +5053,7 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let Some((rd, ro)) = rd else {
+    let Some((rd, ro, rf)) = rd else {
         return Err(errs);
     };
     if ld == rd {
@@ -4767,9 +5061,11 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         // unless the exponent is a non-negative literal (decision 6).
         // `int ^ int` keeps its rule: a negative exponent is an error.
         let fails = ld != ColumnType::Int && !(lf.nonneg && (lf.nonzero || nonneg_literal(rhs)));
+        let opt = join_opt(lo, ro).join(Optionality::new(false, fails));
+        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
         Ok(Ty::Value {
             domain: ld,
-            opt: join_opt(lo, ro).join(Optionality::new(false, fails)),
+            opt,
             facts,
         })
     } else {
@@ -4782,6 +5078,27 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
             lhs.span,
         )])
     }
+}
+
+/// An operation on two closed operands has the facts of the value it
+/// folds to, and cannot fail where folding succeeds (ADR 0077 decision 3).
+/// `None` where an operand is not a total known value or folding fails;
+/// the operation is then typed by the rules of ADR 0056 decision 7.  The
+/// folding is the const evaluator's own, so the value is the one a row
+/// computes.
+fn folded(
+    op: BinOp,
+    lhs: &Expr,
+    (lo, lf): (Optionality, Facts),
+    rhs: &Expr,
+    (ro, rf): (Optionality, Facts),
+) -> Option<(Optionality, Facts)> {
+    if lo != Optionality::Total || ro != Optionality::Total {
+        return None;
+    }
+    let (a, b) = (lf.value?.to_const(), rf.value?.to_const());
+    let v = crate::consts::fold_binary(op, lhs, a, rhs, b)?;
+    Some((Optionality::Total, Facts::of_known(Known::of_const(&v)?)))
 }
 
 /// Whether `e` is a numeric literal that is not negative.
@@ -5117,7 +5434,7 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
     match op {
         UnOp::Neg => {
             let mut errs = Vec::new();
-            let d = operand_domain(
+            let d = operand_value(
                 ctx,
                 operand,
                 ColumnType::is_numeric,
@@ -5126,11 +5443,19 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 &mut errs,
             );
             match d {
-                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value {
-                    domain,
-                    opt,
-                    facts: Facts::NONE,
-                }),
+                Some((domain, opt, facts)) if errs.is_empty() => {
+                    // A negated constant folds (ADR 0077 decision 3).
+                    let known = facts
+                        .value
+                        .filter(|_| opt == Optionality::Total)
+                        .and_then(|k| crate::consts::fold_neg(k.to_const()))
+                        .and_then(|v| Known::of_const(&v));
+                    Ok(Ty::Value {
+                        domain,
+                        opt,
+                        facts: known.map_or(Facts::NONE, Facts::of_known),
+                    })
+                }
                 _ => Err(errs),
             }
         }
@@ -5884,7 +6209,7 @@ mod tests {
     fn coalesce_discharges_optionality() {
         // ADR 0039 decision 2: `??` is the exit from optionality.  A total
         // default makes the result total; an optional default keeps the
-        // chain optional; a total left operand is legal.
+        // chain optional.
         let ctx = row_ctx();
         assert_eq!(ty_of(&ctx, "r.peak ?? 0.0"), Ok(total(ColumnType::Real)));
         assert_eq!(
@@ -5907,13 +6232,9 @@ mod tests {
             ty_of(&ctx, "r.note ?? \"unnamed\""),
             Ok(total(ColumnType::Text))
         );
-        assert_eq!(
-            ty_of(&ctx, "r.temperature ?? 0.0"),
-            Ok(total(ColumnType::Real))
-        );
         // A parenthesized comparison discharges to a total boolean.
         assert_eq!(
-            ty_of(&ctx, "(r.temperature > 1.0) ?? true"),
+            ty_of(&ctx, "(r.peak > 1.0) ?? true"),
             Ok(total(ColumnType::Bool))
         );
     }
@@ -7200,8 +7521,6 @@ mod tests {
             (format!("({both} ?? 0) !! 0"), (Int, "")),
             (format!("({both} !! 0) ?? 0"), (Int, "")),
             ("r.peak ?? invalid".to_string(), (Real, "!")),
-            // A discharge of a value without the marker is legal.
-            ("r.size !! 0".to_string(), (Int, "")),
             // Decision 4: the tests are total and do not narrow.
             (format!("({both}) is invalid"), (Bool, "")),
             (format!("({both}) is missing"), (Bool, "")),
@@ -7237,9 +7556,15 @@ mod tests {
             (&row, format!("1.0 / {t}"), "!"),
             (&row, format!("{t} / 2.0"), ""),
             (&row, format!("{t} / 0.0"), "!"),
-            (&row, format!("{t} / (0.0 - 2.0)"), "!"),
+            // A closed divisor has the facts of its folded value
+            // (ADR 0077 decision 3).
+            (&row, format!("{t} / (0.0 - 2.0)"), ""),
+            (&row, format!("{t} / -2.0"), ""),
+            (&row, format!("{t} / (2.0 - 2.0)"), "!"),
             (&row, format!("{t} / cast[real] 3"), ""),
-            (&row, format!("{t} / (2.0 * 3.0)"), "!"),
+            (&row, format!("{t} / (2.0 * 3.0)"), ""),
+            (&row, format!("{t} / (1e-200 * 1e-200)"), "!"),
+            (&row, "(0.0 - 4.0) ^ 0.5".to_string(), "!"),
             (&row, format!("({t} / 2.0) / ({t} - {t})"), "!"),
             // A count and a `+` fold of positives are non-zero.
             (&bag, "1.0 / cast[real] #b".to_string(), ""),
@@ -7288,7 +7613,9 @@ mod tests {
             ("1.0 / second ^ 2", ""),
             ("1.0 / (meter * second) ^ -2", ""),
             ("1.0 / (meter / second)", ""),
-            ("1.0 / (2.0 * second)", "!"),
+            ("1.0 / (2.0 * second)", ""),
+            ("1.0 / (60.0 * second)", ""),
+            ("1.0 / (second - second)", "!"),
             ("1.0 / (1.0 * second)", ""),
             ("(r.kelvin_reading - r.kelvin_reading) ^ -1", "!"),
             ("r.kelvin_reading ^ 2", ""),
@@ -7527,9 +7854,28 @@ mod tests {
                 "if not (r.peak is missing) and r.flag then 0.0 else r.peak",
                 (Real, "?"),
             ),
-            // `??` carries no fact.
+            // `?? false` makes its true branch see every path present
+            // (ADR 0077 decision 5); its false branch learns nothing.
             (
                 "if (r.peak > 0.0) ?? false then r.peak else 0.0",
+                (Real, ""),
+            ),
+            (
+                "if (r.peak > 0.0) ?? false then 0.0 else r.peak",
+                (Real, "?"),
+            ),
+            ("if (r.peak > 0.0) ?? true then 0.0 else r.peak", (Real, "")),
+            (
+                "if (r.peak > 0.0) ?? true then r.peak else 0.0",
+                (Real, "?"),
+            ),
+            (
+                "if (r.peak + 1.0 > 0.0 and r.flag) ?? false then r.peak else 0.0",
+                (Real, ""),
+            ),
+            // A discharge inside the condition hides its operand.
+            (
+                "if ((r.peak ?? r.peak) > 0.0) ?? false then r.peak else 0.0",
                 (Real, "?"),
             ),
             // A computed expression has no path to narrow.
@@ -7552,6 +7898,108 @@ mod tests {
             "if r.peak is missing then 0 else if r.peak > 1.0 then 1 else 2",
         )
         .expect("narrowed comparison is a total condition");
+    }
+
+    // ADR 0077.  `r.temperature` is a `real` with no facts, `r.size` an
+    // `int`, `r.peak` a `real?`.
+
+    #[test]
+    fn a_comparison_guard_gives_its_branches_sign_facts() {
+        let ctx = row_ctx();
+        let t = "r.temperature";
+        for (src, want) in [
+            // Decision 1: each row, read in either operand order.
+            (format!("if {t} > 0.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if 0.0 < {t} then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} > 0.0 then {t} ^ 0.5 else 0.0"), ""),
+            (format!("if {t} >= 0.0 then 1.0 / {t} else 0.0"), "!"),
+            (format!("if {t} >= 0.0 then math.sqrt {t} else 0.0"), ""),
+            (format!("if {t} >= 1.0 then math.ln {t} else 0.0"), ""),
+            (format!("if {t} < 0.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} <= -1.0 then 1.0 / {t} else 0.0"), ""),
+            (format!("if {t} <= 0.0 then 1.0 / {t} else 0.0"), "!"),
+            (format!("if {t} < 2.0 then 1.0 / {t} else 0.0"), "!"),
+            // Where a comparison is false, its converse holds.
+            (format!("if {t} < 0.0 then 0.0 else math.sqrt {t}"), ""),
+            (format!("if {t} <= 0.0 then 0.0 else 1.0 / {t}"), ""),
+            (format!("if {t} >= 0.0 then 0.0 else 1.0 / {t}"), ""),
+            (format!("if {t} > 0.0 then 0.0 else 1.0 / {t}"), "!"),
+            // `int` equality.
+            ("if r.size != 0 then 1.0 / r.size else 0.0".to_string(), ""),
+            ("if r.size == 0 then 0.0 else 1.0 / r.size".to_string(), ""),
+            ("if r.size == 2 then 1.0 / r.size else 0.0".to_string(), ""),
+            ("if r.size == 0 then 1.0 / r.size else 0.0".to_string(), "!"),
+            // Decision 2: connectives, and the facts both sides share.
+            (
+                format!("if {t} < 0.0 or {t} > 0.0 then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if {t} > 0.0 or r.flag then 1.0 / {t} else 0.0"),
+                "!",
+            ),
+            (
+                format!("if r.flag and {t} > 0.0 then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if not ({t} <= 0.0 or r.flag) then 1.0 / {t} else 0.0"),
+                "",
+            ),
+            (
+                format!("if {t} >= 1.0 and r.flag then 0.0 else 1.0 / {t}"),
+                "!",
+            ),
+            // A fact stays in its branch: a binding made before the guard
+            // keeps its type, one made inside sees the fact, and a computed
+            // expression is not a path.
+            (
+                format!("{{ let inv = 1.0 / {t}; if {t} > 0.0 then inv else 0.0 }}"),
+                "!",
+            ),
+            (
+                format!("if {t} > 0.0 then {{ let inv = 1.0 / {t}; inv }} else 0.0"),
+                "",
+            ),
+            (
+                format!("{{ let d = {t} - 1.0; if d > 0.0 then 1.0 / d else 0.0 }}"),
+                "",
+            ),
+            (
+                format!("if {t} - 1.0 > 0.0 then 1.0 / ({t} - 1.0) else 0.0"),
+                "!",
+            ),
+            // Decision 4: a narrowed path, then a guard on its value.
+            (
+                "if r.peak is missing then 0.0 \
+                 else if r.peak > 0.0 then 1.0 / r.peak else 0.0"
+                    .to_string(),
+                "",
+            ),
+            // Decision 5: a defaulted condition.
+            (
+                "if (r.peak > 0.0) ?? false then 1.0 / r.peak else 0.0".to_string(),
+                "",
+            ),
+            (
+                "if (r.peak <= 0.0) ?? true then 0.0 else 1.0 / r.peak".to_string(),
+                "",
+            ),
+            // A dimensioned path against a dimensioned zero.
+            (
+                "if r.kelvin_reading > 0.0 * kelvin then 1.0 / r.kelvin_reading \
+                 else 1.0 / kelvin"
+                    .to_string(),
+                "",
+            ),
+        ] {
+            assert_eq!(markers(&ctx, &src).1, want, "{src}");
+        }
+        // `math.div` and `math.mod` take the same facts on an `int`.
+        assert_eq!(
+            markers(&ctx, "if r.size > 0 then math.mod 7 r.size else 0"),
+            (ColumnType::Int, "")
+        );
     }
 
     #[test]
@@ -7591,6 +8039,47 @@ mod tests {
             (&row, format!("{failing} !! 0.0"), "same type"),
             (&row, format!("{failing} !! invalid"), "discharges nothing"),
             (&row, "r.peak ?? missing".to_string(), "discharges nothing"),
+            // ADR 0077 decision 2: `and` is strict, so its right side
+            // gets no fact from its left.
+            (
+                &row,
+                "if r.temperature > 0.0 and 1.0 / r.temperature > 1.0 then 1 else 0".to_string(),
+                "`!! true` or `!! false`",
+            ),
+            // ADR 0077 decision 6: a discharge with nothing to remove.
+            (
+                &row,
+                "r.size !! 0".to_string(),
+                "`!!` has nothing to remove",
+            ),
+            (
+                &row,
+                "r.size ?? 0".to_string(),
+                "`??` has nothing to remove",
+            ),
+            (&row, "r.peak !! missing".to_string(), "cannot be invalid"),
+            (
+                &row,
+                "(r.size > 0) ?? false".to_string(),
+                "cannot be missing",
+            ),
+            // A lambda is checked where it is written, even when a module
+            // function applies it.
+            (
+                &bag,
+                "bag.count_if (|v| v ?? false) b.flag".to_string(),
+                "`??` has nothing to remove",
+            ),
+            (
+                &row,
+                "if r.temperature > 0.0 then 1.0 / r.temperature !! 0.0 else 0.0".to_string(),
+                "`!!` has nothing to remove",
+            ),
+            (
+                &row,
+                "if r.peak is missing then 0.0 else r.peak ?? 0.0".to_string(),
+                "`??` has nothing to remove",
+            ),
             // Decision 9: a literal needs a position that types it.
             (&row, "invalid".to_string(), "has no type here"),
             (&row, "missing + 1".to_string(), "has no type here"),

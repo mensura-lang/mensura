@@ -25,7 +25,10 @@ number, `math.ln` of a number that is not positive, and `math.div` or
 `math.mod` by zero.  The compiler adds the `!` only when it cannot tell the
 case away.  The root of a square, `math.sqrt (x * x)`, is plain, and so is
 `math.ln 2.0` or `math.div n 12`.  A column read from a store carries no
-such knowledge, so in the example the root of `area` needs `!! missing`.
+such knowledge, so in the example the root of `area` needs `!! missing`,
+unless a guard rules the case out: in
+`if r.rate > 0.0 then math.ln r.rate else 0.0` the logarithm is plain
+([Missing and invalid values](missing-and-invalid.md#a-guard-that-rules-out-a-failure)).
 
 A result too large for its type is different: `math.exp 1000.0` has an
 answer that a `real` cannot hold.  Its type stays plain, as `*` does, and

@@ -16,6 +16,12 @@ Amended by `0060-undefined-and-unrepresentable.md`: an overflow is
 unrepresentable, caught by `try` or dropping its output, rather than
 an evaluation error (decision 6).
 
+Amended by `0077-guards-discharge-failure.md`: a comparison in an `if`
+gives its branch sign facts (lifting the deferral of alternative 5 and
+decision 8's "no fact follows an `if`"), a closed expression has the
+facts of its folded value, and a `!!` or `??` with nothing to remove is
+an error, generalizing decision 9's rejection.
+
 Amends ADR 0039 (decision boundaries also demand `!`-free
 values, and `is known` is removed) and ADR 0053 (the exact cast is
 `cast[int!, exact]`).  Touches

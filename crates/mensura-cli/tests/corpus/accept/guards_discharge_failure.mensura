@@ -1,0 +1,55 @@
+// Accepted: a guard that rules out a failure discharges it (ADR 0077).
+// No column holds an invalid value, so each division, root, and logarithm
+// below is rejected unless the comparison guarding it, or the folded value
+// of a closed divisor, rules the failure out.  `safe_ratio` keeps a `!!`
+// its call here does not need: a function body is checked per call, so a
+// discharge dead at one call is not an error.
+import math
+
+unit Sensor {
+  id: text
+}
+
+store readings {
+  unit { Sensor }
+  attr {
+    level: real
+    spread: real?
+    count: int
+    elapsed: time[real]
+  }
+}
+
+let safe_ratio { |a, b| a / b !! 0.0 }
+
+view scaled {
+  readings
+    |> flat_map |_, r| (
+         .ratio = if r.level > 0.0 then 1.0 / r.level else 0.0,
+         .root = if r.level < 0.0 then 0.0 else math.sqrt r.level,
+         .log = if 1.0 <= r.level then math.ln r.level else 0.0,
+         .nonzero = if r.level < 0.0 or r.level > 0.0 then 1.0 / r.level else 0.0,
+         .per_count = if r.count != 0 then r.level / r.count else 0.0,
+         .per_minute = r.elapsed / (60.0 * second),
+         .bounded = safe_ratio (r.level, 2.0)
+       )
+}
+
+// An optional spread: `?? false` sees it present in the `then` branch,
+// and a name bound in a block is a path a guard reaches.
+view standardized {
+  readings
+    |> flat_map |_, r| (
+         .z = if (r.spread > 0.0) ?? false then r.level / r.spread else 0.0,
+         .shifted = {
+           let d = r.level - 1.0;
+           if d > 0.0 then 1.0 / d else 0.0
+         }
+       )
+}
+
+// A row-level guard: the forwarded rows divide by a positive level.
+view positive {
+  readings
+    |> flat_map |_, r| if r.level > 0.0 then (.inverse = 1.0 / r.level) else ()
+}
