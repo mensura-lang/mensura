@@ -17,7 +17,7 @@ use mensura_syntax::{
 
 use crate::expr_check::{Builtin, Facts, Optionality, Ty, TyClosure};
 use crate::model::ColumnType;
-use crate::modules::ModuleEnv;
+use crate::modules::{ModuleEnv, ModuleScope};
 use crate::resolve::ResolveError;
 use crate::units::Dimension;
 
@@ -55,9 +55,9 @@ pub struct Closure {
     /// so a parameter shadows a captured local (the `Name` lookup searches
     /// innermost-first).
     pub env: Vec<(String, ConstValue)>,
-    /// Whether the body comes from a bundled module's source, whose spans
-    /// do not address the program's file (`TyClosure::foreign`).
-    pub foreign: bool,
+    /// The bundled module the body comes from, whose scope its free names
+    /// resolve in (ADR 0075 decision 1), or `None` for the program's own.
+    pub module: Option<Arc<ModuleScope>>,
 }
 
 impl ConstValue {
@@ -92,10 +92,9 @@ impl ConstValue {
             ConstValue::Closure(c) => Some(Ty::Fn(std::sync::Arc::new(TyClosure {
                 params: c.params.clone(),
                 body: c.body.clone(),
-                // A module's members are also marked foreign as they enter
-                // the ambient (`Ty::from_module`); a program's const may
-                // name one (`let f { stats.mean }`).
-                foreign: c.foreign,
+                // A program's const may name a module's member
+                // (`let f { stats.mean }`): it keeps the module's scope.
+                scope: c.module.clone(),
                 names: c
                     .env
                     .iter()
@@ -148,14 +147,14 @@ pub(crate) struct ConstDecl<'a> {
 
 /// Evaluate a set of const bindings against the intrinsics and the imported
 /// modules.  `resolve_ascription` resolves a `let name: type = ...`
-/// ascription to a domain in the caller's type environment; `foreign` says
-/// the bindings are a bundled module's.  Returns every successfully
-/// evaluated binding plus all diagnostics.
+/// ascription to a domain in the caller's type environment; `module` is
+/// the bundled module whose bindings these are, or `None` for a program's.
+/// Returns every successfully evaluated binding plus all diagnostics.
 pub(crate) fn eval_const_bindings(
     decls: &[ConstDecl],
     modules: &BTreeMap<String, &'static ModuleEnv>,
     resolve_ascription: &dyn Fn(&TypeExpr) -> Result<ColumnType, ResolveError>,
-    foreign: bool,
+    module: Option<Arc<ModuleScope>>,
 ) -> (BTreeMap<String, ConstValue>, Vec<ResolveError>) {
     let mut ev = Evaluator {
         decls: decls
@@ -167,7 +166,8 @@ pub(crate) fn eval_const_bindings(
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
-        foreign,
+        scope: module.clone(),
+        home: module,
     };
     for decl in decls {
         let Some(value) = ev.value_of(&decl.name.name, decl.name.span) else {
@@ -222,7 +222,8 @@ pub(crate) fn eval_const_expr(
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
-        foreign: false,
+        scope: None,
+        home: None,
     };
     match ev.eval_expr(e, &mut Vec::new()) {
         Some(v) if ev.errors.is_empty() => Ok(v),
@@ -294,12 +295,84 @@ struct Evaluator<'a> {
     /// Current function-application nesting depth; see [`MAX_APPLY_DEPTH`].
     depth: u32,
     errors: Vec<ResolveError>,
-    /// Whether the code being evaluated is a bundled module's, which the
-    /// closures it makes inherit ([`Closure::foreign`]).
-    foreign: bool,
+    /// The bundled module whose code is being evaluated, which the
+    /// closures it makes inherit ([`Closure::module`]).
+    scope: Option<Arc<ModuleScope>>,
+    /// The module whose bindings `decls` are, or `None` for a program.
+    home: Option<Arc<ModuleScope>>,
 }
 
 impl<'a> Evaluator<'a> {
+    /// Whether the code being evaluated is defined where `decls` are, so a
+    /// free name may be one of them.  A module's body applied from a
+    /// program is not: its siblings are its captures (ADR 0075).
+    fn at_home(&self) -> bool {
+        self.scope == self.home
+    }
+
+    /// The modules in scope where the code being evaluated was defined.
+    fn imports(&self) -> &BTreeMap<String, &'static ModuleEnv> {
+        match &self.scope {
+            Some(scope) => &scope.imports,
+            None => self.modules,
+        }
+    }
+
+    /// Whether a primitive is in scope here: only in its own module's
+    /// source (ADR 0075 decision 4).
+    fn owns(&self, builtin: Builtin) -> bool {
+        match builtin.module() {
+            None => true,
+            Some(m) => self.scope.as_ref().is_some_and(|s| s.name == m),
+        }
+    }
+
+    /// A primitive named outside the module that wraps it.
+    fn not_owned(&mut self, builtin: Builtin, span: Span) -> Option<ConstValue> {
+        let owner = builtin.module().unwrap_or_default();
+        self.fail(
+            format!(
+                "`{}` is `{owner}`'s primitive: import `{owner}` and call its export",
+                builtin.name()
+            ),
+            span,
+        )
+    }
+
+    /// The siblings a closure made at home names freely, captured by value
+    /// before `locals`, which shadow them (ADR 0075 decision 1).  Bindings
+    /// form a DAG, so each is complete, and a reference back to one still
+    /// being evaluated is the usual cycle diagnostic.
+    fn with_siblings(
+        &mut self,
+        bound: &[&str],
+        body: &Expr,
+        locals: &[(String, ConstValue)],
+    ) -> Option<Vec<(String, ConstValue)>> {
+        let mut env = Vec::new();
+        if self.home.is_none() || !self.at_home() {
+            env.extend_from_slice(locals);
+            return Some(env);
+        }
+        let mut free = BTreeMap::new();
+        free_names(body, &mut bound.to_vec(), &mut free);
+        for (name, span) in free {
+            if locals.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            if let Some(b) = Builtin::from_name(&name)
+                && !self.owns(b)
+            {
+                return self.not_owned(b, span).map(|_| Vec::new());
+            }
+            if self.decls.contains_key(name.as_str()) {
+                let value = self.value_of(&name, span)?;
+                env.push((name, value));
+            }
+        }
+        env.extend_from_slice(locals);
+        Some(env)
+    }
     /// The value of a name: an intrinsic base unit, a memoized binding, or
     /// a binding evaluated on demand (order-independence).  `None` records
     /// a diagnostic.
@@ -432,8 +505,21 @@ impl<'a> Evaluator<'a> {
                 // A primitive named bare is its eta-expansion, as a partial
                 // application is: `let sqrt { __sqrt }` (ADR 0061).
                 None => match builtin_head(e) {
-                    Some(builtin) => self.eta_expand_builtin(e, builtin, 0, locals),
-                    None => self.value_of(name, e.span),
+                    Some(builtin) if self.owns(builtin) => {
+                        self.eta_expand_builtin(e, builtin, 0, locals)
+                    }
+                    Some(builtin) => self.not_owned(builtin, e.span),
+                    // A module's body applied elsewhere sees only its
+                    // captures and the intrinsics, never the caller's
+                    // bindings (ADR 0075 decision 1).
+                    _ if !self.at_home() => match Dimension::of_base_unit(name) {
+                        Some(dim) => Some(ConstValue::Real {
+                            magnitude: 1.0,
+                            dim,
+                        }),
+                        None => self.fail(format!("unknown name `{name}`"), e.span),
+                    },
+                    _ => self.value_of(name, e.span),
                 },
             },
             ExprKind::Member(base, field) => self.member(base, field, locals),
@@ -472,11 +558,13 @@ impl<'a> Evaluator<'a> {
                             .fail(format!("duplicate lambda parameter `{}`", p.name), p.span);
                     }
                 }
+                let bound: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                let env = self.with_siblings(&bound, body, locals)?;
                 Some(ConstValue::Closure(Arc::new(Closure {
                     params: params.clone(),
                     body: (**body).clone(),
-                    env: locals.clone(),
-                    foreign: self.foreign,
+                    env,
+                    module: self.scope.clone(),
                 })))
             }
             ExprKind::App(..) => {
@@ -491,7 +579,7 @@ impl<'a> Evaluator<'a> {
                 // `reify`) then works unchanged, and the eta-expansion is
                 // sound because a builtin is a pure function of its
                 // arguments.
-                if let Some(builtin) = builtin_head(head) {
+                if let Some(builtin) = builtin_head(head).filter(|b| self.owns(*b)) {
                     if builtin.is_reserved() && args.len() == builtin.arity() {
                         return self.eval_math(builtin, &args, e.span, locals);
                     }
@@ -591,7 +679,7 @@ impl<'a> Evaluator<'a> {
             params: vec![params[params.len() - 1].clone()],
             body,
             env: Vec::new(),
-            foreign: self.foreign,
+            module: self.scope.clone(),
         }));
         for p in params.iter().rev().skip(1) {
             let ConstValue::Closure(inner) = value else {
@@ -608,14 +696,16 @@ impl<'a> Evaluator<'a> {
                     span: spine.span,
                 },
                 env: Vec::new(),
-                foreign: self.foreign,
+                module: self.scope.clone(),
             }));
         }
         let ConstValue::Closure(outermost) = value else {
             unreachable!("just constructed a closure");
         };
+        let bound: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let env = self.with_siblings(&bound, spine, locals)?;
         Some(ConstValue::Closure(Arc::new(Closure {
-            env: locals.to_vec(),
+            env,
             ..(*outermost).clone()
         })))
     }
@@ -679,10 +769,11 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.depth += 1;
-        // A closure the body makes has the body's provenance.
-        let caller = std::mem::replace(&mut self.foreign, c.foreign);
+        // The body evaluates in its definition site's scope, and a closure
+        // it makes has that provenance.
+        let caller = std::mem::replace(&mut self.scope, c.module.clone());
         let result = self.eval_expr(&c.body, &mut env);
-        self.foreign = caller;
+        self.scope = caller;
         self.depth -= 1;
         result
     }
@@ -706,7 +797,7 @@ impl<'a> Evaluator<'a> {
                 base.span,
             );
         }
-        let Some(env) = self.modules.get(module) else {
+        let Some(env) = self.imports().get(module).copied() else {
             return self.fail(
                 format!(
                     "unknown module `{module}` in a const expression{}",
@@ -717,10 +808,7 @@ impl<'a> Evaluator<'a> {
         };
         match env.values.get(&field.name) {
             Some(v) => Some(v.clone()),
-            None => self.fail(
-                format!("module `{module}` has no member `{}`", field.name),
-                field.span,
-            ),
+            None => self.fail(env.missing_member(module, &field.name), field.span),
         }
     }
 
@@ -1049,6 +1137,68 @@ fn builtin_head(head: &Expr) -> Option<Builtin> {
     match &head.kind {
         ExprKind::Name(n) => Builtin::from_name(n),
         _ => None,
+    }
+}
+
+/// The names `e` reads that `bound` does not bind, each with its first
+/// span.  A module reached by member access (`math.sqrt`) counts as its
+/// module's name.
+fn free_names<'e>(e: &'e Expr, bound: &mut Vec<&'e str>, out: &mut BTreeMap<String, Span>) {
+    match &e.kind {
+        ExprKind::Name(n) => {
+            if !bound.contains(&n.as_str()) {
+                out.entry(n.clone()).or_insert(e.span);
+            }
+        }
+        ExprKind::Member(base, _) | ExprKind::Unary(_, base) | ExprKind::Presence(base, _) => {
+            free_names(base, bound, out)
+        }
+        ExprKind::App(f, a) | ExprKind::Binary(_, f, a) => {
+            free_names(f, bound, out);
+            free_names(a, bound, out);
+        }
+        ExprKind::If { cond, then, els } => {
+            for x in [cond, then, els] {
+                free_names(x, bound, out);
+            }
+        }
+        ExprKind::Tuple(items) => {
+            for x in items {
+                free_names(x, bound, out);
+            }
+        }
+        ExprKind::Record(items) => {
+            for x in items {
+                free_names(x.value(), bound, out);
+            }
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            let depth = bound.len();
+            bound.extend(params.iter().map(|p| p.name.as_str()));
+            free_names(body, bound, out);
+            bound.truncate(depth);
+        }
+        ExprKind::Block(block) => {
+            let depth = bound.len();
+            for stmt in &block.stmts {
+                match stmt {
+                    Stmt::Let { name, value, .. } => {
+                        free_names(value, bound, out);
+                        bound.push(&name.name);
+                    }
+                    Stmt::LetPair {
+                        left, right, value, ..
+                    } => {
+                        free_names(value, bound, out);
+                        bound.push(&left.name);
+                        bound.push(&right.name);
+                    }
+                    Stmt::Assert(x) | Stmt::Expr(x) => free_names(x, bound, out),
+                }
+            }
+            bound.truncate(depth);
+        }
+        _ => {}
     }
 }
 

@@ -25,6 +25,7 @@ use mensura_syntax::{
 };
 
 use crate::model::ColumnType;
+use crate::modules::ModuleScope;
 use crate::table::{Arranged, Cardinality, Completeness, TableType};
 use crate::units::{BASE_UNITS, Dimension};
 
@@ -410,6 +411,15 @@ impl Builtin {
         mensura_syntax::is_reserved(self.name())
     }
 
+    /// The module that wraps this primitive, the only scope it is in
+    /// (ADR 0075 decision 4); `None` for an intrinsic.
+    pub fn module(self) -> Option<&'static str> {
+        if !self.is_reserved() {
+            return None;
+        }
+        self.surface().split_once('.').map(|(m, _)| m)
+    }
+
     /// The spelling a program uses, for diagnostics: the module member
     /// for a module's primitive.
     pub fn surface(self) -> &'static str {
@@ -560,8 +570,9 @@ pub enum BuiltinArg {
 /// The checker's view of a closure (ADR 0030): the lambda plus the
 /// definition-site name environment, at the type level.  `names` holds the
 /// bindings *local* to the definition (captured block locals, enclosing
-/// lambda parameters); free top-level names resolve through the pristine
-/// ambient at application time instead, which is what keeps top-level
+/// lambda parameters, and for a module's closure the siblings it names);
+/// free top-level names resolve through the definition site's ambient at
+/// application time instead, which is what keeps a program's top-level
 /// bindings order-independent (`add1`'s body may reference `add` declared
 /// later).
 #[derive(Clone, Debug, PartialEq)]
@@ -571,26 +582,26 @@ pub struct TyClosure {
     pub params: Vec<Ident>,
     pub body: Expr,
     pub names: BTreeMap<String, Ty>,
-    /// Whether the body was parsed from a **bundled module**'s source rather
-    /// than from the file being checked (`crate::modules`).  Spans carry no
-    /// file identity yet, so a body diagnostic from such a closure cannot be
-    /// rendered against the importing file: it is re-anchored at the call site
-    /// by [`apply_closure`].  Set where the module's members enter the ambient
-    /// ([`Ty::from_module`]), the one place that knows the provenance.
-    pub foreign: bool,
+    /// The **bundled module** whose source the body was parsed from, or
+    /// `None` for the file being checked.  The body types in the module's
+    /// scope, never the caller's (ADR 0075 decision 1).  Spans carry no file
+    /// identity yet, so a body diagnostic from such a closure cannot be
+    /// rendered against the importing file: [`apply_closure`] reports it at
+    /// the call's argument instead.
+    pub scope: Option<Arc<ModuleScope>>,
+}
+
+impl TyClosure {
+    /// Whether the body comes from a bundled module's source.
+    pub fn foreign(&self) -> bool {
+        self.scope.is_some()
+    }
 }
 
 impl Ty {
-    /// This type as it enters the ambient from a **bundled module**: a function
-    /// is marked foreign, everything else is unchanged.
-    ///
-    /// A module's source is a different file, and spans carry no file identity
-    /// yet (`crate::modules`), so a diagnostic from inside `bag.sum`'s or
-    /// `series.lag`'s body would otherwise report at an offset into the
-    /// *module*: a nonsense location in the importing file, and out of bounds
-    /// whenever that file is the shorter of the two.  The importer already
-    /// anchors a module's *load* diagnostics at the `import` item for the same
-    /// reason; this is the same policy for the ones raised at a call.
+    /// This type as it enters an importer's ambient from a **bundled
+    /// module**.  A function already carries its module's scope; only a
+    /// zone-taking primitive changes, below.
     pub fn from_module(self) -> Ty {
         match self {
             // A member that is a zone-taking primitive, eta-expanded, is the
@@ -603,10 +614,6 @@ impl Ty {
                     zone: None,
                 }))
             }
-            Ty::Fn(c) => Ty::Fn(Arc::new(TyClosure {
-                foreign: true,
-                ..(*c).clone()
-            })),
             other => other,
         }
     }
@@ -930,18 +937,33 @@ pub fn intrinsics() -> Ambient {
     // initial environment, not a parser special form, which is what lets a
     // bundled module bind their partial applications by name.  The derived
     // vocabulary (`sum`, `min`, ...) is deliberately absent: it lives in the
-    // `bag` and `series` modules and is imported (Decision 8).
-    for which in Builtin::ALL {
-        env.insert(
-            which.name().to_string(),
-            Ty::Builtin(Arc::new(PartialBuiltin {
-                which,
-                applied: Vec::new(),
-                zone: None,
-            })),
-        );
-    }
+    // `bag` and `series` modules and is imported (Decision 8).  A module's
+    // primitives are in its own scope only ([`primitives_of`]).
+    env.extend(builtins(|b| !b.is_reserved()));
     env
+}
+
+/// The primitives `module` wraps, as values in its scope alone (ADR 0075
+/// decision 4).
+pub(crate) fn primitives_of(module: &str) -> Ambient {
+    builtins(|b| b.module() == Some(module))
+}
+
+fn builtins(keep: impl Fn(Builtin) -> bool) -> Ambient {
+    Builtin::ALL
+        .into_iter()
+        .filter(|b| keep(*b))
+        .map(|which| {
+            (
+                which.name().to_string(),
+                Ty::Builtin(Arc::new(PartialBuiltin {
+                    which,
+                    applied: Vec::new(),
+                    zone: None,
+                })),
+            )
+        })
+        .collect()
 }
 
 /// The typing context `Gamma` (section 5.1): the named values in scope and the
@@ -952,11 +974,12 @@ pub fn intrinsics() -> Ambient {
 #[derive(Clone)]
 pub struct Context {
     names: BTreeMap<String, Ty>,
-    /// The pristine ambient (intrinsics, top-level bindings, modules),
-    /// before any lambda parameters.  A const function's body types
-    /// against this, never against the caller's lambda scope: the
-    /// closure's free names are its captures and the top level, by
-    /// lexical scoping (ADR 0030).
+    /// The program's pristine ambient (intrinsics, top-level bindings,
+    /// modules), before any lambda parameters.  A program's const
+    /// function body types against this, never against the caller's lambda
+    /// scope: the closure's free names are its captures and the top level,
+    /// by lexical scoping (ADR 0030).  A module's closure types against its
+    /// module's ambient instead ([`TyClosure::scope`]).
     ambient: BTreeMap<String, Ty>,
     /// Function-application nesting depth; see [`MAX_FN_DEPTH`].
     fn_depth: u32,
@@ -966,11 +989,10 @@ pub struct Context {
     /// decision 5).  `None` outside a group lambda, since only there is a
     /// fiber in scope.
     fiber_facts: Option<FiberFacts>,
-    /// Whether the expression being typed came from a bundled module's source
-    /// rather than the file being checked; see [`TyClosure::foreign`].  Set
-    /// while typing a foreign closure's body, so a lambda that body creates
-    /// inherits the provenance and a curried module binding stays anchored.
-    foreign: bool,
+    /// The bundled module whose source the expression being typed came
+    /// from; see [`TyClosure::scope`].  Set while typing a module closure's
+    /// body, so a lambda that body creates keeps the module's scope.
+    scope: Option<Arc<ModuleScope>>,
     /// The block bindings in scope (ADR 0072): the path a binding names
     /// (`let g = r.sensor`), so that a spread of `g` is a spread of the
     /// path, or `None` for a computed value, which no spread can take.
@@ -1038,7 +1060,7 @@ impl Context {
             ambient: ambient.clone(),
             fn_depth: 0,
             fiber_facts: None,
-            foreign: false,
+            scope: None,
             aliases: BTreeMap::new(),
         }
     }
@@ -1064,7 +1086,7 @@ impl Context {
                 complete: table.qualifiers.cardinality == Cardinality::Singletons
                     || table.qualifiers.completeness == Completeness::Complete,
             }),
-            foreign: false,
+            scope: None,
             aliases: BTreeMap::new(),
         }
     }
@@ -1077,7 +1099,7 @@ impl Context {
             ambient: ambient.clone(),
             fn_depth: 0,
             fiber_facts: None,
-            foreign: false,
+            scope: None,
             aliases: BTreeMap::new(),
         }
     }
@@ -1134,7 +1156,7 @@ impl Context {
             ambient: self.ambient.clone(),
             fn_depth: self.fn_depth,
             fiber_facts: self.fiber_facts.clone(),
-            foreign: self.foreign,
+            scope: self.scope.clone(),
             aliases: self.aliases.clone(),
         })
     }
@@ -1145,7 +1167,12 @@ impl Context {
     /// level).  The caller's lambda scope is deliberately absent
     /// (ADR 0030): a body cannot read the caller's `r`.
     fn for_closure_body(&self, closure: &TyClosure, bound: Vec<(String, Ty)>) -> Context {
-        let mut names = self.ambient.clone();
+        // A module's closure sees its module, never the caller's names
+        // (ADR 0075 decision 1).
+        let mut names = match &closure.scope {
+            Some(scope) => scope.ambient.clone(),
+            None => self.ambient.clone(),
+        };
         for (name, ty) in &closure.names {
             names.insert(name.clone(), ty.clone());
         }
@@ -1162,8 +1189,8 @@ impl Context {
             // still be checked against the fiber it will arrange (and the
             // fiber's completeness against the combiner it will fold).
             fiber_facts: self.fiber_facts.clone(),
-            // A module's body stays foreign however deeply it curries.
-            foreign: self.foreign || closure.foreign,
+            // The body's lambdas keep its definition site's scope.
+            scope: closure.scope.clone(),
             // A closure body is its own scope: the caller's bindings are
             // not visible in it.
             aliases: BTreeMap::new(),
@@ -1584,7 +1611,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
                 params: params.clone(),
                 body: (**body).clone(),
                 names: ctx.names.clone(),
-                foreign: ctx.foreign,
+                scope: ctx.scope.clone(),
             })))
         }
         // A combiner is not a value: it names an operator whose *algebra* is
@@ -1691,6 +1718,17 @@ fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<Type
     };
     match Ty::project(&fields, &field.name) {
         Some(ty) => Ok(ty),
+        // An imported module's member: say whether it is private, and
+        // suggest from the exports (ADR 0075 decision 3).
+        None if let ExprKind::Name(m) = &base.kind
+            && let Some(Ok(env)) = crate::modules::bundled(m)
+            && ctx.lookup(m) == Some(&env.record()) =>
+        {
+            Err(vec![TypeError::new(
+                env.missing_member(m, &field.name),
+                field.span,
+            )])
+        }
         None => Err(vec![TypeError::new(
             format!("unknown column `{}`", field.name),
             field.span,
@@ -1878,13 +1916,10 @@ const MAX_FN_DEPTH: u32 = 64;
 /// with no inference.  Body diagnostics carry definition-site spans, so a
 /// call-site note is appended to them (ADR 0030, Consequences).
 ///
-/// **Unless the definition site is another file.**  A bundled module's body
-/// spans do not address the file being checked ([`TyClosure::foreign`]), so
-/// those diagnostics are *re-anchored* at the call site rather than merely
-/// annotated.  Without this, `series.running_max`'s tie demand reports at an
-/// offset into `stdlib/series.mensura`: a nonsense line in the user's file, and
-/// out of bounds whenever the user's file is the shorter of the two, which the
-/// language server cannot render at all.
+/// **Unless the definition site is a bundled module.**  Its body is a
+/// closed term over the module, so a failure inside it is caused by an
+/// argument, and is reported at that argument in terms of what the
+/// function requires ([`module_call_error`], ADR 0075 decision 6).
 fn apply_closure(
     ctx: &Context,
     name: &str,
@@ -1892,6 +1927,69 @@ fn apply_closure(
     args: &[&Expr],
     head_span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
+    if closure.foreign()
+        && let Some((partial, forwarded)) = forwarded_primitive(ctx, &closure)
+        && args.len() >= forwarded
+    {
+        // The primitive's own diagnostic, moved from the call's head to the
+        // argument that causes it.  Inside a module the outermost call does
+        // this, once (probing at every level would multiply).
+        return apply_builtin(ctx, partial.clone(), args, head_span).map_err(|errs| {
+            if ctx.scope.is_some() {
+                return errs;
+            }
+            let try_call =
+                |c: &Context, a: &[&Expr]| apply_builtin(c, partial.clone(), a, head_span).is_ok();
+            match blame_argument(ctx, args, args.len() - 1, &try_call) {
+                Some(blame) => errs
+                    .into_iter()
+                    .map(|e| match e.span == head_span {
+                        true => TypeError::new(e.message, args[blame.at].span),
+                        false => e,
+                    })
+                    .collect(),
+                None => errs,
+            }
+        });
+    }
+    match apply_steps(ctx, name, closure.clone(), args, head_span) {
+        Ok(ty) => Ok(ty),
+        Err(CallError::Plain(errs)) => Err(errs),
+        // A call inside a module's body: the program's call reports it.
+        Err(CallError::Body { errs, .. }) if ctx.scope.is_some() => Err(errs),
+        Err(CallError::Body { errs, step }) if closure.foreign() => {
+            let try_call = |c: &Context, a: &[&Expr]| {
+                apply_steps(c, name, closure.clone(), a, head_span).is_ok()
+            };
+            Err(module_call_error(name, ctx, args, errs, step, &try_call))
+        }
+        Err(CallError::Body { mut errs, .. }) => {
+            errs.push(TypeError::new(
+                format!("while applying `{name}` here"),
+                head_span,
+            ));
+            Err(errs)
+        }
+    }
+}
+
+/// Why applying a closure failed: in the caller's own terms (an argument
+/// that does not type, an arity mistake), or inside the body at the
+/// `step`-th argument.
+enum CallError {
+    Plain(Vec<TypeError>),
+    Body { errs: Vec<TypeError>, step: usize },
+}
+
+/// The application loop of [`apply_closure`], with body failures kept
+/// apart from the caller's own.
+fn apply_steps(
+    ctx: &Context,
+    name: &str,
+    closure: Arc<TyClosure>,
+    args: &[&Expr],
+    head_span: Span,
+) -> Result<Ty, CallError> {
     let mut ty = Ty::Fn(closure);
     for (i, arg) in args.iter().enumerate() {
         // A closure whose body is a partially applied primitive returns a
@@ -1899,63 +1997,262 @@ fn apply_closure(
         // to the primitive's slot rules.  `series.lead value key b` is the case
         // that needs this: the outer lambda yields a 3-slot `prescan`.
         if let Ty::Builtin(partial) = &ty {
-            return apply_builtin(ctx, partial.clone(), &args[i..], head_span);
+            return apply_builtin(ctx, partial.clone(), &args[i..], head_span)
+                .map_err(CallError::Plain);
         }
         let Ty::Fn(c) = ty else {
-            return Err(vec![TypeError::new(
+            return Err(CallError::Plain(vec![TypeError::new(
                 format!(
                     "cannot apply a value of type `{}`: it is not a function",
                     ty_name(&ty)
                 ),
                 arg.span,
-            )]);
+            )]));
         };
         // Bind the parameters to the arguments' types: a one-parameter
         // function binds any value; a tupled function requires its tuple.
         let mut bound = Vec::new();
         match c.params.len() {
-            1 => bound.push((c.params[0].name.clone(), type_expr(ctx, arg)?)),
+            1 => bound.push((
+                c.params[0].name.clone(),
+                type_expr(ctx, arg).map_err(CallError::Plain)?,
+            )),
             n => match &arg.kind {
                 ExprKind::Tuple(items) if items.len() == n => {
                     for (param, item) in c.params.iter().zip(items) {
-                        bound.push((param.name.clone(), type_expr(ctx, item)?));
+                        bound.push((
+                            param.name.clone(),
+                            type_expr(ctx, item).map_err(CallError::Plain)?,
+                        ));
                     }
                 }
                 _ => {
-                    return Err(vec![TypeError::new(
+                    return Err(CallError::Plain(vec![TypeError::new(
                         format!(
                             "`{name}` expects a tuple of {n} values (a \
                              multi-parameter lambda is tupled; currying is \
                              written `|a| |b| ...`)"
                         ),
                         arg.span,
-                    )]);
+                    )]));
                 }
             },
         }
         if ctx.fn_depth >= MAX_FN_DEPTH {
-            return Err(vec![TypeError::new(
+            return Err(CallError::Plain(vec![TypeError::new(
                 "const function applications nest too deeply: a const \
                  function may be recursive",
                 head_span,
-            )]);
+            )]));
         }
         let body_ctx = ctx.for_closure_body(&c, bound);
-        let foreign = c.foreign;
-        ty = type_expr(&body_ctx, &c.body).map_err(|mut errs| {
-            if foreign {
-                for err in &mut errs {
-                    err.span = head_span;
-                }
-            }
-            errs.push(TypeError::new(
-                format!("while applying `{name}` here"),
-                head_span,
-            ));
-            errs
-        })?;
+        ty = type_expr(&body_ctx, &c.body).map_err(|errs| CallError::Body { errs, step: i })?;
     }
     Ok(ty)
+}
+
+/// The name a probe argument is bound to: reserved, so no program or
+/// module spells it.
+const PROBE: &str = "__probe";
+
+/// A failed call to a module function, reported at the argument that
+/// causes it (ADR 0075 decision 6), as what the function requires of it:
+/// "`calendar.weekday` takes `date`, found `datetime`".  The requirement is
+/// every type [`blame_argument`] finds the call accepts there, so the
+/// message names nothing inside the body.  When no single argument can be
+/// blamed (a function argument, a bag of rows), the body's diagnostics are
+/// kept, at the argument the failing step applied.
+fn module_call_error(
+    name: &str,
+    ctx: &Context,
+    args: &[&Expr],
+    errs: Vec<TypeError>,
+    step: usize,
+    try_call: &dyn Fn(&Context, &[&Expr]) -> bool,
+) -> Vec<TypeError> {
+    let Some(Blame {
+        at: i,
+        actual,
+        accepted,
+    }) = blame_argument(ctx, args, step, try_call)
+    else {
+        return keep_at(errs, args[step].span);
+    };
+    let labels: Vec<String> = accepted.iter().map(|(label, _)| label.clone()).collect();
+    // The domain fits and only a marker does not: say how to discharge it.
+    let marker = accepted
+        .iter()
+        .any(|(_, ty)| probe_domain(ty) == probe_domain(&actual));
+    let hint = match (marker, probe_opt(&actual)) {
+        (true, Optionality::Optional) => "; state what a missing value means with `??`",
+        (true, Optionality::Failing) => "; state what a failed value means with `!!`",
+        (true, Optionality::OptionalFailing) => {
+            "; state what a missing or failed value means with `??` and `!!`"
+        }
+        // An `int` where a `real` would do: say how to convert it.
+        _ if probe_domain(&actual) == Some(&ColumnType::Int)
+            && accepted
+                .iter()
+                .any(|(_, ty)| probe_domain(ty) == Some(&ColumnType::Real)) =>
+        {
+            match actual {
+                Ty::Bag { .. } => "; convert the values with `map (|v| cast[real] v)`",
+                _ => "; convert it with `cast[real]`",
+            }
+        }
+        _ => "",
+    };
+    vec![TypeError::new(
+        format!(
+            "`{name}` takes {}, found {}{hint}",
+            one_of(&labels),
+            probe_label(&actual)
+        ),
+        args[i].span,
+    )]
+}
+
+/// The argument a failed call is blamed on: its position, its type, and
+/// every probed type, with its label, the call accepts there.
+struct Blame {
+    at: usize,
+    actual: Ty,
+    accepted: Vec<(String, Ty)>,
+}
+
+/// The argument a failed call is blamed on, among the first `last + 1`:
+/// the first for which some other type makes `try_call` succeed.
+fn blame_argument(
+    ctx: &Context,
+    args: &[&Expr],
+    last: usize,
+    try_call: &dyn Fn(&Context, &[&Expr]) -> bool,
+) -> Option<Blame> {
+    (0..=last).find_map(|i| {
+        let actual = type_expr(ctx, args[i]).ok()?;
+        let accepted: Vec<(String, Ty)> = probe_candidates(&actual)
+            .into_iter()
+            .filter(|(_, ty)| {
+                let mut probe_ctx = ctx.clone();
+                probe_ctx.names.insert(PROBE.to_string(), ty.clone());
+                let probe = Expr {
+                    kind: ExprKind::Name(PROBE.to_string()),
+                    span: args[i].span,
+                };
+                let mut probed: Vec<&Expr> = args[..=last].to_vec();
+                probed[i] = &probe;
+                try_call(&probe_ctx, &probed)
+            })
+            .collect();
+        (!accepted.is_empty()).then_some(Blame {
+            at: i,
+            actual,
+            accepted,
+        })
+    })
+}
+
+/// The markers of a probed value or bag.
+fn probe_opt(ty: &Ty) -> Optionality {
+    match ty {
+        Ty::Value { opt, .. } | Ty::Bag { opt, .. } => *opt,
+        _ => Optionality::Total,
+    }
+}
+
+/// The body's diagnostics, each once, at the argument `at`.
+fn keep_at(errs: Vec<TypeError>, at: Span) -> Vec<TypeError> {
+    let mut out: Vec<TypeError> = Vec::new();
+    for err in errs {
+        if !out.iter().any(|e| e.message == err.message) {
+            out.push(TypeError::new(err.message, at));
+        }
+    }
+    out
+}
+
+/// The domain of a probed value or bag.
+fn probe_domain(ty: &Ty) -> Option<&ColumnType> {
+    match ty {
+        Ty::Value { domain, .. } | Ty::Bag { domain, .. } => Some(domain),
+        _ => None,
+    }
+}
+
+/// The types a probe tries in place of an argument of type `actual`: every
+/// total scalar domain, as a value or as a bag as `actual` is.  A quantity
+/// is tried at `actual`'s own dimension, or at length.
+fn probe_candidates(actual: &Ty) -> Vec<(String, Ty)> {
+    let (domain, bag) = match actual {
+        Ty::Value { domain, .. } => (domain, false),
+        Ty::Bag { domain, .. } => (domain, true),
+        _ => return Vec::new(),
+    };
+    // Any dimension stands for every one unless the actual has its own.
+    let (quantity, sample) = match domain {
+        ColumnType::Quantity(d) => (*d, false),
+        _ => (Dimension::of_base_unit("meter").expect("a base unit"), true),
+    };
+    let mut domains = vec![
+        ColumnType::Int,
+        ColumnType::Real,
+        ColumnType::Quantity(quantity),
+        ColumnType::Bool,
+        ColumnType::Text,
+        ColumnType::Date,
+        ColumnType::DateTime,
+        ColumnType::Instant,
+    ];
+    if !domains.contains(domain) {
+        domains.push(domain.clone());
+    }
+    domains
+        .into_iter()
+        .map(|domain| {
+            let label = match (&domain, bag) {
+                (ColumnType::Quantity(_), false) if sample => Some("a quantity".to_string()),
+                (ColumnType::Quantity(_), true) if sample => {
+                    Some("a bag of quantities".to_string())
+                }
+                _ => None,
+            };
+            let ty = if bag {
+                Ty::Bag {
+                    domain,
+                    opt: Optionality::Total,
+                }
+            } else {
+                Ty::Value {
+                    domain,
+                    opt: Optionality::Total,
+                    facts: Facts::NONE,
+                }
+            };
+            (label.unwrap_or_else(|| probe_label(&ty)), ty)
+        })
+        .collect()
+}
+
+/// A probed type as a requirement or a finding: `` `date` ``, `` `real?` ``,
+/// or `` a bag of `real` ``.
+fn probe_label(ty: &Ty) -> String {
+    match ty {
+        Ty::Value { domain, opt, .. } => format!("`{}{}`", domain_name(domain), opt.suffix()),
+        Ty::Bag { domain, opt } => {
+            format!("a bag of `{}{}`", domain_name(domain), opt.suffix())
+        }
+        other => describe_ty(other),
+    }
+}
+
+/// `a`, `a or b`, `a, b, or c`.
+fn one_of(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} or {b}"),
+        [init @ .., last] => format!("{}, or {last}", init.join(", ")),
+    }
 }
 
 /// Apply arguments to a builtin (ADR 0031, Decision 11).  Each step consults
@@ -2172,6 +2469,52 @@ fn saturated_builtin(
             };
             type_fixed(which, &sig, applied, zone, head_span)
         }
+    }
+}
+
+/// A module function that only forwards its parameters to a partially
+/// applied primitive, `|a| |b| fold `+` f a b`: the primitive with its
+/// leading arguments, typed in the module, and how many parameters it
+/// forwards.  Its call is the primitive's, so the primitive's own slot
+/// rules check each argument where it is written (ADR 0075 decision 6).
+fn forwarded_primitive(ctx: &Context, c: &TyClosure) -> Option<(Arc<PartialBuiltin>, usize)> {
+    let [first] = c.params.as_slice() else {
+        return None;
+    };
+    let mut params = vec![first.name.as_str()];
+    let mut body = &c.body;
+    while let ExprKind::Lambda {
+        params: inner,
+        body: next,
+        ..
+    } = &body.kind
+    {
+        let [p] = inner.as_slice() else {
+            return None;
+        };
+        params.push(p.name.as_str());
+        body = next;
+    }
+    // Peel the forwarded parameters off the end of the spine.
+    let mut prefix = body;
+    for p in params.iter().rev() {
+        let ExprKind::App(f, a) = &prefix.kind else {
+            return None;
+        };
+        if !matches!(&a.kind, ExprKind::Name(n) if n == p) {
+            return None;
+        }
+        prefix = f;
+    }
+    if params
+        .iter()
+        .any(|p| crate::lower::mentions_name(prefix, p))
+    {
+        return None;
+    }
+    match type_expr(&ctx.for_closure_body(c, Vec::new()), prefix).ok()? {
+        Ty::Builtin(partial) => Some((partial, params.len())),
+        _ => None,
     }
 }
 
@@ -2542,7 +2885,7 @@ fn apply_mapper(
         // at the call site, as `apply_closure` does for a module's body.  A
         // curried binding reaches here rather than through `apply_closure`
         // once its last argument goes to the primitive's bag slot.
-        if c.foreign {
+        if c.foreign() {
             for err in &mut errs {
                 err.span = span;
             }
@@ -4678,7 +5021,7 @@ fn adapt_result_literal(
         return Ok(());
     }
     let as_real = real_backed(other);
-    if ctx.foreign {
+    if ctx.scope.is_some() {
         // A bundled body is never rewritten, so it spells its reals.
         if as_real {
             return Err(vec![TypeError::new(
@@ -5609,12 +5952,7 @@ mod tests {
                 .expect("bundled")
                 .as_ref()
                 .expect("resolves cleanly");
-            let members = env
-                .values
-                .iter()
-                .filter_map(|(n, v)| Some((n.clone(), v.ty()?.from_module())))
-                .collect();
-            ambient.insert(name.to_string(), Ty::Record(members));
+            ambient.insert(name.to_string(), env.record());
         }
         // The declaration of `r.status`'s enum, as the resolver records it.
         ambient.insert(
@@ -6118,12 +6456,97 @@ mod tests {
             assert_eq!(markers(&ctx, src), (ColumnType::Real, want), "{src}");
         }
         // Missing values are never skipped: the fold inside rejects an
-        // optional bag, and the diagnostic lands on the call, not inside
+        // optional bag, and the diagnostic lands on the argument, not inside
         // the module's source.
         let src = "stats.std_samp b.peak";
         let errs = ty_of(&ctx, src).expect_err("an optional bag");
-        assert!(errs.iter().any(|e| e.message.contains("total")), "{errs:?}");
-        assert!(errs.iter().all(|e| e.span.end <= src.len()), "{errs:?}");
+        assert!(errs.iter().any(|e| e.message.contains("`??`")), "{errs:?}");
+        assert!(
+            errs.iter().all(|e| e.span.slice(src) == "b.peak"),
+            "{errs:?}"
+        );
+    }
+
+    // ADR 0075 decision 6: a call to a module function fails at the
+    // argument that causes it, in terms of what the function requires, and
+    // names nothing inside the body.
+    #[test]
+    fn a_module_call_reports_its_requirement_at_the_argument() {
+        for (ctx, src, needles, at) in [
+            (
+                row_ctx(),
+                "calendar.weekday r.temperature",
+                &["`calendar.weekday` takes `date`", "found `real`"][..],
+                "r.temperature",
+            ),
+            (
+                row_ctx(),
+                "calendar.weekday (if r.size > 1 then r.at else missing)",
+                &["takes `date`", "found `date?`", "`??`"],
+                "if r.size > 1 then r.at else missing",
+            ),
+            (
+                row_ctx(),
+                "math.close_abs 0.1 r.temperature r.note",
+                &["`math.close_abs` takes `real`", "found `text?`"],
+                "r.note",
+            ),
+            // A function that forwards to a primitive keeps the primitive's
+            // own rule, at the argument.
+            (
+                row_ctx(),
+                "calendar.month r.size",
+                &["`calendar.month` takes `date`"],
+                "r.size",
+            ),
+            (
+                bag_ctx(),
+                "stats.var_pop b.size",
+                &["`stats.var_pop` takes a bag of `real`", "cast[real]"],
+                "b.size",
+            ),
+            (
+                bag_ctx(),
+                "stats.quantile \"q\" b.temperature",
+                &["`stats.quantile` takes `real`", "found `text`"],
+                "\"q\"",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter()
+                    .any(|e| needles.iter().all(|n| e.message.contains(n))),
+                "{needles:?} not found for `{src}`: {errs:?}"
+            );
+            for e in &errs {
+                assert_eq!(e.span.slice(src), at, "`{src}`: {}", e.message);
+                assert!(!e.message.contains("__"), "`{src}`: {}", e.message);
+            }
+        }
+    }
+
+    // ADR 0075 decision 3: an importer sees the exports only.
+    #[test]
+    fn a_private_module_binding_is_not_a_member() {
+        let ctx = bag_ctx();
+        for (src, needle) in [
+            ("stats.n b.temperature", "`n` is not exported by `stats`"),
+            ("stats.meen b.temperature", "did you mean `mean`"),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
+    // ADR 0075 decision 4: a primitive is in its own module's scope only.
+    #[test]
+    fn primitives_leave_the_initial_environment() {
+        assert!(intrinsics().keys().all(|n| !mensura_syntax::is_reserved(n)));
+        let math = primitives_of("math");
+        assert!(math.contains_key("__sqrt") && !math.contains_key("__month"));
     }
 
     #[test]
@@ -6747,11 +7170,9 @@ mod tests {
                 err.message
             );
         }
-        // The note still names the binding the demand arrived through.
-        assert!(errs.iter().any(|e| {
-            e.message
-                .contains("while applying `series.running_max` here")
-        }));
+        // A binding that forwards to `scan` is checked as that `scan` call,
+        // in the program's file.
+        assert_eq!(errs[0].span.slice(src), "series.running_max", "{errs:?}");
     }
 
     #[test]

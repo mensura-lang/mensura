@@ -22,25 +22,25 @@
 //   is no `++` operator.
 
 // The default full case mappings: `upper "straße"` is `"STRASSE"`.
-let lower { __lower }
-let upper { __upper }
+export let lower { __lower }
+export let upper { __upper }
 
 // The text without `White_Space` at either end.
-let trim { __trim }
+export let trim { __trim }
 
 // Tests on code points, the needle first so a test reads as a predicate:
 // `contains "error" r.message`.  A needle may match inside a combining
 // sequence: `contains "e" "é"` is false in NFC, but a decomposed accent
 // that NFC cannot compose stays a separate code point.
-let contains { __contains }
-let starts_with { __starts_with }
-let ends_with { __ends_with }
+export let contains { __contains }
+export let starts_with { __starts_with }
+export let ends_with { __ends_with }
 
 // The length in UTF-8 bytes, and in code points.
-let byte_length { __byte_length }
-let code_points { __code_points }
+export let byte_length { __byte_length }
+export let code_points { __code_points }
 
 // `join s a b` is `a`, then `s`, then `b`, as NFC: `join ", " "a" "b"` is
 // `"a, b"`.  The separator comes first, so `join ", "` is a combiner, and
 // `fold_by (join ", ") f key b` lists a group in the key's order.
-let join { __join }
+export let join { __join }

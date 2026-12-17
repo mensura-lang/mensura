@@ -1,13 +1,19 @@
 //! Bundled module resolution (`docs/language/12-modules-and-imports.md`,
-//! ADR 0027).
+//! ADR 0027, ADR 0075).
 //!
 //! A bare `import name` resolves against the modules that ship with the
 //! toolchain, and only those (ADR 0027, Decision 6): no manifest, no
 //! filesystem, no network.  A module is ordinary Mensura source embedded
-//! at compile time, restricted to `let` items; it resolves to a
-//! [`ModuleEnv`] of evaluated const bindings, memoized for the process
-//! (the environment depends only on the intrinsics, never on the
-//! importer).
+//! at compile time, restricted to `let`, `export`, and `import` items; it
+//! resolves to a [`ModuleEnv`] of evaluated const bindings, memoized for
+//! the process (the environment depends only on the intrinsics and the
+//! module's own imports, never on the importer).
+//!
+//! A module's bindings are defined in the module's own scope
+//! ([`ModuleScope`]): its siblings, its imports, its own primitives, and
+//! the intrinsics.  A closure carries that scope, so its body is typed,
+//! evaluated, and inlined there, and the caller's names never capture it
+//! (ADR 0075 decisions 1 and 2).
 //!
 //! Spans carry no file identity yet, so a diagnostic from inside a bundled
 //! module is reported as a message prefixed with the module name; the
@@ -15,21 +21,80 @@
 //! compiled in this repository's CI, so such an error is effectively
 //! internal.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
-use mensura_syntax::{Item, LetKind, parse, tokenize_bundled};
+use mensura_syntax::{Exported, Item, LetDecl, LetKind, parse, tokenize_bundled};
 
 use crate::consts::{ConstDecl, ConstValue, eval_const_bindings};
+use crate::expr_check::{Ambient, Builtin, Ty};
 use crate::model::ColumnType;
 use crate::resolve::ResolveError;
+use crate::units::Dimension;
 
-/// A resolved module: its exported const bindings.  (Type-level exports,
-/// i.e. dimension aliases, wait for module-qualified names in type
-/// position; see `12-modules-and-imports.md`, "Deferred".)
+/// A resolved module: its exported const bindings, and the names of its
+/// private ones.  (Type-level exports, i.e. dimension aliases, wait for
+/// module-qualified names in type position; see
+/// `12-modules-and-imports.md`, "Deferred".)
 #[derive(Debug)]
 pub struct ModuleEnv {
+    /// What an importer sees: the `export`ed bindings and re-exports.
     pub values: BTreeMap<String, ConstValue>,
+    /// The bindings the module keeps to itself, named only so that
+    /// `stats.n` can say it is not exported.
+    pub private: BTreeSet<String>,
+}
+
+impl ModuleEnv {
+    /// The module as a value in an importer's ambient: a record of its
+    /// exported members, so `si.km` types through ordinary member access.
+    pub(crate) fn record(&self) -> Ty {
+        Ty::Record(
+            self.values
+                .iter()
+                .filter_map(|(n, v)| Some((n.clone(), v.ty()?.from_module())))
+                .collect(),
+        )
+    }
+
+    /// Why `module.member` does not resolve: a private binding says so
+    /// (ADR 0075 decision 3), and a suggestion draws on the exports only.
+    pub(crate) fn missing_member(&self, module: &str, member: &str) -> String {
+        if self.private.contains(member) {
+            format!("`{member}` is not exported by `{module}`")
+        } else {
+            format!(
+                "module `{module}` has no member `{member}`{}",
+                crate::suggest::suffix(member, self.values.keys().cloned())
+            )
+        }
+    }
+}
+
+/// The scope a module's bindings are defined in (ADR 0075 decision 1).
+/// Its siblings are not here: a closure captures the ones it names, by
+/// value, when it is made, since the bindings form a DAG.
+pub struct ModuleScope {
+    pub name: String,
+    /// The modules this one imports, never re-exported.
+    pub imports: BTreeMap<String, &'static ModuleEnv>,
+    /// What a body types against before its captures: the intrinsics, the
+    /// module's own primitives, and its imports as records.
+    pub ambient: Ambient,
+}
+
+// Scopes are compared and printed by name: one per module, and a closure
+// that prints its scope's ambient would print every builtin.
+impl PartialEq for ModuleScope {
+    fn eq(&self, other: &ModuleScope) -> bool {
+        self.name == other.name
+    }
+}
+
+impl std::fmt::Debug for ModuleScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ModuleScope({})", self.name)
+    }
 }
 
 // A bundled module is reached as `&'static` through a `OnceLock`, which is
@@ -66,8 +131,9 @@ const SERIES_SOURCE: &str = include_str!("../stdlib/series.mensura");
 const STATS_SOURCE: &str = include_str!("../stdlib/stats.mensura");
 
 /// The `math` standard library (ADR 0061): the scalar functions on numbers.
-/// Its six primitives are named only here (decision 1).  The oracle test in
-/// `math_matches_its_oracle` pins each binding's name and arity.
+/// Its six primitives are named only here (ADR 0075 decision 4).  The
+/// oracle test in `math_matches_its_oracle` pins each binding's name and
+/// arity.
 const MATH_SOURCE: &str = include_str!("../stdlib/math.mensura");
 
 /// The `calendar` standard library (ADR 0061): functions on civil dates.
@@ -85,88 +151,311 @@ pub(crate) const BUNDLED_MODULES: [&str; 7] = [
     "si", "bag", "series", "stats", "math", "calendar", "unicode",
 ];
 
+/// A bundled module's source.
+fn source(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "si" => SI_SOURCE,
+        "bag" => BAG_SOURCE,
+        "series" => SERIES_SOURCE,
+        "stats" => STATS_SOURCE,
+        "math" => MATH_SOURCE,
+        "calendar" => CALENDAR_SOURCE,
+        "unicode" => UNICODE_SOURCE,
+        _ => return None,
+    })
+}
+
 /// Resolve a bundled module by name, memoized.  `None` means no bundled
 /// module has that name (the importer's "unknown module" case); `Err` is
 /// the module's own diagnostics, already prefixed with its name.
 pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<String>>> {
-    static SI: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static BAG: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static SERIES: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static STATS: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static MATH: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static CALENDAR: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    static UNICODE: OnceLock<Result<ModuleEnv, Vec<String>>> = OnceLock::new();
-    match name {
-        "si" => Some(SI.get_or_init(|| load("si", SI_SOURCE))),
-        "bag" => Some(BAG.get_or_init(|| load("bag", BAG_SOURCE))),
-        "series" => Some(SERIES.get_or_init(|| load("series", SERIES_SOURCE))),
-        "stats" => Some(STATS.get_or_init(|| load("stats", STATS_SOURCE))),
-        "math" => Some(MATH.get_or_init(|| load("math", MATH_SOURCE))),
-        "calendar" => Some(CALENDAR.get_or_init(|| load("calendar", CALENDAR_SOURCE))),
-        "unicode" => Some(UNICODE.get_or_init(|| load("unicode", UNICODE_SOURCE))),
-        _ => None,
+    type Slot = OnceLock<Result<ModuleEnv, Vec<String>>>;
+    static SLOTS: [Slot; 7] = [const { OnceLock::new() }; 7];
+    let i = BUNDLED_MODULES.iter().position(|m| *m == name)?;
+    let src = source(name)?;
+    Some(SLOTS[i].get_or_init(|| load(name, src)))
+}
+
+/// The modules a source imports, read without resolving anything.
+fn imports_of(src: &str) -> Vec<String> {
+    let Ok(tokens) = tokenize_bundled(src) else {
+        return Vec::new();
+    };
+    let Ok(program) = parse(&tokens) else {
+        return Vec::new();
+    };
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Import(i) => Some(i.name.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An import cycle through `start`, as the path that closes it
+/// (`a -> b -> a`), or `None`.  Checked before a module loads its imports,
+/// so a cycle is a diagnostic rather than a re-entrant load.
+fn cycle_through(start: &str, edges: &dyn Fn(&str) -> Vec<String>) -> Option<Vec<String>> {
+    fn walk(
+        at: &str,
+        start: &str,
+        edges: &dyn Fn(&str) -> Vec<String>,
+        path: &mut Vec<String>,
+        seen: &mut BTreeSet<String>,
+    ) -> bool {
+        for next in edges(at) {
+            if next == start {
+                path.push(next);
+                return true;
+            }
+            if seen.insert(next.clone()) {
+                path.push(next.clone());
+                if walk(&next, start, edges, path, seen) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
     }
+    let mut path = vec![start.to_string()];
+    let mut seen = BTreeSet::new();
+    walk(start, start, edges, &mut path, &mut seen).then_some(path)
 }
 
 /// Compile one bundled module's source into its environment.
 fn load(name: &str, src: &str) -> Result<ModuleEnv, Vec<String>> {
     let prefixed = |msg: &str| format!("in module `{name}`: {msg}");
     // A bundled source alone may spell a reserved `__` name: the
-    // primitives it binds (ADR 0061 decision 1).
+    // primitives it wraps (ADR 0075 decision 4).
     let tokens = tokenize_bundled(src).map_err(|e| vec![prefixed(&e.message)])?;
     let program = parse(&tokens).map_err(|e| vec![prefixed(&e.message)])?;
+    let edges = |m: &str| source(m).map(imports_of).unwrap_or_default();
+    if let Some(cycle) = cycle_through(name, &edges) {
+        return Err(vec![prefixed(&format!(
+            "import cycle: `{}`",
+            cycle.join("` -> `")
+        ))]);
+    }
 
-    let mut decls = Vec::new();
+    let mut lets: Vec<(&LetDecl, bool)> = Vec::new();
+    let mut reexports = Vec::new();
+    let mut imports: BTreeMap<String, &'static ModuleEnv> = BTreeMap::new();
     let mut errors = Vec::new();
     for item in &program.items {
         match item {
-            Item::Let(l) => match &l.kind {
-                LetKind::Value { ty, value } => {
-                    for (message, _) in
-                        crate::blocks::binding_errors(value, crate::blocks::Item::Const)
-                    {
-                        errors.push(prefixed(&message));
-                    }
-                    decls.push(ConstDecl {
-                        name: &l.name,
-                        ty: ty.as_ref(),
-                        value,
-                    })
-                }
-                LetKind::DimAlias { .. } => errors.push(prefixed(
-                    "module type-level exports (dimension aliases) are not yet supported",
-                )),
+            Item::Let(l) => lets.push((l, false)),
+            Item::Export(e) => match &e.exported {
+                Exported::Let(l) => lets.push((l, true)),
+                Exported::Name(n) => reexports.push(n),
             },
-            Item::Import(_) => errors.push(prefixed(
-                "imports inside a bundled module are not yet supported",
-            )),
+            // An import is resolved in the module's own environment and
+            // never re-exported (ADR 0075 decision 5).
+            Item::Import(i) => match bundled(&i.name.name) {
+                None => errors.push(prefixed(&format!("unknown module `{}`", i.name.name))),
+                Some(Err(messages)) => errors.extend(messages.iter().cloned()),
+                Some(Ok(env)) => {
+                    imports.insert(i.name.name.clone(), env);
+                }
+            },
             _ => errors.push(prefixed(
                 "a module exports only `let` bindings; it cannot declare stores, views, \
                  units, shapes, or enums",
             )),
         }
     }
+    let mut decls = Vec::new();
+    let mut exported = BTreeSet::new();
+    for (l, export) in lets {
+        let LetKind::Value { ty, value } = &l.kind else {
+            errors.push(prefixed(
+                "module type-level exports (dimension aliases) are not yet supported",
+            ));
+            continue;
+        };
+        for (message, _) in crate::blocks::binding_errors(value, crate::blocks::Item::Const) {
+            errors.push(prefixed(&message));
+        }
+        if export {
+            exported.insert(l.name.name.clone());
+        }
+        decls.push(ConstDecl {
+            name: &l.name,
+            ty: ty.as_ref(),
+            value,
+        });
+    }
+    // A module's names are a disjoint union, as a program's are
+    // (ADR 0027 decision 3).  A member may reuse a base unit's name, read
+    // qualified (`calendar.second`, ADR 0073).
+    let mut seen = BTreeSet::new();
+    for n in decls
+        .iter()
+        .map(|d| d.name.name.as_str())
+        .chain(imports.keys().map(String::as_str))
+    {
+        if !seen.insert(n) || Builtin::from_name(n).is_some() {
+            errors.push(prefixed(&format!(
+                "`{n}` is declared twice or collides with a built-in"
+            )));
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
 
+    let scope = Arc::new(ModuleScope {
+        name: name.to_string(),
+        ambient: module_ambient(name, &imports),
+        imports,
+    });
     // No units, enums, or aliases exist inside a module, so an ascription
     // resolves against the built-in vocabulary only.
     let no_names = |ty: &mensura_syntax::TypeExpr| -> Result<ColumnType, ResolveError> {
         crate::resolve::resolve_type_builtin(ty)
     };
-    let modules = BTreeMap::new();
-    let (values, errs) = eval_const_bindings(&decls, &modules, &no_names, true);
-    if errs.is_empty() {
-        Ok(ModuleEnv { values })
-    } else {
-        Err(errs.iter().map(|e| prefixed(&e.message)).collect())
+    let (mut all, errs) =
+        eval_const_bindings(&decls, &scope.imports, &no_names, Some(scope.clone()));
+    if !errs.is_empty() {
+        return Err(errs.iter().map(|e| prefixed(&e.message)).collect());
     }
+
+    let mut values = BTreeMap::new();
+    let mut private = BTreeSet::new();
+    for d in &decls {
+        let n = &d.name.name;
+        if exported.contains(n) {
+            values.extend(all.remove_entry(n));
+        } else {
+            private.insert(n.clone());
+        }
+    }
+    // A re-export names a built-in in scope; it binds nothing, so it
+    // cannot collide (ADR 0075 decision 3a).
+    for n in reexports {
+        let name = &n.name;
+        let error = if private.contains(name) || values.contains_key(name) {
+            Some(format!(
+                "`{name}` is defined in this module: mark its `let` with `export`"
+            ))
+        } else if let Some(dim) = Dimension::of_base_unit(name) {
+            values.insert(
+                name.clone(),
+                ConstValue::Real {
+                    magnitude: 1.0,
+                    dim,
+                },
+            );
+            None
+        } else if Builtin::from_name(name).is_some() {
+            Some(format!(
+                "re-exporting the primitive `{name}` is not yet supported"
+            ))
+        } else {
+            Some(format!(
+                "`{name}` is not in scope: a re-export names a built-in the module \
+                 does not define"
+            ))
+        };
+        errors.extend(error.map(|e| prefixed(&e)));
+    }
+    if errors.is_empty() {
+        Ok(ModuleEnv { values, private })
+    } else {
+        Err(errors)
+    }
+}
+
+/// The ambient a module's bodies type against (ADR 0075 decisions 1, 4,
+/// and 5): the intrinsics, the primitives the module wraps, and its
+/// imports, each a record of its exports.
+fn module_ambient(name: &str, imports: &BTreeMap<String, &'static ModuleEnv>) -> Ambient {
+    let mut ambient = crate::expr_check::intrinsics();
+    ambient.extend(crate::expr_check::primitives_of(name));
+    for (m, env) in imports {
+        ambient.insert(m.clone(), env.record());
+    }
+    ambient
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ADR 0075: a module's own rules, on sources the repository does not
+    // ship.  Each must fail to load with a diagnostic naming its rule.
+    #[test]
+    fn module_rejections_name_their_rule() {
+        for (src, needle) in [
+            (
+                "export let a { 1 }\nexport a",
+                "mark its `let` with `export`",
+            ),
+            ("export fold", "not yet supported"),
+            ("export nope", "not in scope"),
+            ("export let a { __sqrt }", "`math`'s primitive"),
+            (
+                "export let f { |x| |y| __abs (x - y) }",
+                "`math`'s primitive",
+            ),
+            ("export let f { |x| f x }", "recursive const binding"),
+            (
+                "let g { |x| f x }\nexport let f { |x| g x }",
+                "recursive const binding",
+            ),
+            (
+                "import stats\nexport let f { stats.n }",
+                "not exported by `stats`",
+            ),
+            ("import ghost", "unknown module `ghost`"),
+            ("let a { 1 }\nexport let a { 2 }", "declared twice"),
+        ] {
+            let errs = load("test", src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.contains(needle)),
+                "{needle:?} not found for:\n{src}\ngot: {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_module_exports_only_what_it_marks() {
+        let env = load(
+            "test",
+            "import math\nlet n { 2.0 }\nexport let twice { |x| math.abs x * n }\nexport second",
+        )
+        .expect("loads");
+        assert_eq!(
+            env.values.keys().collect::<Vec<_>>(),
+            ["second", "twice"],
+            "an import and a private binding are not exports"
+        );
+        assert_eq!(env.private.iter().collect::<Vec<_>>(), ["n"]);
+    }
+
+    #[test]
+    fn an_import_cycle_is_found_before_loading() {
+        let edges = |m: &str| -> Vec<String> {
+            let next: &[&str] = match m {
+                "a" => &["b"],
+                "b" => &["c", "d"],
+                "c" => &["a"],
+                _ => &[],
+            };
+            next.iter().map(|s| s.to_string()).collect()
+        };
+        assert_eq!(cycle_through("a", &edges).unwrap(), ["a", "b", "c", "a"]);
+        assert_eq!(cycle_through("d", &edges), None);
+        // Every bundled module loads: their imports form a DAG.
+        for m in BUNDLED_MODULES {
+            assert!(
+                cycle_through(m, &|n| source(n).map(imports_of).unwrap_or_default()).is_none(),
+                "{m}"
+            );
+        }
+    }
 
     /// The `si` oracle (ADR 0028, Decision 2 as revised): each binding's
     /// expected dimension exponent vector and base-unit magnitude, checked
@@ -191,6 +480,14 @@ mod tests {
         const VOLTAGE: [i32; 7] = [-3, 2, 1, -1, 0, 0, 0];
         let gram = 0.001;
         vec![
+            // The re-exported base units.
+            ("second", TIME, 1.0),
+            ("meter", LENGTH, 1.0),
+            ("kilogram", MASS, 1.0),
+            ("ampere", [0, 0, 0, 1, 0, 0, 0], 1.0),
+            ("kelvin", [0, 0, 0, 0, 1, 0, 0], 1.0),
+            ("mole", [0, 0, 0, 0, 0, 1, 0], 1.0),
+            ("candela", [0, 0, 0, 0, 0, 0, 1], 1.0),
             // Base-unit symbols.
             ("s", TIME, 1.0),
             ("m", LENGTH, 1.0),

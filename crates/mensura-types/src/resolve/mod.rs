@@ -430,7 +430,7 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
         resolve_type(ty, units, enums, dim_aliases)
     };
     let (const_values, const_errors) =
-        eval_const_bindings(const_decls, &modules, &ascription, false);
+        eval_const_bindings(const_decls, &modules, &ascription, None);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -446,16 +446,7 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
         }
     }
     for (name, env) in &modules {
-        // `from_module` marks a member function's body as belonging to another
-        // file, so a diagnostic from inside it reports at the call site rather
-        // than at an offset into the module's source (spans have no file
-        // identity yet, as the import diagnostics above also work around).
-        let members = env
-            .values
-            .iter()
-            .filter_map(|(n, v)| Some((n.clone(), v.ty()?.from_module())))
-            .collect();
-        ambient.insert(name.clone(), crate::expr_check::Ty::Record(members));
+        ambient.insert(name.clone(), env.record());
     }
     // The enums, under names no program can write, so that a bracket naming
     // one types (`parse[Status!]`, ADR 0068) and its lowering can carry the

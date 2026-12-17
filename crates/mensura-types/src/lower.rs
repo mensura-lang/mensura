@@ -372,7 +372,7 @@ fn shadow_params(params: &mut [mensura_syntax::Ident], env: &mut Vec<Binding>, f
 
 /// Whether `name` occurs as a free-ish name anywhere in `e` (conservative:
 /// any `Name` occurrence counts, binders included).
-fn mentions_name(e: &Expr, name: &str) -> bool {
+pub(crate) fn mentions_name(e: &Expr, name: &str) -> bool {
     match &e.kind {
         ExprKind::Name(n) => n == name,
         ExprKind::Member(base, _) => mentions_name(base, name),
@@ -590,7 +590,19 @@ fn apply_fun(fun: Expr, args: Vec<Expr>, s: &Subst, depth: u32, fresh: &mut u32)
 /// substituted into the body (scalars as literals, captured functions
 /// reified recursively), which is total because captures are the values of
 /// completed, non-recursive bindings.
+///
+/// A module's closure reduces in its module's scope, not the caller's: its
+/// siblings are captures and its imports are the substitution, so no name
+/// of the program can capture one of its names (ADR 0075 decision 2).
 fn reify(c: &Closure, s: &Subst, span: mensura_syntax::Span, depth: u32, fresh: &mut u32) -> Expr {
+    let scoped;
+    let s = match &c.module {
+        Some(scope) => {
+            scoped = Subst::new(&BTreeMap::new(), &scope.imports, BTreeMap::new());
+            &scoped
+        }
+        None => s,
+    };
     let mut env: Vec<Binding> = c
         .env
         .iter()
@@ -611,7 +623,7 @@ fn reify(c: &Closure, s: &Subst, span: mensura_syntax::Span, depth: u32, fresh: 
     let mut body = c.body.clone();
     // A bundled body's spans address another source, and it never relies
     // on a literal read as `real`.
-    if !c.foreign {
+    if c.module.is_none() {
         crate::adapt::rewrite(&mut body, &s.adapted);
     }
     reduce(&mut body, s, &mut env, depth, fresh);

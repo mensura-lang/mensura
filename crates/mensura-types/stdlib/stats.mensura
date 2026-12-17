@@ -44,69 +44,49 @@
 //   rounds once (ADR 0062), so a statistic has the same bits however its
 //   bag was ordered, split, or computed.
 //
-// One spelling is forced rather than chosen.  A binding cannot name a
-// sibling (a module closure resolves free names at the call site, where
-// only `stats.mean` exists), so each defines the helpers it needs as block
-// locals, which its closure captures.  For the same reason the square root
-// is the `math` module's primitive, `__sqrt`, which only a bundled
-// module can name: it is `math.sqrt`, and it halves a dimension, so the
-// formulas below are the textbook ones (ADR 0061 decision 10).
+// The exported names are marked `export`; the rest are private helpers the
+// exported bindings share.  The square root is `math.sqrt`, which halves a
+// dimension, so the formulas below are the textbook ones (ADR 0061
+// decision 10).
+
+import math
+
+// The number of values, as an `int` and as a `real`.
+let count { |xs| fold `+` (|_| 1) xs }
+let n { |xs| cast[real] (count xs) }
 
 // The arithmetic mean.
-let mean { |xs| fold `+` (|v| v) xs / cast[real] (fold `+` (|_| 1) xs) }
+export let mean { |xs| fold `+` (|v| v) xs / n xs }
 
-// Variance, two-pass: the squared deviations from the mean, which is exact
-// where the raw-moment shortcut `E[x^2] - E[x]^2` cancels catastrophically.
-let var_pop {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs
-}
-let var_samp {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0)
-}
+// The sum of the squared deviations from the mean, which is exact where the
+// raw-moment shortcut `E[x^2] - E[x]^2` cancels catastrophically.
+let ss { |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs }
+
+// Variance, two-pass, over the squared deviations above.
+export let var_pop { |xs| ss xs / n xs }
+export let var_samp { |xs| ss xs / (n xs - 1.0) }
 
 // Standard deviation, the root of the variance above.  A variance is a
 // sum of squares over a count, known non-negative, so `std_pop` is plain.
 // A one-value sample is `invalid`, exactly as `var_samp` is.
-let std_pop {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  |xs| __sqrt (var xs)
-}
-let std_samp {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let var = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / (n xs - 1.0);
-  |xs| if n xs > 1.0 then __sqrt (var xs) else invalid
-}
+export let std_pop { |xs| math.sqrt (var_pop xs) }
+export let std_samp { |xs| if n xs > 1.0 then math.sqrt (var_samp xs) else invalid }
 
 // Covariance of two columns of the fiber, read by row mappers:
-// `stats.cov_samp (|r| r.x) (|r| r.y) b`.
-let cov_pop {
-  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
-  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
-  |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows / n rows
+// `stats.cov_samp (|r| r.x) (|r| r.y) b`.  `sxy` is the sum of the
+// products of the two columns' deviations.
+let mean_by { |x| |rows| fold `+` (|r| x r) rows / n rows }
+let sxy {
+  |x| |y| |rows| fold `+` (|r| (x r - mean_by x rows) * (y r - mean_by y rows)) rows
 }
-let cov_samp {
-  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
-  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
-  |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows / (n rows - 1.0)
-}
+export let cov_pop { |x| |y| |rows| sxy x y rows / n rows }
+export let cov_samp { |x| |y| |rows| sxy x y rows / (n rows - 1.0) }
 
 // Pearson's correlation coefficient, `sxy / sqrt (sxx * syy)`.  The
 // `n - ddof` divisors cancel, so there is none, and the ratio is
 // dimensionless whatever the two columns' dimensions.  A constant column
 // makes it `invalid`.
-let corr {
-  let n = |rows| cast[real] (fold `+` (|_| 1) rows);
-  let mean = |x| |rows| fold `+` (|r| x r) rows / n rows;
-  let s = |x| |y| |rows| fold `+` (|r| (x r - mean x rows) * (y r - mean y rows)) rows;
-  |x| |y| |rows| s x y rows / __sqrt (s x x rows * s y y rows)
-}
+export let corr { |x| |y| |rows| sxy x y rows / math.sqrt (sxy x x rows * sxy y y rows) }
 
 // Skewness from the central moments `m2` and `m3` (sums of powers of the
 // deviations, over `n`).  `skew_pop` is `g1 = m3 / m2^(3/2)`, the biased
@@ -114,21 +94,12 @@ let corr {
 // Fisher-Pearson `G1 = g1 * sqrt(n (n - 1)) / (n - 2)` (pandas' `skew`),
 // `invalid` below three values, and both are `invalid` on a constant bag.
 // `m2^(3/2)` is written `m2 * sqrt m2`, which keeps the dimension.
-let skew_pop {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  |xs| m3 xs / (m2 xs * __sqrt (m2 xs))
-}
-let skew_samp {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  let m3 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  let g1 = |xs| m3 xs / (m2 xs * __sqrt (m2 xs));
+let m3 { |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs }
+let g1 { |xs| m3 xs / (var_pop xs * math.sqrt (var_pop xs)) }
+export let skew_pop { |xs| g1 xs }
+export let skew_samp {
   |xs| if n xs > 2.0
-       then g1 xs * __sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
+       then g1 xs * math.sqrt (n xs * (n xs - 1.0)) / (n xs - 2.0)
        else invalid
 }
 
@@ -137,19 +108,12 @@ let skew_samp {
 // `kurt_samp` is the adjusted
 // `G2 = ((n + 1) g2 + 6) (n - 1) / ((n - 2) (n - 3))` (pandas' `kurt`),
 // `invalid` below four values, and both are `invalid` on a constant bag.
-let kurt_pop {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  let m4 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  |xs| m4 xs / (m2 xs * m2 xs) - 3.0
+let m4 {
+  |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs
 }
-let kurt_samp {
-  let n = |xs| cast[real] (fold `+` (|_| 1) xs);
-  let mean = |xs| fold `+` (|v| v) xs / n xs;
-  let m2 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs)) xs / n xs;
-  let m4 = |xs| fold `+` (|v| (v - mean xs) * (v - mean xs) * (v - mean xs) * (v - mean xs)) xs / n xs;
-  let g2 = |xs| m4 xs / (m2 xs * m2 xs) - 3.0;
+let g2 { |xs| m4 xs / (var_pop xs * var_pop xs) - 3.0 }
+export let kurt_pop { |xs| g2 xs }
+export let kurt_samp {
   |xs| if n xs > 3.0
        then ((n xs + 1.0) * g2 xs + 6.0) * (n xs - 1.0) / ((n xs - 2.0) * (n xs - 3.0))
        else invalid
@@ -162,18 +126,22 @@ let kurt_samp {
 // to the maximum, which always does, so the minimum is never disturbed; for
 // `k > n` that is the maximum itself.  One sort per order statistic, so
 // O(n log n) in the bag's size (ADR 0071).
-//
+let top { |xs| fold `>>` (|w| w) xs }
+let order {
+  |k| |xs| fold `<<` (|v| v)
+    (map_ranked (|_| 1) (|_| |through| |v| if through >= k then v else top xs)
+                (|v| v) xs)
+}
+
 // `median` is the mean of the two middle values (one, when `n` is odd):
 // the lower middle is the least `v` with `2 * count >= n`, the upper the
 // least with `2 * count > n`.
-let median {
-  let n = |xs| fold `+` (|_| 1) xs;
-  let top = |xs| fold `>>` (|w| w) xs;
+export let median {
   let lower = |xs| fold `<<` (|v| v)
-    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through >= n xs then v else top xs)
+    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through >= count xs then v else top xs)
                 (|v| v) xs);
   let upper = |xs| fold `<<` (|v| v)
-    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through > n xs then v else top xs)
+    (map_ranked (|_| 1) (|_| |through| |v| if 2 * through > count xs then v else top xs)
                 (|v| v) xs);
   |xs| (lower xs + upper xs) / 2.0
 }
@@ -182,12 +150,8 @@ let median {
 // around rank `h = (n - 1) p` (from 0), numpy's default `linear` method and
 // pandas' `quantile`: `x[j] + (h - j) (x[j + 1] - x[j])` with `j = floor h`.
 // A `p` below 0 gives the minimum and above 1 the maximum.
-let quantile {
-  let top = |xs| fold `>>` (|w| w) xs;
-  let order = |k| |xs| fold `<<` (|v| v)
-    (map_ranked (|_| 1) (|_| |through| |v| if through >= k then v else top xs)
-                (|v| v) xs);
-  let h = |p| |xs| cast[real] (fold `+` (|_| 1) xs - 1) * p;
+export let quantile {
+  let h = |p| |xs| cast[real] (count xs - 1) * p;
   let j = |p| |xs| cast[int, floor] (h p xs);
   |p| |xs| order (j p xs + 1) xs
        + (order (j p xs + 2) xs - order (j p xs + 1) xs) * (h p xs - cast[real] (j p xs))
@@ -202,20 +166,20 @@ let quantile {
 // `through` equals its predecessor's.  A negative weight, or no
 // observations at all, is `invalid`.  Called as
 // `stats.quantile_w p (|r| r.x) (|r| r.count) b`.
-let quantile_w {
+export let quantile_w {
   let total = |w| |rows| fold `+` w rows;
   let low = |x| |rows| fold `<<` x rows;
-  let top = |x| |w| |rows| fold `>>` (|r| if w r > 0 then x r else low x rows) rows;
-  let order = |k| |x| |w| |rows| fold `<<` (|v| v)
+  let top_w = |x| |w| |rows| fold `>>` (|r| if w r > 0 then x r else low x rows) rows;
+  let order_w = |k| |x| |w| |rows| fold `<<` (|v| v)
     (map_ranked w
-       (|_| |through| |r| if w r > 0 and through >= k then x r else top x w rows)
+       (|_| |through| |r| if w r > 0 and through >= k then x r else top_w x w rows)
        x rows);
   let h = |p| |w| |rows| cast[real] (total w rows - 1) * p;
   let j = |p| |w| |rows| cast[int, floor] (h p w rows);
   |p| |x| |w| |rows|
     if fold `and` (|r| w r >= 0) rows and total w rows > 0
-    then order (j p w rows + 1) x w rows
-         + (order (j p w rows + 2) x w rows - order (j p w rows + 1) x w rows)
+    then order_w (j p w rows + 1) x w rows
+         + (order_w (j p w rows + 2) x w rows - order_w (j p w rows + 1) x w rows)
            * (h p w rows - cast[real] (j p w rows))
     else invalid
 }
