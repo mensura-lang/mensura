@@ -25,9 +25,14 @@ to the end of the line.
 | store | `store name { unit { Name } attr { field: type ... } }` |
 | registry | `registry name { ... }`, with a store's body |
 | shape | `shape Name { attr { field: type ... } }` |
-| partition | `partition name { source { table } parts { p { \|k\| condition } q { otherwise } } flow { p -> q } }` |
 | view | `view name { pipeline }` |
 | constant or function | `let name { expression }` |
+
+A partition divides a table into two parts by a condition on its key:
+
+```mensura,ignore
+partition name { source { table } parts { p { |k| condition } q { otherwise } } flow { p -> q } }
+```
 
 Inside a store or registry, after the `unit` clause:
 
@@ -86,24 +91,26 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 `b` is the bag of rows that share a key.  A column is read as `k.field`,
 `r.field`, or `b.field`.
 
-| Stage | Form |
-|---|---|
-| rewrite, filter, or expand rows | `flat_map \|k, r\| record` |
-| reduce or scan each bag | `map_bags \|k, b\| record` |
-| move columns into the key | `promote column ...` |
-| move columns out of the key | `demote column ...` |
-| read another table at a key | `lookup table \|k, r\| key_record` |
-| the same, where every row must find one | `lookup_total table \|k, r\| key_record` |
-| read a table that has no key | `lookup table`, `lookup_total table` |
-| divide into two tables | `split \|k\| condition` |
-| put two tables back together | `(left, right) \|> union` |
-| spread an enum column into columns | `pivot name value` |
-| gather columns into an enum column | `unpivot name value` |
-| assign rows to windows of time | `window w column width step` |
-| keep only finished windows | `closed` |
-| keep each bag's newest row | `last column`, or `last (desc column)` |
-| complete the window grid | `dense w population column` |
-| state a fact the checker cannot derive | `assume { complete }`, `assume { arranged }`, `assume { confined }` |
+The stages:
+
+- `flat_map |k, r| record`: rewrite, filter, or expand rows.
+- `map_bags |k, b| record`: reduce or scan each bag.
+- `promote column ...`: move columns into the key.
+- `demote column ...`: move columns out of the key.
+- `lookup table |k, r| key_record`: read another table at a key.
+- `lookup_total table |k, r| key_record`: the same, where every row must
+  find one.
+- `lookup table`, `lookup_total table`: read a table that has no key.
+- `split |k| condition`: divide into two tables.
+- `(left, right) |> union`: put two tables back together.
+- `pivot name value`: spread an enum column into columns.
+- `unpivot name value`: gather columns into an enum column.
+- `window w column width step`: assign rows to windows of time.
+- `closed`: keep only finished windows.
+- `last column`, or `last (desc column)`: keep each bag's newest row.
+- `dense w population column`: complete the window grid.
+- `assume { complete }`, `assume { arranged }`, `assume { confined }`:
+  state a fact the checker cannot derive.
 
 A `flat_map` body returns one record, an `if` whose branches are a record
 and `()` to filter, or a collection `(record, record)` to expand.
@@ -126,23 +133,27 @@ See [Views](../transforming/views.md),
 
 ## Expressions
 
-| Expression | Form |
-|---|---|
-| number, text | `1`, `2.5`, `.5`, `5.`, `1e-3`, `"text"` |
-| record | `(.a = x, .b = y)` |
-| record that keeps a row's columns | `(...r, .a = x)` |
-| collection | `(x, y)`, and `()` when empty |
-| choice | `if condition then x else y` |
-| function | `\|x\| expression`, or `\|x, y\| expression` for one pair |
-| application | `f x y` |
-| rows in a bag | `#b` |
-| conversion | `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x` |
-| text of a value | `format "{:.2f}" x`, `format "{}" d`, `x \|> format "{:+}"` |
-| text of a record's fields | `format "{.a} x {.b:.2f}" r` |
-| value from a text | `parse[int!] "{}" s`, `parse[date!] "{:%d/%m/%Y}" s`, `s \|> parse[real!] "{:,}"` |
-| record from a text | `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as `(parse[...] t s).a` |
-| missing or invalid value | `missing`, `invalid` |
-| block, anywhere its result may stand | `{ let a = x; let b = a * 2.0; (.a = a, .b = b) }` |
+The expressions:
+
+- `1`, `2.5`, `.5`, `5.`, `1e-3`, `"text"`: a number, a text.
+- `(.a = x, .b = y)`: a record.
+- `(...r, .a = x)`: a record that keeps a row's columns.
+- `(x, y)`, and `()` when empty: a collection.
+- `if condition then x else y`: a choice.
+- `|x| expression`, or `|x, y| expression` for one pair: a function.
+- `f x y`: an application.
+- `#b`: the rows in a bag.
+- `cast[real] n`, `cast[int, round] x`, `cast[int!, exact] x`: a conversion.
+- `format "{:.2f}" x`, `format "{}" d`, `x |> format "{:+}"`: the text of
+  a value.
+- `format "{.a} x {.b:.2f}" r`: the text of a record's fields.
+- `parse[int!] "{}" s`, `parse[date!] "{:%d/%m/%Y}" s`,
+  `s |> parse[real!] "{:,}"`: a value from a text.
+- `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as
+  `(parse[...] t s).a`: a record from a text.
+- `missing`, `invalid`: a missing or invalid value.
+- `{ let a = x; let b = a * 2.0; (.a = a, .b = b) }`: a block, anywhere
+  its result may stand.
 
 The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
 `round_even`.
@@ -181,11 +192,11 @@ first piece of the text that does not match.
 a tie to the even digit, so format the value itself rather than rounding
 it first.
 
-Operators, from the loosest to the tightest:
+Operators, from the loosest to the tightest.  The pipe `|>` binds loosest
+of all, then:
 
 | Operators | Note |
 |---|---|
-| `\|>` | |
 | `or`, `and` | one word per chain; parenthesize to mix |
 | `not` | |
 | `==` `!=` `<` `<=` `>` `>=` `in`, `is missing`, `is invalid` | no chaining |
@@ -225,8 +236,12 @@ A module is used after `import`, and its members are written
 | `mean`, `median`, `quantile q` | |
 | `var_pop`, `var_samp`, `std_pop`, `std_samp` | |
 | `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
-| `cov_pop`, `cov_samp`, `corr` | two columns: `stats.corr (\|r\| r.x) (\|r\| r.y) b` |
-| `quantile_w q x n` | each row counts `n` times: `stats.quantile_w 0.5 (\|r\| r.x) (\|r\| r.n) b` |
+| `cov_pop`, `cov_samp`, `corr` | of two columns |
+| `quantile_w q x n` | each row counts `n` times |
+
+The two-column functions read each column with a function:
+`stats.corr (|r| r.x) (|r| r.y) b`, and
+`stats.quantile_w 0.5 (|r| r.x) (|r| r.n) b`.
 
 **`math`** is functions on numbers: `math.sqrt x`.
 
@@ -265,9 +280,10 @@ the value and the second reads what to order by.
 | `cumsum`, `running_min`, `running_max` | |
 | `first_value`, `last_value` | |
 | `lag`, `lead` | the previous and the next row's value |
-| `rank` | takes the order only: `series.rank (\|r\| r.at) b` |
+| `rank` | takes the order only |
 
-Wrap an order in `desc` to reverse it.
+`series.rank (|r| r.at) b` ranks by `at`.  Wrap an order in `desc` to
+reverse it.
 
 **`si`** is units of measure: `15.0 * si.minute`, `2.0 * si.kilometer`.
 The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
