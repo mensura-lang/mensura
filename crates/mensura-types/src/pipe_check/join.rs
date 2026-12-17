@@ -117,15 +117,12 @@ pub(super) fn op_join(
 
     let mut columns = left.content.columns.clone();
     let mut totality = left.qualifiers.totality.clone();
-    let mut errs = Vec::new();
+    let mut clashes = Vec::new();
     for rc in &right.content.columns {
         let clash = columns.iter().any(|c| c.name == rc.name)
             || left.content.key.iter().any(|c| c.name == rc.name);
         if clash {
-            errs.push(te(
-                format!("join would duplicate column `{}`", rc.name),
-                right_arg.span,
-            ));
+            clashes.push(rc.name.as_str());
             continue;
         }
         columns.push(rc.clone());
@@ -137,8 +134,11 @@ pub(super) fn op_join(
             totality.mark_optional(rc.name.clone());
         }
     }
-    if !errs.is_empty() {
-        return Err(errs);
+    if !clashes.is_empty() {
+        return Err(error(
+            duplicate_columns(right_name, right, &clashes),
+            right_arg.span,
+        ));
     }
 
     // A bag on the right adds one output row per match (`lookup` in
@@ -185,6 +185,47 @@ pub(super) fn op_join(
             reach: left.qualifiers.reach,
         },
     }))
+}
+
+/// The one error for every column the right table would bring a second
+/// time.  A colliding column a `demote` moved out of the key, with no
+/// reducer after it, is the usual cause, and its fix is upstream: a bag
+/// table that some grading makes functional once the column rejoins the
+/// key (ADR 0024) is one.
+fn duplicate_columns(right_name: &str, right: &TableType, clashes: &[&str]) -> String {
+    let listed = clashes
+        .iter()
+        .map(|c| format!("`{c}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (noun, them) = if clashes.len() == 1 {
+        ("column", "it")
+    } else {
+        ("columns", "them")
+    };
+    let mut message = format!(
+        "the lookup into `{right_name}` would duplicate {noun} {listed}: \
+         `{right_name}` brings {them}, and the input already has {them}"
+    );
+    let key: Vec<&str> = right.content.key.iter().map(|c| c.name.as_str()).collect();
+    let demoted =
+        clashes.iter().find(|c| {
+            right.qualifiers.cardinality == Cardinality::Bag
+                && right.qualifiers.functional.iter().any(|g| {
+                    g.contains(**c) && g.iter().all(|n| n == **c || key.contains(&n.as_str()))
+                })
+        });
+    match demoted {
+        Some(d) => message.push_str(&format!(
+            "; `{right_name}` demotes `{d}` without reducing its bags, so it \
+             still has a row per `{d}`: reduce each bag with `map_bags`, or \
+             drop `{d}` from `{right_name}`, before the lookup"
+        )),
+        None => message.push_str(&format!(
+            "; rename or drop {them} on one side with a `flat_map` before the lookup"
+        )),
+    }
+    message
 }
 
 /// A lookup key is a labelled record whose flattened fields are exactly the

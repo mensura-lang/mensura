@@ -1733,6 +1733,32 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_lookup_column_names_its_table_and_cause() {
+        let s = sample_sources();
+        // `ts` left the key of `per_machine` with no reducer after it.
+        let per_machine =
+            table_of(pipe_ty(&s, "readings |> promote machine |> demote ts").expect("demoted"));
+        let s = s.with("per_machine", per_machine);
+        for (src, needle) in [
+            (
+                "readings |> lookup per_machine |_, r| (.machine = r.machine)",
+                "`per_machine` demotes `ts` without reducing its bags",
+            ),
+            (
+                "readings |> lookup per_machine |_, r| (.machine = r.machine)",
+                "would duplicate columns `temperature`, `taken_at`",
+            ),
+            (
+                "readings |> flat_map |_, r| (.vendor = r.machine, .machine = r.machine) \
+                 |> lookup machines |_, r| (.machine = r.machine)",
+                "the lookup into `machines` would duplicate column `vendor`",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+    }
+
+    #[test]
     fn demote_clears_completeness_on_a_genuine_coarsening() {
         let s = sample_sources();
         // Promote `machine`, establish completeness, then genuinely coarsen
