@@ -1534,28 +1534,104 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         let start = self.expect(&TokenKind::LBrace, "`{` to open the block")?;
         let mut stmts = Vec::new();
+        let mut last_start = self.pos;
         if !self.check(&TokenKind::RBrace) {
             stmts.push(self.parse_stmt()?);
             while self.eat(&TokenKind::Semi) {
                 if self.check(&TokenKind::RBrace) {
                     break; // an optional trailing `;`
                 }
+                last_start = self.pos;
                 stmts.push(self.parse_stmt()?);
             }
         }
         // `let`/`assert` are reserved in expressions, so a statement keyword
         // here means the separator was forgotten; say so instead of the
-        // generic close-brace error.
-        if self.at_keyword("let") || self.at_keyword("assert") {
-            return Err(self.error("expected `;` before the next statement"));
+        // generic close-brace error.  The span is the statement's last
+        // token, so the reported line is the one that needs the `;`.
+        for kw in ["let", "assert"] {
+            if self.at_keyword(kw) {
+                return Err(ParseError {
+                    message: format!(
+                        "expected `;` after this, to end the statement before the next `{kw}`"
+                    ),
+                    span: self.tokens[self.pos - 1].span,
+                });
+            }
         }
+        // A block that ends in a `let` has no result.  Usually a forgotten
+        // `;` let the `let`'s value run on and swallow the next line, the
+        // intended result, as an argument (`let n = #b` then `(.n = n)`);
+        // record where, so the checker that rejects the block can point at
+        // the `;` instead of the missing result.
+        let run_on = (self.check(&TokenKind::RBrace)
+            && matches!(stmts.last(), Some(Stmt::Let { .. } | Stmt::LetPair { .. })))
+        .then(|| self.swallowed_line(last_start))
+        .flatten()
+        .map(|before| self.tokens[before].span);
         let end = self
             .expect(&TokenKind::RBrace, "`}` to close the block")?
             .end;
         Ok(Block {
             stmts,
             span: Span::new(start.start, end),
+            run_on,
         })
+    }
+
+    /// In the statement from token `from` up to the current token, the
+    /// first line that is an application argument of the line before: a
+    /// token that starts a line, outside any bracket the statement opened,
+    /// juxtaposed with the token before it (one ends a value, the next
+    /// starts one).  Returns the index of the token before the line break.
+    /// A line that starts with an operator, such as `|>`, continues the
+    /// expression and is not one.
+    fn swallowed_line(&self, from: usize) -> Option<usize> {
+        let ends_value = |k: &TokenKind| {
+            matches!(
+                k,
+                TokenKind::Ident(_)
+                    | TokenKind::Int(_)
+                    | TokenKind::Float(_)
+                    | TokenKind::Str(_)
+                    | TokenKind::Template(_)
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::RBrace
+            )
+        };
+        let starts_value = |k: &TokenKind| match k {
+            TokenKind::Ident(word) => !is_expr_reserved(word),
+            _ => matches!(
+                k,
+                TokenKind::Int(_)
+                    | TokenKind::Float(_)
+                    | TokenKind::Str(_)
+                    | TokenKind::Template(_)
+                    | TokenKind::LParen
+                    | TokenKind::LBrace
+                    | TokenKind::Hash
+            ),
+        };
+        let mut depth = 0usize;
+        for i in from + 1..self.pos {
+            let token = &self.tokens[i];
+            if depth == 0
+                && token.line_start
+                && starts_value(&token.kind)
+                && ends_value(&self.tokens[i - 1].kind)
+            {
+                return Some(i - 1);
+            }
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1)
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// `stmt = let_stmt | assert_stmt | expr`.  `let` and `assert` are reserved
@@ -2205,6 +2281,46 @@ mod tests {
                 "{case}: expected `{needle}` in: {}",
                 err.message
             );
+        }
+    }
+
+    /// A forgotten `;` is reported on the statement that lacks it, not on
+    /// the next statement's keyword.
+    #[test]
+    fn a_missing_semicolon_points_at_the_statement_before() {
+        for (src, last) in [
+            ("view v {\n  let t = a.b\n  let u = t; u }", "b"),
+            (
+                "view v {\n  s |> map_bags |_, b| {\n    let n = #b\n    assert n > 0; (.n = n) }\n}",
+                "b",
+            ),
+            ("view v {\n  let t = f (x)\n  assert t; t }", ")"),
+        ] {
+            let err = parse_str(src).expect_err("should not parse");
+            assert!(err.message.contains("expected `;`"), "{src}");
+            assert_eq!(&src[err.span.start..err.span.end], last, "{src}");
+            assert!(src[err.span.end..].starts_with('\n'), "{src}");
+        }
+    }
+
+    /// A block that ends in a `let` whose value runs on across a line break
+    /// into an argument records the token before the break, for the checker
+    /// that rejects the block; a line that starts with an operator continues
+    /// the expression and records nothing.
+    #[test]
+    fn a_let_that_runs_on_into_the_next_line_is_recorded() {
+        for (src, last) in [
+            ("{\n  let n = #b\n  (.n = n) }", Some("b")),
+            ("{\n  let t = s |> union\n  t |> union }", Some("union")),
+            ("{\n  let n = { let m = #b; m }\n  (.n = n) }", Some("}")),
+            ("{\n  let t = s\n    |> union }", None),
+            ("{ let n = #b (.n = n) }", None),
+            ("{\n  let n = #b;\n  (.n = n) }", None),
+        ] {
+            let ExprKind::Block(block) = expr(src).kind else {
+                panic!("a block: {src}");
+            };
+            assert_eq!(block.run_on.map(|s| s.slice(src)), last, "{src}");
         }
     }
 

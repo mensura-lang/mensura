@@ -350,6 +350,12 @@ impl<'a> Evaluator<'a> {
         block: &Block,
         locals: &mut Vec<(String, ConstValue)>,
     ) -> Option<ConstValue> {
+        // A `let` that swallowed the result line would fail as an
+        // application first; the forgotten `;` is the error to report.
+        if block.run_on.is_some() {
+            let (msg, at) = crate::blocks::no_result(block, "");
+            return self.fail(&msg, at);
+        }
         let depth = locals.len();
         let mut result = None;
         for (i, stmt) in block.stmts.iter().enumerate() {
@@ -388,10 +394,13 @@ impl<'a> Evaluator<'a> {
         locals.truncate(depth);
         match result {
             Some(v) => Some(v),
-            None => self.fail(
-                "a const block must end in its result expression",
-                block.span,
-            ),
+            None => {
+                let (msg, at) = crate::blocks::no_result(
+                    block,
+                    "a const block must end in its result expression",
+                );
+                self.fail(&msg, at)
+            }
         }
     }
 

@@ -27,6 +27,7 @@ use mensura_runtime::batch::{BatchError, Bindings, Export, OnDrop, batch};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
+use mensura_syntax::diagnostic::{self, line_col};
 use mensura_syntax::{Span, parse, tokenize};
 
 #[derive(Parser)]
@@ -863,31 +864,10 @@ fn read_source(path: &Path) -> Option<String> {
     }
 }
 
-/// Print a span-located diagnostic in `error: ...` / `--> file:line:col` form.
+/// Print a span-located diagnostic: the message, its `file:line:col`
+/// location, and the source line with the span underlined.
 fn report(path: &Path, src: &str, message: &str, span: Span) {
-    let (line, col) = line_col(src, span.start);
-    eprintln!("error: {message}");
-    eprintln!("  --> {}:{line}:{col}", path.display());
-}
-
-/// Translate a byte offset into a 1-based (line, column) pair.  The column is
-/// counted in Unicode scalar values, not bytes, so multi-byte characters
-/// advance the column by one.
-fn line_col(src: &str, offset: usize) -> (usize, usize) {
-    let mut line = 1;
-    let mut col = 1;
-    for (idx, ch) in src.char_indices() {
-        if idx >= offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
+    eprintln!("{}", diagnostic::render(path, src, message, span));
 }
 
 #[cfg(test)]
