@@ -48,7 +48,8 @@ pub(super) fn op_split(
 
 /// `union` (section 6.5, Tier A): the union of a pair of tables of the same
 /// schema, the same columns in any order (ADR 0043 decision 4); the result
-/// lists them in the first table's order. Cardinality is `Singletons` iff both inputs are and their lineages
+/// lists them in the first table's order. A column is optional where either
+/// input has it optional. Cardinality is `Singletons` iff both inputs are and their lineages
 /// are disjoint, else `Bag`; completeness holds iff both inputs are complete;
 /// `exhaustive` holds where both inputs carry it (a union of full fibers is
 /// full, `bind_exhaustive`); the lineage tag-sets union.
@@ -96,7 +97,7 @@ pub(super) fn op_union(
         content: a.content,
         qualifiers: Qualifiers {
             cardinality,
-            totality: a.qualifiers.totality,
+            totality: a.qualifiers.totality.join(&b.qualifiers.totality),
             completeness,
             exhaustive,
             functional: Functional::new(),

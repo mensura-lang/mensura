@@ -905,6 +905,19 @@ mod tests {
                 "unknown column `machine`",
             ),
             ("readings |> union", "expects a pair"),
+            // A column optional on either side is optional in the union,
+            // whichever side comes first: the other side's rows keep their
+            // missing values.
+            (
+                "(readings |> flat_map |k, r| (...r, .note = r.note ?? \"\"), readings) \
+                 |> union |> promote note",
+                "to be total",
+            ),
+            (
+                "(readings, readings |> flat_map |k, r| (...r, .note = r.note ?? \"\")) \
+                 |> union |> promote note",
+                "to be total",
+            ),
             ("readings |> demote bogus", "not a key column `bogus`"),
             (
                 "readings |> promote machine |> demote machine machine",
