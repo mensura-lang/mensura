@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Resolves issue #187.  Makes expressible the second tier of
+Accepted.  Resolves issue #187.  Makes expressible the second tier of
 the tie model that `0029-fold-and-scan.md` (Decision 11) introduced and
 `0031-fold-and-scan-primitives.md` (decision 7) spelled as a tuple key,
 `|r| (r.date, r.seq)`, but left with no type (its Open questions: "Tuple

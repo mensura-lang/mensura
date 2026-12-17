@@ -55,7 +55,7 @@ both rows.
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
 | 0043 | Record spread `...r` | Accepted |
-| 0044 | `last p` names the point reduction | Accepted |
+| 0044 | `last p` names the point reduction | Accepted; sequence points per 0078 |
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted; unrepresentable outputs dropped per 0060 |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
@@ -86,4 +86,4 @@ both rows.
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
 | 0073 | `datetime`, a civil wall clock read into an `instant` only with a zone; `%y`; `calendar.days_between` and time-of-day parts | Accepted; amends 0036, 0057, 0061, 0068 |
 | 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |
-| 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Proposed; extends 0031, 0044 |
+| 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044 |
