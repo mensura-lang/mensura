@@ -29,11 +29,24 @@ view cleaned {
 }
 
 view whole_only {
-  // Drop the rows whose level is not a whole number.
+  // Drop the rows whose level is not a whole number.  The cast is named,
+  // so the test narrows the name, and the kept rows need no default.
   readings
-    |> flat_map |_, r|
-         if (cast[int!, exact] r.level) is invalid then ()
-         else (.level = cast[int!, exact] r.level !! 0)
+    |> flat_map |_, r| {
+         let whole = cast[int!, exact] r.level;
+         if whole is invalid then () else (.level = whole)
+       }
+}
+
+view relative {
+  // A guard that rules out a failure discharges it: each division runs
+  // only where its divisor is positive.
+  readings
+    |> flat_map |_, r| (
+         .per_day = if r.age_days > 0 then r.level / r.age_days else 0.0,
+         .ratio = if (r.previous > 0.0) ?? false then r.level / r.previous
+                  else 1.0
+       )
 }
 
 view rising {

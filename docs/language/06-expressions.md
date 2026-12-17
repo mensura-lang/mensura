@@ -638,8 +638,14 @@ positives positive, since a bag is never empty; an `if` keeps what both
 branches share.  Non-zero does not survive `*` or `^`, because a product
 of two small values rounds to zero, except for values that are exactly
 one: a unit is, and so is a product, quotient, or integer power of ones,
-so `9.8 * meter / second^2` is plain.  Anything else has no fact.  The
-rules are proved in `formal/Mensura/Expr/Sign.lean`.
+so `9.8 * meter / second^2` is plain.  An expression built only from
+literals, consts, units, and operators on them has the facts of the value
+it folds to, computed as the evaluator computes it, so
+`x / (60.0 * si.minute)` is plain and `x / (2.0 - 2.0)` is not (ADR 0077
+decision 3); a closed expression that folds cannot fail.  A comparison in
+an `if` condition gives its branch facts on a path (below).  Anything
+else has no fact.  The rules are proved in
+`formal/Mensura/Expr/Sign.lean`.
 
 **Undefined and unrepresentable** (ADR 0060).  An undefined result has
 no correct answer, and is the `!` above.  An unrepresentable result has
@@ -679,7 +685,17 @@ Neither has a scalar type of its own.  It takes one as the default of
 `??` or `!!` (from the left operand) or from the other branch of an `if`,
 and is an error anywhere else.  A discharge whose default is the state it
 discharges (`x ?? missing`, `x !! invalid`) is rejected, since it does
-nothing.  Typing a literal from a record field's annotation,
+nothing.
+
+A discharge with **nothing to remove** is rejected too (ADR 0077
+decision 6): a `!!` on a value with no `!` ("`!!` has nothing to remove:
+this value cannot be invalid") and a `??` on a value with no `?`, a value
+a guard or a narrowing has made total included.  The rule is not checked
+inside a function body, a const function or a bundled module's binding,
+since the body is typed at each call and a discharge one call needs may
+be dead at another; a lambda written in a view is checked.
+
+Typing a literal from a record field's annotation,
 `(.rate : real? = missing)`, waits for field annotations to be checked.
 
 ### Missing and invalid values, and the row
@@ -697,11 +713,52 @@ path (a name or a field path at any depth), the branch where the test is
 false sees the path without the tested marker: in
 `if r.previous is missing then a else b`, `b` sees `r.previous : real`.
 `not` swaps the branches, `a and b` narrows the `then` branch by the facts
-of both sides, and `a or b` the `else` branch.  Any other condition, `??`
-included, carries no fact, and a computed expression is not narrowed.  A
-`flat_map` body that forwards `r` from a narrowed branch outputs the
+of both sides, and `a or b` the `else` branch; `a or b` gives its `then`
+branch, and `a and b` its `else` branch, the facts both sides share.
+`and` and `or` are strict, so `b` is typed without `a`'s facts: in
+`r.n > 0 and r.x / r.n > 1.0` the division is still `real!`, and the guard
+is written as an enclosing `if`.  A computed expression is not narrowed;
+a block names it, `{ let d = r.a - r.b; if d > 0.0 then x / d else 0.0 }`.
+A `flat_map` body that forwards `r` from a narrowed branch outputs the
 narrowed columns as total.  The discharges for a default are `??` and
 `!!`, above.
+
+A **comparison** gives its branch sign facts on a path
+(`docs/decisions/0077-guards-discharge-failure.md`), so a guard that
+rules a failure out discharges it:
+`if r.sd > 0.0 then (r.x - r.mean) / r.sd else 0.0` is a plain `real`.
+For a path `p` and an expression `e` with the facts above:
+
+| `c` | `p` where `c` is true |
+|---|---|
+| `p > e`, `e` non-negative | positive |
+| `p >= e`, `e` non-negative | non-negative; positive if `e` is |
+| `p < e`, `e` a constant `<= 0` | non-zero |
+| `p <= e`, `e` a constant `< 0` | non-zero |
+| `p == e`, `int` | `e`'s facts |
+| `p != e`, `int` | non-zero if `e` is the constant `0` |
+
+A row reads with the operands in either order (`0.0 < p` is `p > 0.0`).
+Where a comparison is false its converse holds, the orderings being
+total on present values, so the `else` of `if p <= 0.0` sees `p`
+positive and the `else` of `if p == 0` sees it non-zero.  Orderings apply
+to `int`, `real`, and quantities (against a dimensioned zero,
+`0.0 * si.meter`), equality to `int` only.  A path's facts accumulate
+(`p != 0 and p >= 0` makes an `int` positive) and join those it already
+has.  The facts unlock `/`, `^`, `math.sqrt`, `math.ln`, `math.div`, and
+`math.mod` as the facts of an expression do.  A fact lives in its branch:
+a binding made before the guard keeps the type it was given, and no
+column carries a sign fact.
+
+A **defaulted condition** gives the facts of its sure branch:
+`(c) ?? false` is true only where `c` is present and true, so its `then`
+branch sees every path `c` tests (under operators that lift) present and
+has the facts of `c`; its `else` branch gets nothing.  `(c) ?? true` is the
+mirror for the `else` branch, and `(c) !! false` and `(c) !! true` the same
+for a failure.  So
+`if (r.sd > 0.0) ?? false then (r.x - r.mean) / r.sd else 0.0` is plain
+where `r.sd` is a `real?`.  The checker's facts are proved sound in
+`formal/Mensura/Expr/Guard.lean`.
 
 A *row* (an entity) being absent is a different thing: it is the key
 having no rows at all (`card 0`), "not sampled."  A value-scoped

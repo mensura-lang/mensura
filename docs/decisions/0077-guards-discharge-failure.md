@@ -2,14 +2,16 @@
 
 ## Status
 
-Proposed.  Lifts ADR 0056's deferred alternative 5 (facts following
-`if` conditions) and the sentence of its decision 8 that no fact
-follows an `if`, and generalizes its rejection of `x !! invalid` to
-every `!!` or `??` with nothing to remove.  Extends the condition table
-of `0059-narrowing.md` from presence to sign facts, gives its `or` and
-`and` rows the facts both sides share, and reverses its rule that
-`(c) ?? false` carries no facts (decision 2 and alternative 1 there).
-`formal/` gains one theorem (see "Formal backing").  Issue #186.
+Accepted.  Guard soundness is proved as `Cond.guard_sound` in
+`formal/Mensura/Expr/Guard.lean`.  Lifts ADR 0056's deferred
+alternative 5 (facts following `if` conditions) and the sentence of its
+decision 8 that no fact follows an `if`, and generalizes its rejection
+of `x !! invalid` to every `!!` or `??` with nothing to remove.  Extends
+the condition table of `0059-narrowing.md` from presence to sign facts,
+gives its `or` and `and` rows the facts both sides share, and reverses
+its rule that `(c) ?? false` carries no facts (decision 2 and
+alternative 1 there).  `formal/` gains one theorem (see "Formal
+backing").  Issue #186.
 
 ## Context
 
@@ -53,15 +55,15 @@ non-zero:
 
 | `c`                                 | `T(c)`             | `F(c)`        |
 |-------------------------------------|--------------------|---------------|
-| `p > e`, `e` non-negative           | `p` is `pos`       | none          |
-| `p >= e`, `e` non-negative          | `p` is `nn`; `pos` if `e` is | none |
+| `p > e`, `e` non-negative           | `p` is `pos`       | as `T(p <= e)`|
+| `p >= e`, `e` non-negative          | `p` is `nn`; `pos` if `e` is | as `T(p < e)` |
 | `p < e`, `e` a constant `<= 0`      | `p` is `nz`        | as `T(p >= e)`|
 | `p <= e`, `e` a constant `< 0`      | `p` is `nz`        | as `T(p > e)` |
 | `p == e`, `int`                     | `p` has `e`'s facts| `p` is `nz` if `e` is the constant `0` |
 | `p != e`, `int`                     | as `F(p == e)`     | as `T(p == e)`|
 
 The rows are read with the operands in either order (`0.0 < p` is
-`p > 0.0`), and the `F` column of `<` and `<=` uses the converse
+`p > 0.0`), and the `F` column of every ordering uses the converse
 comparison, since the orderings are total on present values (a `real` is
 always finite).  `e`'s facts are the ones decision 7 of ADR 0056 already
 computes; a **constant** is a closed expression whose value the checker

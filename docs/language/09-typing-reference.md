@@ -415,6 +415,11 @@ exponent carries `!` unless `nn(a)` holds and either `nz(a)` holds or `b`
 is a non-negative literal; on a dimensioned base a negative exponent
 needs `nz(a)`.  `int ^ int` is unchanged.
 
+An expression built only from literals, consts, units, and operators on
+them is **closed**: the checker folds it as the evaluator does, and it
+has the sign facts of its value and no `!` (ADR 0077 decision 3).  Where
+folding fails, the rules above apply and no error comes from folding.
+
 Outside those two places, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result
 type, the failure marker `!` included (ADR 0056), over a closed table:
@@ -822,8 +827,21 @@ failed value is not missing and a missing one is not invalid.  A test on
 a path narrows the branch it guards (ADR 0059): with `T(c)` and `F(c)` the
 facts `c` establishes where it is true and false (`p is missing` gives
 `F = {p without ?}`, `p is invalid` gives `F = {p without !}`, `not`
-swaps them, `and` unions the `T`s, `or` unions the `F`s, anything else
-gives none),
+swaps them, `and` unions the `T`s and intersects the `F`s, `or` unions
+the `F`s and intersects the `T`s).  A comparison of a path `p` with an
+expression `e` gives `p` sign facts (ADR 0077 decision 1): `T(p > e)` is
+`nz(p), nn(p)` where `nn(e)`; `T(p >= e)` is `nn(p)` where `nn(e)`, and
+`nz(p)` too where also `nz(e)`; `T(p < e)` is `nz(p)` where `e` is a
+constant `<= 0`, and `T(p <= e)` where it is one `< 0`; `F` of an
+ordering is `T` of its converse (`F(p < e) = T(p >= e)`, and so on);
+on an `int`, `T(p == e)` is `e`'s facts and `F(p == e)` is `nz(p)` where
+`e` is the constant `0`, and `!=` swaps them.  Either operand may be the
+path.  A defaulted condition (ADR 0077 decision 5) gives
+`T((c) ?? false) = T(c)` with every path `c` reaches through lifting
+operators without `?`, and `F((c) ?? false)` none; `(c) ?? true` is the
+mirror, and `!!` the same with `!`.  Anything else gives none.  The
+facts are sound by `Cond.guard_sound` in
+`formal/Mensura/Expr/Guard.lean`:
 
 ```
 Gamma |- c : bool    Gamma, T(c) |- a : U    Gamma, F(c) |- b : U
@@ -849,8 +867,10 @@ unless it failed and the default then; the default has the same domain,
 dimension included.  Both are right-associative, so a chain discharges at
 its first value and is free of the marker exactly when its final default
 is.  `??` leaves a failure failed and `!!` leaves an absence absent.  The
-default's markers arrive only where the default can: a total left operand
-makes the default of `??` unreachable.
+default's markers arrive only where the default can.  A discharge with
+nothing to remove, `e ?? d` with `m1` false or `e !! d` with `f1` false,
+is an error (ADR 0077 decision 6), except in a function body checked per
+call (a const function or a bundled module's binding).
 
 The literals `missing` and `invalid` have no type of their own
 (ADR 0056, Decision 9).  As the default of a discharge the literal takes
