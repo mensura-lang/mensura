@@ -4,10 +4,12 @@
 
 Proposed.  Lifts ADR 0056's deferred alternative 5 (facts following
 `if` conditions) and the sentence of its decision 8 that no fact
-follows an `if`.  Extends the condition table of `0059-narrowing.md`
-from presence to sign facts, and gives its `or` and `and` rows the
-facts both sides share.  `formal/` gains one theorem (see "Formal
-backing").  Issue #186.
+follows an `if`, and generalizes its rejection of `x !! invalid` to
+every `!!` or `??` with nothing to remove.  Extends the condition table
+of `0059-narrowing.md` from presence to sign facts, gives its `or` and
+`and` rows the facts both sides share, and reverses its rule that
+`(c) ?? false` carries no facts (decision 2 and alternative 1 there).
+`formal/` gains one theorem (see "Formal backing").  Issue #186.
 
 ## Context
 
@@ -108,7 +110,8 @@ top-level const already does.  So `60.0 * si.minute` is positive and
 rounding and source order (ADR 0060 decision 4), so the value the
 checker sees is the value the row sees.  Where folding fails or does
 not apply, the rules of ADR 0056 decision 7 are used as today; no new
-error comes from folding.
+error comes from folding.  ADR 0079 extends this folding to booleans
+and lets an `invalid` carry a reason.
 
 ### 4.  Missing and failed operands
 
@@ -123,10 +126,45 @@ else if r.sd > 0.0 then (r.x - r.mean) / r.sd
 else 0.0
 ```
 
-`(p > 0.0) ?? false` carries nothing, for the reason ADR 0059 gives for
-presence: the policy a `??` encodes stays where the author wrote it.
+or the comparison is defaulted (decision 5), where a missing `r.sd`
+should take the `else` branch.
 
-### 5.  In scope and out
+### 5.  A defaulted condition gives the facts of its sure branch
+
+`(c) ?? false` is true only where `c` is present and true, and `c` is
+present only where every path it tests is (ADR 0039: operators lift,
+and `and` and `or` are strict).  So in its `T` branch every path `c`
+tests is known present and `T(c)` holds; its `F` branch gets nothing,
+since false comes from `c` false or from a missing operand.  The other
+three forms are the same argument:
+
+| `c'`              | `T(c')`                         | `F(c')`                         |
+|-------------------|---------------------------------|---------------------------------|
+| `(c) ?? false`    | `c`'s paths have no `?`; `T(c)` | none                            |
+| `(c) ?? true`     | none                            | `c`'s paths have no `?`; `F(c)` |
+| `(c) !! false`    | `c`'s paths have no `!`; `T(c)` | none                            |
+| `(c) !! true`     | none                            | `c`'s paths have no `!`; `F(c)` |
+
+So `if (r.sd > 0.0) ?? false then (r.x - r.mean) / r.sd else 0.0` is
+plain where `r.sd` is `real?`.  ADR 0059 kept the policy of a `??` where
+the author wrote it and offered the nested `is missing` branch instead;
+the defaulted form keeps appearing in real programs, the nested one is
+verbose, and the facts follow from the value alone.
+
+### 6.  A discharge with nothing to remove is an error
+
+A `!!` on a value with no `!`, or a `??` on a value with no `?`, is
+rejected: "`!!` has nothing to remove: this value cannot be invalid",
+and "`??` has nothing to remove: this value cannot be missing".  This
+generalizes ADR 0056's rejection of `x !! invalid` and `x ?? missing`.
+Once guards discharge, a `!!` left inside one tells a reader a failure
+is possible where it is not; the error tells the writer to delete it.
+
+The rule is not checked inside a function body (a const function or the
+binding of a bundled module): the body is checked per call, and a
+discharge one call needs is dead in another.
+
+### 7.  In scope and out
 
 | Case | Decision |
 |---|---|
@@ -144,31 +182,37 @@ or write `!! missing`, which keeps "undefined" distinct from a number.
 Once narrowed, the statistic's value is a path, and a guard on it
 discharges a division by it.
 
+A literal default on a statistic (`stats.corr b.x b.y !! 0.0`) gets no
+warning.  Mensura reports errors only, and warnings would be a design
+of their own; the book teaches `!! missing` instead.
+
 ## Consequences
 
 - The z-score above, and every `if x > 0` around a division, a root, or
   a fractional power, is plain without a `!!`.
 - `!!` remains the discharge for a default and `is invalid` for a
   route; a guard is the discharge for a branch that cannot fail.
-- No program changes type except to lose a `!`, which only widens what
-  is accepted.  A `!!` that a guard makes unreachable still typechecks,
-  as a `!!` on any value with no `!` does today.
+- No program changes type except to lose a `!` or a `?`.  A program
+  with a `!!` or `??` that removes nothing, including one a guard has
+  made unreachable, is now rejected and must delete it.
 
 ## Formal backing
 
 Decision 3 needs no theorem: the facts are those of a known value, as
 for a literal, given that folding and evaluation compute the same
 rounded value.  A comparison is exact (it does not round), so decisions
-1 and 2 need one statement over an ordered field, and over `ℤ` for the
-`int` rows, in the style of `formal/Mensura/Expr/Sign.lean`:
+1, 2, and 5 need one statement over an ordered field, and over `ℤ` for
+the `int` rows, in the style of `formal/Mensura/Expr/Sign.lean`:
 
 > **Guard soundness.**  Let conditions be the fragment of decisions
-> 1 and 2 (comparisons of a path with a term, `not`, `and`, `or`), each
-> term carrying the facts of ADR 0056 decision 7.  For every valuation
-> of the paths under which each term's facts hold of its value, if a
-> condition `c` evaluates to `true` then every fact in `T(c)` holds of
-> its path's value, and if it evaluates to `false` every fact in `F(c)`
-> does.
+> 1, 2, and 5 (comparisons of a path with a term, `not`, `and`, `or`,
+> and `(c) ?? b` and `(c) !! b` with `b` a boolean literal), each term
+> carrying the facts of ADR 0056 decision 7.  For every valuation of
+> the paths, possibly missing or failed, under which each present term's
+> facts hold of its value, if a condition `c` evaluates to `true` then
+> every fact in `T(c)` holds, and if it evaluates to `false` every fact
+> in `F(c)` does; a presence or validity fact holds when the path's
+> value is present or not failed.
 
 With ADR 0059's `narrowIf_eq` (the branch taken is the branch typed),
 this gives that a partial operation in the branch does not fail.
@@ -190,12 +234,9 @@ this gives that a partial operation in the branch does not fail.
    equality to find the guarded subterm again; a block names it.
 6. **Range facts (intervals) instead of two signs.**  More precise, but
    no failure of today's operations depends on more than a sign.
-
-## Open questions
-
-1. Whether `(p > e) ?? false` should carry its `T` facts after all, as
-   a filter idiom, for presence and sign alike.
-2. Whether a `!!` on a value with no `!` (now common inside a guard)
-   should be rejected as discharging nothing.
-3. Whether a `!!` with a literal default on a statistic deserves a
-   warning, since it turns an undefined statistic into a number.
+7. **Keep `(c) ?? false` fact-free** (ADR 0059).  Leaves the common
+   form needing a nested `is missing` branch for no soundness gain.
+8. **Accept a `!!` or `??` that removes nothing.**  It misleads the
+   reader about what can fail.
+9. **A warning for a literal default on a statistic.**  Mensura has
+   no warnings; the book teaches `!! missing`.
