@@ -957,7 +957,7 @@ fn write_error(e: rusqlite::Error, table: &TableShape) -> StorageError {
         return StorageError::Sqlite(e);
     };
     match err.code {
-        ErrorCode::ConstraintViolation if err.extended_code == FOREIGN_KEY_VIOLATION => {
+        ErrorCode::ConstraintViolation if err.extended_code.get() == FOREIGN_KEY_VIOLATION => {
             StorageError::ForeignKey {
                 table: table.name.clone(),
                 references: table
@@ -968,7 +968,10 @@ fn write_error(e: rusqlite::Error, table: &TableShape) -> StorageError {
             }
         }
         ErrorCode::ConstraintViolation
-            if matches!(err.extended_code, PRIMARY_KEY_VIOLATION | UNIQUE_VIOLATION) =>
+            if matches!(
+                err.extended_code.get(),
+                PRIMARY_KEY_VIOLATION | UNIQUE_VIOLATION
+            ) =>
         {
             StorageError::DuplicateKey {
                 table: table.name.clone(),
