@@ -72,7 +72,7 @@ both rows.
 | 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted; a block binding narrows per 0072; sign facts, shared `or` facts, and `?? false` facts per 0077 |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
-| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073, 0075 |
+| 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073, 0075, 0080 |
 | 0062 | `real` is accurate up to rounding; a `+` fold over `real` is correctly rounded | Accepted; completes 0060 decision 4 |
 | 0063 | Retire `completeness_check`: a predicate over present keys witnesses nothing | Accepted |
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
@@ -80,7 +80,7 @@ both rows.
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
 | 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057; amended by 0073 |
-| 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted; first/last bindings per 0080 |
+| 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted; `first_by`/`last_by` bindings per 0080 |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
@@ -91,4 +91,4 @@ both rows.
 | 0077 | A comparison in an `if` gives its branch sign facts on a path; a closed expression has its value's facts; a dead `!!` or `??` is an error | Accepted; amends 0056, 0059; boolean folding and folded failures per 0079 |
 | 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044; field at an extreme per 0080 |
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
-| 0080 | `bag.first` and `bag.last` name `fold_by` at either tack: first, last, and the value at an extreme | Proposed; amends 0069 |
+| 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack; `math.argmax`/`argmin` are synonyms | Proposed; amends 0061, 0069 |
