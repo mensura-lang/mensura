@@ -430,6 +430,7 @@ mod tests {
             ("kurt_pop", 0),
             ("kurt_samp", 0),
             ("median", 0),
+            ("mode", 0),
             ("quantile", 1),
             ("quantile_w", 3),
         ]
