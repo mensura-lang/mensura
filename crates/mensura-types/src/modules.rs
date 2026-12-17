@@ -826,8 +826,6 @@ mod tests {
             ("sign", 1),
             ("close_abs", 3),
             ("close_rel", 3),
-            ("argmax", 3),
-            ("argmin", 3),
         ];
         for (name, arity) in oracle {
             let Some(ConstValue::Closure(c)) = env.values.get(name) else {
@@ -840,21 +838,6 @@ mod tests {
             oracle.len(),
             "a binding has no oracle row"
         );
-        // The synonyms are `bag`'s bindings, not definitions of their own
-        // (ADR 0080): the value at the maximum is the last by the order.
-        let bag = bundled("bag").expect("bundled").as_ref().expect("resolves");
-        for (synonym, of) in [("argmax", "last_by"), ("argmin", "first_by")] {
-            let (ConstValue::Closure(a), ConstValue::Closure(b)) =
-                (&env.values[synonym], &bag.values[of])
-            else {
-                panic!("`{synonym}` and `bag.{of}` are functions");
-            };
-            assert_eq!(
-                format!("{:?}", a.body),
-                format!("{:?}", b.body),
-                "`math.{synonym}` is `bag.{of}`"
-            );
-        }
     }
 
     #[test]

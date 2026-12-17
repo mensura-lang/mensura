@@ -781,8 +781,7 @@ computes it (`Mensura.rankedList_arrange_eq`): one sort, O(n log n).
 row of the table; `bag.count_if` takes a predicate first and becomes one
 once it is applied.  `bag.first_by` and `bag.last_by` are `fold_by` at
 `` `<:` `` and `` `:>` ``, taking a value mapper, an order key, and the
-fiber (ADR 0080); `math.argmax` and `math.argmin` are the same two
-bindings under the names numeric code uses.  They are imported
+fiber (ADR 0080).  They are imported
 like any other module.  There is no implicit prelude: `import bag` or the name is unknown.
 `mean` is expressible rather than primitive (`bag.sum b.x / #b`),
 and is named `stats.mean` in the statistics module below.

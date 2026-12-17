@@ -247,9 +247,7 @@ first.
 **The first and the last value have names.**  `bag.last_by` is
 `` fold_by `:>` `` and `bag.first_by` is `` fold_by `<:` ``, with the
 same value function, order, and bag: `.latest` and `.last` are the same
-column.  `math.argmax` and `math.argmin` are those two again, under the
-names numeric code uses; they give the value of the first function, not
-a position.
+column.
 
 **Joining texts is the same reduction.**  `unicode.join ", "` puts `", "`
 between two texts, so folding with it lists the bag.  The order comes from

@@ -264,7 +264,6 @@ The two-column functions read each column with a function:
 | `abs`, `sqrt`, `exp`, `ln`, `sign` | |
 | `div`, `mod` | floor division of `int`s and its remainder |
 | `close_abs tol`, `close_rel r` | closeness of two values |
-| `argmax f key`, `argmin f key` | `bag.last_by` and `bag.first_by`: a value, not a position |
 
 **`calendar`** is functions on dates and clocks: `calendar.year d`.
 

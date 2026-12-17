@@ -367,9 +367,7 @@ Functions on numbers live in the bundled `math` module, imported like
 any other: `math.abs`, `math.sqrt`, `math.exp`, `math.ln`, `math.div`
 and `math.mod` (floor division and its remainder, which has the
 divisor's sign), `math.sign`, and the closeness predicates
-`math.close_abs tol a b` and `math.close_rel r a b`.  (`math.argmax`
-and `math.argmin` are not scalar: they are synonyms of `bag.last_by`
-and `bag.first_by`, ADR 0080.)  They lift `?` and
+`math.close_abs tol a b` and `math.close_rel r a b`.  They lift `?` and
 `!` like operators.  An undefined case is `!` unless a sign fact rules
 it out (`math.sqrt (x * x)` and `math.ln 2.0` are plain), and a result
 too large keeps the plain type, as `*` does.  Dimensions follow the

@@ -2585,15 +2585,13 @@ mod tests {
     }
 
     /// `bag.first_by` and `bag.last_by` (ADR 0080) reduce a fiber to the
-    /// value at its first and last row under the order, and `math.argmax`
-    /// and `math.argmin` are the same two bindings.  Two readings tie at
+    /// value at its first and last row under the order.  Two readings tie at
     /// the top temperature and two at the bottom, so the second component
     /// of the key, and its `desc`, decide which label is kept.
     #[test]
     fn first_and_last_by_keep_the_value_at_either_end() {
         const HISTORY: &str = r#"
             import bag
-            import math
             unit Reading { machine_id: text  taken_at: instant }
             registry readings {
               unit { Reading }
@@ -2631,8 +2629,7 @@ mod tests {
                     .c_hottest_latest = bag.last_by (|r| r.label) (|r| (r.temperature, r.taken_at)) b,
                     .d_hottest_earliest = bag.last_by (|r| r.label) (|r| (r.temperature, desc r.taken_at)) b,
                     .e_coldest_earliest = bag.first_by (|r| r.label) (|r| (r.temperature, r.taken_at)) b,
-                    .f_argmax = math.argmax (|r| r.label) (|r| (r.temperature, r.taken_at)) b,
-                    .g_argmin = math.argmin (|r| r.label) (|r| (r.temperature, desc r.taken_at)) b
+                    .f_coldest_latest = bag.first_by (|r| r.label) (|r| (r.temperature, desc r.taken_at)) b
                   )
                }"#,
             &data,
@@ -2644,8 +2641,7 @@ mod tests {
         assert_eq!(rows[0][3], text("noon"));
         assert_eq!(rows[0][4], text("eleven"));
         assert_eq!(rows[0][5], text("ten"));
-        assert_eq!(rows[0][6], text("noon"));
-        assert_eq!(rows[0][7], text("one"));
+        assert_eq!(rows[0][6], text("one"));
     }
 
     /// `fold_by` folds each fiber left to right in the key's order, the first

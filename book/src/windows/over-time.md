@@ -215,11 +215,9 @@ two are simply the first and the last value:
 {{#include ../examples/value-at-extreme.mensura}}
 ```
 
-`math.argmax` and `math.argmin` are the same two functions, `bag.last_by`
-and `bag.first_by`, under the names numeric code uses.  They give the
-value of the first function at that row, here a status, not a position
-or an index label as numpy's and pandas' `argmax` do; for the time of the
-hottest reading, ask for `r.taken_at`.  The order and its ties follow
+Each gives the value of the first function at that row, here a time or
+a status, not the row itself; for the whole row, use `last`.  The order
+and its ties follow
 the rules above: an order that can tie, such as `(|r| r.temperature)`
 alone, is rejected until it ends in `taken_at`.  Both are `fold_by` at
 `` `:>` `` and `` `<:` ``

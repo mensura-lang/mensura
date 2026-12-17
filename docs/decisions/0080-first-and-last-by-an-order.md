@@ -9,10 +9,8 @@ first value and the last value of a field by an order, and the value at
 the maximum and at the minimum of an order.  Builds on
 `0044-last-the-arrangement-relative-reduction.md` (decision 3, the
 arrangement-relative family), `0031-fold-and-scan-primitives.md`
-(decision 8, the `bag` and `series` modules), `0061-scalar-modules.md`
-(the `math` module), and `0075-module-scope-and-exports.md` (a module
-imports a module).  Adds no primitive, no grammar production, and no
-checker rule.
+(decision 8, the `bag` and `series` modules).  Adds no primitive, no
+grammar production, and no checker rule.
 
 ## Context
 
@@ -149,51 +147,7 @@ the outside precedent for the value at an extreme: SQL's
 `max_by(x, y)` (DuckDB, Spark, Trino) and ClickHouse's `argMax(arg,
 val)` both take the value first and the order second.
 
-### 4.  `math.argmax` and `math.argmin` are synonyms
-
-```mensura
-import bag
-
-export let argmax { bag.last_by }
-export let argmin { bag.first_by }
-```
-
-`math.argmax f key b` is `bag.last_by f key b`, the value of `f` at the
-row where `key` is largest, and `math.argmin` is `bag.first_by`.  The
-arguments are the same, and the tie order is written the same way, as
-the trailing components of a lexicographic key:
-
-```mensura
-// The label of the hottest reading, the latest among equally hot ones.
-.hottest = math.argmax (|r| r.label) (|r| (r.temperature, r.taken_at)) b
-```
-
-Reasons:
-
-- **Readers search for `argmax`.**  It is the name every numeric
-  library and most query engines give this question, and a reader, or
-  a model writing a program, who does not find it will write the fold
-  by hand or reach for a stage that keeps a row.  A synonym costs one
-  line and points at the one definition.
-- **A synonym, not a second definition.**  The binding is `bag`'s
-  binding, so there is still one fold with one meaning, and the oracle
-  pins that the two are the same.  ADR 0078 declined a twin *reducer*
-  (Alternative 1) and ADR 0044 declined `argmax` as the *stage's* name;
-  neither is reopened.  The arrangement-relative name stays the one
-  `bag` defines and the book teaches first.
-- **In `math`, not `bag`.**  `math` is where numeric libraries keep
-  `argmax`, and `bag` keeps one name per fold.  `math` reaches `bag`
-  through an import (ADR 0075 decision 4); `bag` imports nothing, so
-  there is no cycle.  `math`'s scalar conventions (markers lift,
-  undefined is `!`) do not apply to the pair, and its note says so.
-
-The meaning differs from numpy's and pandas' `argmax`, which return a
-position or an index label.  Here the result is the value of the given
-mapper at the extreme row: a label, a time, a reading.  The position's
-analogue is the mapper that returns the row's key column,
-`math.argmax (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b`.
-
-### 5.  Demands and markers are `fold_by`'s
+### 4.  Demands and markers are `fold_by`'s
 
 Nothing is added or relaxed; the bindings inherit, through
 substitution, exactly what `fold_by` demands (ADR 0069 decision 4, ADR
@@ -218,7 +172,7 @@ spelling: it needs no tie-free order, since equal values are
 indistinguishable.  `bag.last_by (|r| r.level) (|r| r.level) b` is
 accepted, and rejected only where `level` can tie.
 
-### 6.  What does not change
+### 5.  What does not change
 
 The `last` stage, `series.first_value`, `series.last_value`, and
 `stats.mode` keep their names and meanings.  `fold_by` at a tack stays
@@ -229,19 +183,18 @@ follows: a partial application of `fold_by` is covered by
 ## Consequences
 
 - `bag` exports two more names, and its note and oracle widen to
-  `fold_by`.  `math` exports two more, imports `bag`, and its oracle
-  pins that each synonym is `bag`'s binding.
+  `fold_by`.
 - The book spells the first value, the last value, and a field at an
-  extreme with `bag.first_by` and `bag.last_by`, and names
-  `math.argmax` and `math.argmin` beside them, with an example that
+  extreme with `bag.first_by` and `bag.last_by`, with an example that
   returns a label; `` fold_by `:>` `` remains on the `fold_by` page as
   what they mean.
+- The names `argmax` and `argmin` stay free for the row at an extreme
+  (issue #214).
 - ADR 0069's Open question 2 and ADR 0078 decision 3's unnamed binding
   are closed.
 - **Tests that would pin it**: the oracles; a corpus program with
-  first, last, and an extreme under a lexicographic tie order, through
-  both modules; runtime values with ties broken by the second key
-  component and by `desc`; one rejection row showing that a binding
+  first, last, and an extreme under a lexicographic tie order; runtime
+  values with ties broken by the second key component and by `desc`; one rejection row showing that a binding
   inherits `fold_by`'s tie rule.
 
 ## Alternatives considered
@@ -269,35 +222,34 @@ Names:
    `bag.max` it reads as "the maximum of the value" rather than "the
    value at the maximum of the order".  It also reads poorly for first
    and last by time.
-5. **`arg_max` and `arg_min`** (ClickHouse `argMax`, DuckDB `arg_max`),
-   or pandas' `idxmax`, as the synonyms.  `argmax` is the spelling
-   numpy, pandas, and most numeric code use, so it is the one searched
-   for; `idxmax` names the index label, which is one field among
-   others here.
-6. **No synonym.**  One name per fold, the book teaching `bag.last_by`
-   with the value leading the order.  Declined: the reader who looks
-   for `argmax` and does not find it is the cost, and a synonym in
-   another module does not add a second definition.
-7. **The synonyms in `bag`**, beside `first_by` and `last_by`.
-   Declined: two names for one fold in one module, the twin ADR 0078
-   refused; in `math` the synonym is where the reader looks and `bag`
-   keeps one name.
-8. **`last_by` only**, as the stage has only `last`.  Consistent, but
+5. **Synonyms `math.argmax` and `math.argmin`**, bound to
+   `bag.last_by` and `bag.first_by`, under the name readers search for.
+   Declined: `argmax` conventionally means the argument at the maximum,
+   the row, not a value picked from it, so a value-returning synonym
+   would teach the wrong meaning and occupy the name.  `argmax` and
+   `argmin` are reserved for the row-valued version (issue #214).
+6. **`last_by` only**, as the stage has only `last`.  Consistent, but
    the first value is common enough, and cheap enough in a library,
    that spelling it as the last by a descending order is a cost with no
    gain.
 
 Placement and shape:
 
-9. **In `series`**, beside `first_value` and `last_value`, where
+7. **In `series`**, beside `first_value` and `last_value`, where
    `bag`'s note sends the ordered siblings.  Declined: `series`
    returns one value per row, and a reduction there would break the
    module's shape.
-10. **A new module** (`order`) for two bindings.  Declined: a module
-    per pair of functions scatters the reductions.
-11. **The order first** (`bag.last_by key f b`, "at the last of `key`,
-    the value `f`").  Declined: it departs from `fold_by`'s and
-    `series`' positions, and the bindings would stop being partial
-    applications.
-12. **A new reducer** keeping one field of the row at an extreme.
+8. **A new module** (`order`) for two bindings.  Declined: a module
+   per pair of functions scatters the reductions.
+9. **The order first** (`bag.last_by key f b`, "at the last of `key`,
+   the value `f`").  Declined: it departs from `fold_by`'s and
+   `series`' positions, and the bindings would stop being partial
+   applications.
+10. **A new reducer** keeping one field of the row at an extreme.
     Declined: `fold_by` already is that reducer (ADR 0078 decision 3).
+11. **Return the whole row**, with no value mapper.  Not possible
+    today: rows are not values, since a fold returns a value, a block
+    cannot bind a record, and spread applies only to row parameters.
+    The `last` stage keeps the row at table level.  The value-mapper
+    design is forward compatible: once rows are values,
+    `bag.last_by (|r| r) o b` gives the row (issue #214).

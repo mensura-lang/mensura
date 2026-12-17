@@ -1,5 +1,4 @@
 import bag
-import math
 
 unit Reading {
   machine_id: text
@@ -22,12 +21,12 @@ view temperature_extremes {
     // The status of the first reading and of the last, by time.
     .first_status   = bag.first_by (|r| r.status) (|r| r.taken_at) b,
     .last_status    = bag.last_by  (|r| r.status) (|r| r.taken_at) b,
-    // The time of the hottest reading, the latest among equally hot ones.
+    // The time and the status of the hottest reading, the latest among
+    // equally hot ones.
     .hottest_at     = bag.last_by (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b,
-    // The same order, spelled as numeric code does: the status there.
-    .hottest_status = math.argmax (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
+    .hottest_status = bag.last_by (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
     // The status of the coldest reading, the earliest among equally cold ones.
-    .coldest_status = math.argmin (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
+    .coldest_status = bag.first_by (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
     .max_temperature = bag.max b.temperature
   )
 }

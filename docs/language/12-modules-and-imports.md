@@ -196,10 +196,7 @@ gives the typing rules every member inherits.
 
 The scalar functions on numbers live in the bundled `math` module
 (`docs/decisions/0061-scalar-modules.md`): `abs`, `sqrt`, `exp`, `ln`,
-`div`, `mod`, `sign`, `close_abs`, and `close_rel`, beside `argmax` and
-`argmin`, which are not scalar but synonyms of `bag.last_by` and
-`bag.first_by` for readers who look for them by that name (ADR 0080;
-`math` imports `bag`, which imports nothing).  The first six are
+`div`, `mod`, `sign`, `close_abs`, and `close_rel`.  The first six are
 the toolchain's **primitives**, named `__abs` and so on, and in scope
 in `math`'s own source and nowhere else: not in a program's initial
 environment, and not in another module's.  A name starting with `__` is
