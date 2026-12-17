@@ -1,3 +1,4 @@
+import bag
 import unicode
 
 // A tag is identified by its sensor and a sequence number, so at most one
@@ -26,9 +27,12 @@ view tag_summary {
     .labels   = fold_by (unicode.join " / ") (|r| r.label) (|r| desc r.seq) b,
     // Each level moves the average a fifth of the way towards it.
     .smoothed = fold_by (|acc| |x| 0.8 * acc + 0.2 * x) (|r| r.level) (|r| r.seq) b,
-    // The level of the last tag.
+    // The level of the last tag, as a fold and by its name, and of the
+    // first.
     .latest   = fold_by `:>` (|r| r.level) (|r| r.seq) b,
+    .last     = bag.last_by (|r| r.level) (|r| r.seq) b,
+    .first    = bag.first_by (|r| r.level) (|r| r.seq) b,
     // The label at the highest level, the latest among equal levels.
-    .highest  = fold_by `:>` (|r| r.label) (|r| (r.level, r.seq)) b
+    .highest  = bag.last_by (|r| r.label) (|r| (r.level, r.seq)) b
   )
 }

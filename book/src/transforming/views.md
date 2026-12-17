@@ -241,7 +241,13 @@ determined whatever the function does.  The function must return the type
 it folds, so `|acc| |x| 0.8 * acc + 0.2 * x` over a `real` is fine and one
 that returns an `int` is an error.  Write the two arguments one at a time:
 `|acc, x| ...` takes a single pair.  The operators in backticks work too,
-so `` fold_by `:>` `` keeps the last value.
+so `` fold_by `:>` `` keeps the last value and `` fold_by `<:` `` the
+first.
+
+**The first and the last value have names.**  `bag.last_by` is
+`` fold_by `:>` `` and `bag.first_by` is `` fold_by `<:` ``, with the
+same value function, order, and bag: `.latest` and `.last` are the same
+column.
 
 **Joining texts is the same reduction.**  `unicode.join ", "` puts `", "`
 between two texts, so folding with it lists the bag.  The order comes from
@@ -255,9 +261,10 @@ be unambiguous, like any scan: here `seq` came out of the key, so no two
 rows of a sensor share it.  When the order can tie, end it in the columns
 that identify the row, as `.highest` does with `|r| (r.level, r.seq)`, or,
 if any order among the tied rows will do, claim it with
-`assume { arranged }`; otherwise the compiler reports it.  With
-`` `:>` `` and such an order, `fold_by` gives a value of the row at the
-largest key: `.highest` is the label of the tag with the highest level.
+`assume { arranged }`; otherwise the compiler reports it.  With such an
+order, `bag.last_by` gives a value of the row at the largest key:
+`.highest` is the label of the tag with the highest level
+([The row at the largest value](../windows/over-time.md#the-row-at-the-largest-value)).
 
 Missing values do not enter the fold: give a default with `??` in the
 value function, or filter the rows first.  A bag is never empty, so the

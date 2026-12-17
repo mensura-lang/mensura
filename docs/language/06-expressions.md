@@ -585,8 +585,9 @@ bridges either gap:
   primitive (`fold `+` (|v| v) b.credits`), `#` counts a bag's rows (`#b`), and
   membership `v in b.tags` tests.  The named reductions (`bag.sum`,
   `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.prod`,
-  `bag.count_known`, `bag.count_true`, and `bag.count_if`) are const
-  bindings in the `bag` module rather than
+  `bag.count_known`, `bag.count_true`, and `bag.count_if`, and over the
+  fiber `bag.first_by` and `bag.last_by`, the value at either end of an
+  order) are const bindings in the `bag` module rather than
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`).  The descriptive statistics
   (`stats.mean`, `stats.var_samp`, `stats.median`, `stats.corr`, and

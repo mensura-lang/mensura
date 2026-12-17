@@ -80,7 +80,7 @@ both rows.
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
 | 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
 | 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057; amended by 0073 |
-| 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted |
+| 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted; `first_by`/`last_by` bindings per 0080 |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
 | 0071 | `map_ranked`: each element mapped with the weight below and through its key; no tie demand | Accepted |
 | 0072 | A `{ let ...; e }` block stands wherever `e` may, record tails included; records stay stage forms | Accepted |
@@ -89,5 +89,6 @@ both rows.
 | 0075 | A module body resolves names in its module; bindings are private unless marked `export` | Accepted; amends 0027, 0028, 0030, 0061 |
 | 0076 | A batch load establishes no completeness; a whole file is a keyless `attr*` registry; no implicit row key | Accepted |
 | 0077 | A comparison in an `if` gives its branch sign facts on a path; a closed expression has its value's facts; a dead `!!` or `??` is an error | Accepted; amends 0056, 0059; boolean folding and folded failures per 0079 |
-| 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044 |
+| 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044; field at an extreme per 0080 |
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
+| 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |

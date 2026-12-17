@@ -236,6 +236,11 @@ function takes.
 | `count_known` | the values that are present |
 | `count_true` | the true values |
 | `count_if p` | the values that satisfy `p` |
+| `first_by f key`, `last_by f key` | `f` at the first or the last row by `key` |
+
+`first_by` and `last_by` read the rows with functions, so they take the
+bag itself: `bag.last_by (|r| r.name) (|r| (r.x, r.at)) b` is the name
+at the largest `x`, the latest among ties.
 
 **`stats`** is descriptive statistics: `stats.mean b.x`.
 
@@ -313,7 +318,7 @@ through it, equal for ties.
 fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
 fold_by (unicode.join ", ") (|r| r.name) (|r| r.at) b
-fold_by `:>` (|r| r.name) (|r| (r.x, r.at)) b
+fold_by `:>` (|r| r.name) (|r| (r.x, r.at)) b    // bag.last_by
 map_ranked (|_| 1) (|below| |through| |r| below + 1) (|r| r.x) b
 ```
 

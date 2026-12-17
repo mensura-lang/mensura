@@ -1,0 +1,32 @@
+import bag
+
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr {
+    temperature: real
+    status:      text
+  }
+}
+
+// One row per machine: values of the readings at either end of an order.
+view temperature_extremes {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> map_bags |_, b| (
+    // The status of the first reading and of the last, by time.
+    .first_status   = bag.first_by (|r| r.status) (|r| r.taken_at) b,
+    .last_status    = bag.last_by  (|r| r.status) (|r| r.taken_at) b,
+    // The time and the status of the hottest reading, the latest among
+    // equally hot ones.
+    .hottest_at     = bag.last_by (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b,
+    .hottest_status = bag.last_by (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
+    // The status of the coldest reading, the earliest among equally cold ones.
+    .coldest_status = bag.first_by (|r| r.status) (|r| (r.temperature, r.taken_at)) b,
+    .max_temperature = bag.max b.temperature
+  )
+}

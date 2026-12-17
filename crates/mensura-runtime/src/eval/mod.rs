@@ -2584,6 +2584,66 @@ mod tests {
         assert_eq!(m2[2], Value::Real(310.0));
     }
 
+    /// `bag.first_by` and `bag.last_by` (ADR 0080) reduce a fiber to the
+    /// value at its first and last row under the order.  Two readings tie at
+    /// the top temperature and two at the bottom, so the second component
+    /// of the key, and its `desc`, decide which label is kept.
+    #[test]
+    fn first_and_last_by_keep_the_value_at_either_end() {
+        const HISTORY: &str = r#"
+            import bag
+            unit Reading { machine_id: text  taken_at: instant }
+            registry readings {
+              unit { Reading }
+              attr { temperature: real  label: text }
+            }
+        "#;
+        let at = |h: u32| format!("2026-08-10T{h:02}:00:00.000Z");
+        let data = vec![(
+            "readings",
+            [
+                (12, 305.0, "noon"),
+                (10, 300.0, "ten"),
+                (13, 300.0, "one"),
+                (11, 305.0, "eleven"),
+            ]
+            .iter()
+            .map(|&(h, t, l)| {
+                vec![
+                    Value::Text("m1".into()),
+                    Value::Instant(at(h)),
+                    Value::Real(t),
+                    Value::Text(l.into()),
+                ]
+            })
+            .collect::<Vec<Row>>(),
+        )];
+        let rows = eval_over(
+            HISTORY,
+            r#"view v {
+                 readings |> demote taken_at
+                          |> assume { complete }
+                          |> map_bags |k, b| (
+                    .a_opening = bag.first_by (|r| r.temperature) (|r| r.taken_at) b,
+                    .b_closing = bag.last_by (|r| r.temperature) (|r| r.taken_at) b,
+                    .c_hottest_latest = bag.last_by (|r| r.label) (|r| (r.temperature, r.taken_at)) b,
+                    .d_hottest_earliest = bag.last_by (|r| r.label) (|r| (r.temperature, desc r.taken_at)) b,
+                    .e_coldest_earliest = bag.first_by (|r| r.label) (|r| (r.temperature, r.taken_at)) b,
+                    .f_coldest_latest = bag.first_by (|r| r.label) (|r| (r.temperature, desc r.taken_at)) b
+                  )
+               }"#,
+            &data,
+        );
+        assert_eq!(rows.len(), 1);
+        let text = |s: &str| Value::Text(s.into());
+        assert_eq!(rows[0][1], Value::Real(300.0), "the value at 10:00");
+        assert_eq!(rows[0][2], Value::Real(300.0), "the value at 13:00");
+        assert_eq!(rows[0][3], text("noon"));
+        assert_eq!(rows[0][4], text("eleven"));
+        assert_eq!(rows[0][5], text("ten"));
+        assert_eq!(rows[0][6], text("one"));
+    }
+
     /// `fold_by` folds each fiber left to right in the key's order, the first
     /// value starting the fold, at a function or at a table operator: the
     /// order is the key's, not insertion's, so `9` precedes `10` and the
