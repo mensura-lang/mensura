@@ -256,6 +256,11 @@ pub struct RecordField {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
+    /// When the block ends in a `let` whose value runs on across a line
+    /// break into an argument (a forgotten `;` before the result): the
+    /// token before that line break.  The grammar allows the block; the
+    /// checker that rejects it for lacking a result reports this instead.
+    pub run_on: Option<Span>,
 }
 
 /// One statement inside a [`Block`].

@@ -1194,7 +1194,8 @@ pub fn peel_block<'e>(
 fn bind_block<'e>(ctx: &Context, block: &'e Block) -> Result<(Context, &'e Expr), Vec<TypeError>> {
     let err = |msg: &str, at: Span| Err(vec![TypeError::new(msg, at)]);
     let Some((Stmt::Expr(tail), lets)) = block.stmts.split_last() else {
-        return err("a block ends in its result expression", block.span);
+        let (msg, at) = crate::blocks::no_result(block, "a block ends in its result expression");
+        return err(&msg, at);
     };
     let mut ctx = ctx.clone();
     let mut errs = Vec::new();
@@ -7525,6 +7526,8 @@ mod tests {
                 "{ let c = r.size }",
                 "a block ends in its result expression",
             ),
+            // A forgotten `;` lets the result line run on as an argument.
+            ("{\n  let c = r.size\n  (c) }", "expected `;` after this"),
             ("{ r.size; r.size }", "only the final expression of a block"),
             ("{ let p = (.a = 1); p.a }", "a record is built only where"),
             (

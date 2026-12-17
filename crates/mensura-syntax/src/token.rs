@@ -121,11 +121,19 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// Whether a line break precedes the token (or it is the first).  The
+    /// grammar ignores line breaks; diagnostics use this to tell where a
+    /// forgotten `;` let an expression run onto the next line.
+    pub line_start: bool,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Token { kind, span }
+        Token {
+            kind,
+            span,
+            line_start: false,
+        }
     }
 }
 

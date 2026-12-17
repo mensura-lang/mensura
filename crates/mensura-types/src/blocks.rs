@@ -33,6 +33,21 @@ pub(crate) fn binding_errors(block: &Block, item: Item) -> Vec<(String, Span)> {
     out
 }
 
+/// The error for a block with no result expression: `fallback` at the
+/// block, or, when the parser saw the last `let`'s value run on across a
+/// line break into an argument (`Block::run_on`), the forgotten `;` there.
+pub(crate) fn no_result(block: &Block, fallback: &str) -> (String, Span) {
+    match block.run_on {
+        Some(at) => (
+            "expected `;` after this, to end the `let`; without it the next line is \
+             read as an argument, and the block has no result"
+                .to_string(),
+            at,
+        ),
+        None => (fallback.to_string(), block.span),
+    }
+}
+
 /// `in_lambda`: the block sits inside a lambda, where the no-rebinding
 /// rule holds.  `track`: this block's own bindings are names a nested
 /// block could rebind.
@@ -46,6 +61,9 @@ fn check_block(
     let base = locals.len();
     for (i, stmt) in block.stmts.iter().enumerate() {
         let later = &block.stmts[i + 1..];
+        // A last `let` that swallowed the result line is reported as the
+        // forgotten `;` (`no_result`); that it is unread follows from it.
+        let run_on = later.is_empty() && block.run_on.is_some();
         match stmt {
             Stmt::Let { name, value, .. } => {
                 check_expr(value, locals, in_lambda, out);
@@ -58,7 +76,7 @@ fn check_block(
                         name.span,
                     ));
                 }
-                if !read_later(later, &name.name) {
+                if !run_on && !read_later(later, &name.name) {
                     out.push((unread(&name.name), name.span));
                 }
                 if track {
@@ -71,7 +89,7 @@ fn check_block(
                 check_expr(value, locals, in_lambda, out);
                 // `_` discards a side of the pair.
                 for side in [left, right] {
-                    if side.name != "_" && !read_later(later, &side.name) {
+                    if side.name != "_" && !run_on && !read_later(later, &side.name) {
                         out.push((unread(&side.name), side.span));
                     }
                 }

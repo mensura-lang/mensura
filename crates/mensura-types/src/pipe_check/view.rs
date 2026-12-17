@@ -83,7 +83,9 @@ pub fn type_view_body(sources: &Sources, block: &Block) -> Result<PipeTy, Vec<Ty
         Some(_) => Err(errs),
         None if trailing_failed => Err(errs),
         None => {
-            errs.push(te("a view body must end in a table expression", block.span));
+            let (msg, at) =
+                crate::blocks::no_result(block, "a view body must end in a table expression");
+            errs.push(te(&msg, at));
             Err(errs)
         }
     }

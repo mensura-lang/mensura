@@ -161,7 +161,11 @@ impl<'a> Lexer<'a> {
             } else {
                 self.lex_symbol()?
             };
-            tokens.push(Token::new(kind, Span::new(start, self.pos)));
+            let before = tokens.last().map_or(0, |t: &Token| t.span.end);
+            tokens.push(Token {
+                line_start: tokens.is_empty() || self.src[before..start].contains('\n'),
+                ..Token::new(kind, Span::new(start, self.pos))
+            });
         }
     }
 

@@ -2427,6 +2427,42 @@ mod tests {
         .expect("every binding read");
     }
 
+    // A forgotten `;` before a block's result lets the last `let` swallow the
+    // result line as an argument: reported once, as the `;` at the end of
+    // the `let`'s line, and not as an unread binding.
+    #[test]
+    fn a_let_that_swallows_the_result_line_asks_for_its_semicolon() {
+        let stores = "unit Sensor { id: text }
+            store readings { unit { Sensor } attr { celsius: real } }\n";
+        for (src, last) in [
+            ("view v {\n  let t = readings\n  t }", "readings"),
+            (
+                "view v {\n  readings\n    |> demote id\n    |> assume { complete }\n    \
+                 |> map_bags |_, b| {\n      let n = #b\n      (.n = n) }\n}",
+                "b",
+            ),
+            ("let x {\n  let y = 1.0\n  (y) }", "0"),
+        ] {
+            let program = format!("{stores}{src}");
+            let errs = errors(&program);
+            let semi: Vec<_> = errs
+                .iter()
+                .filter(|e| e.message.contains("expected `;` after this"))
+                .collect();
+            assert_eq!(semi.len(), 1, "{src}: {errs:?}");
+            assert!(
+                program[semi[0].span.start..semi[0].span.end].ends_with(last),
+                "{src}: {errs:?}"
+            );
+            assert!(
+                !errs
+                    .iter()
+                    .any(|e| e.message.contains("bound but never read")),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
     #[test]
     fn closures_capture_by_value_and_shadow_lexically() {
         // A closure escaping its block keeps the block's locals.
