@@ -1,0 +1,32 @@
+{
+  "title": "Mensura: a statically typed language for data handling",
+  "upload_type": "software",
+  "version": "0.1.0",
+  "description": "<p>Mensura is a statically typed language for data handling, in which the type system encodes properties of the <em>data</em>, not just the shape of values: how rows were sampled, how they depend on one another, where they came from, and what their columns mean (their schema, units, and semantic types).</p><p>Because those properties live in the type, the compiler rejects programs that are syntactically valid but semantically wrong: data leakage between training and test sets, the wrong cross-validation strategy on temporal data, biased sampling, broken split invariance, and physical-unit mismatches. The toolchain includes a batch runner over CSV files, a service and a deploy compiler, a language server, and a Lean 4 development that mechanizes the data-handling algebra.</p><p>Mensura is dual-licensed under MIT or Apache-2.0, at the user's option.</p>",
+  "creators": [
+    {
+      "name": "Verri, Filipe Alves Neto",
+      "affiliation": "Instituto Curvelo; Universidade Federal de São Paulo (UNIFESP)",
+      "orcid": "0000-0002-8240-5129"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "data handling",
+    "type systems",
+    "data leakage",
+    "split invariance",
+    "physical units",
+    "Lean 4",
+    "formal verification",
+    "domain-specific language"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.14498010",
+      "relation": "references",
+      "scheme": "doi"
+    }
+  ]
+}

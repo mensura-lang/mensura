@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: "If you use Mensura, please cite it as below."
+type: software
+title: "Mensura: a statically typed language for data handling"
+abstract: >-
+  Mensura is a statically typed language for data handling, in which the
+  type system encodes properties of the data, not just the shape of
+  values: how rows were sampled, how they depend on one another, where
+  they came from, and what their columns mean.  The compiler rejects
+  programs that are syntactically valid but semantically wrong, such as
+  data leakage between training and test sets, the wrong cross-validation
+  strategy on temporal data, broken split invariance, and physical-unit
+  mismatches.  The toolchain includes a batch runner, a service, a deploy
+  compiler, a language server, and a Lean 4 development of the
+  data-handling algebra.
+authors:
+  - family-names: Verri
+    given-names: Filipe Alves Neto
+    orcid: "https://orcid.org/0000-0002-8240-5129"
+    affiliation: "Instituto Curvelo; Universidade Federal de São Paulo (UNIFESP)"
+version: 0.1.0
+date-released: 2026-12-17
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/mensura-lang/mensura"
+keywords:
+  - data handling
+  - type systems
+  - data leakage
+  - split invariance
+  - physical units
+  - Lean 4
+  - formal verification
+  - domain-specific language
+references:
+  - type: book
+    title: "Data Science Project: An Inductive Learning Approach"
+    authors:
+      - family-names: Verri
+        given-names: Filipe Alves Neto
+        orcid: "https://orcid.org/0000-0002-8240-5129"
+    year: 2026
+    version: v1.0.0
+    publisher:
+      name: Leanpub
+      city: Victoria
+      region: British Columbia
+      country: CA
+    doi: 10.5281/zenodo.14498010
+    url: "https://leanpub.com/dsp"
