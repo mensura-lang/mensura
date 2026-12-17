@@ -367,7 +367,9 @@ Functions on numbers live in the bundled `math` module, imported like
 any other: `math.abs`, `math.sqrt`, `math.exp`, `math.ln`, `math.div`
 and `math.mod` (floor division and its remainder, which has the
 divisor's sign), `math.sign`, and the closeness predicates
-`math.close_abs tol a b` and `math.close_rel r a b`.  They lift `?` and
+`math.close_abs tol a b` and `math.close_rel r a b`.  (`math.argmax`
+and `math.argmin` are not scalar: they are synonyms of `bag.last_by`
+and `bag.first_by`, ADR 0080.)  They lift `?` and
 `!` like operators.  An undefined case is `!` unless a sign fact rules
 it out (`math.sqrt (x * x)` and `math.ln 2.0` are plain), and a result
 too large keeps the plain type, as `*` does.  Dimensions follow the
@@ -585,8 +587,9 @@ bridges either gap:
   primitive (`fold `+` (|v| v) b.credits`), `#` counts a bag's rows (`#b`), and
   membership `v in b.tags` tests.  The named reductions (`bag.sum`,
   `bag.min`, `bag.max`, `bag.any`, `bag.all`, `bag.prod`,
-  `bag.count_known`, `bag.count_true`, and `bag.count_if`) are const
-  bindings in the `bag` module rather than
+  `bag.count_known`, `bag.count_true`, and `bag.count_if`, and over the
+  fiber `bag.first_by` and `bag.last_by`, the value at either end of an
+  order) are const bindings in the `bag` module rather than
   builtins, so they are imported
   (ADR 0031, `12-modules-and-imports.md`).  The descriptive statistics
   (`stats.mean`, `stats.var_samp`, `stats.median`, `stats.corr`, and

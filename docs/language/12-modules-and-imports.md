@@ -170,7 +170,11 @@ builtin there is no reason to keep so many *names* in the language, so
 bundled `bag` module, `count` became the `#` operator, and the freed names
 returned to users.  `bag.count_known` later joined them as the count of
 present values (ADR 0052), and `bag.count_true` and `bag.count_if p` as
-the counts of true values and of values satisfying a predicate.  The ordered siblings live in the bundled
+the counts of true values and of values satisfying a predicate.
+`bag.first_by` and `bag.last_by` are the two members over `fold_by`
+rather than `fold` (ADR 0080): the value at the first and at the last
+row of the fiber by an order, which is also the value at the minimum
+and at the maximum of that order.  The ordered siblings live in the bundled
 `series` module, in the same way and for the same reason: `cumsum`, `running_min`,
 `running_max`, `first_value`, `last_value`, `lag`, `lead`, and `rank`, each
 a partial application of `scan` or `prescan` (ADR 0029's Stage 2 gates them,
@@ -192,7 +196,10 @@ gives the typing rules every member inherits.
 
 The scalar functions on numbers live in the bundled `math` module
 (`docs/decisions/0061-scalar-modules.md`): `abs`, `sqrt`, `exp`, `ln`,
-`div`, `mod`, `sign`, `close_abs`, and `close_rel`.  The first six are
+`div`, `mod`, `sign`, `close_abs`, and `close_rel`, beside `argmax` and
+`argmin`, which are not scalar but synonyms of `bag.last_by` and
+`bag.first_by` for readers who look for them by that name (ADR 0080;
+`math` imports `bag`, which imports nothing).  The first six are
 the toolchain's **primitives**, named `__abs` and so on, and in scope
 in `math`'s own source and nowhere else: not in a program's initial
 environment, and not in another module's.  A name starting with `__` is

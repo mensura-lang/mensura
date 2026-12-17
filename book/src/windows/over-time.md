@@ -203,14 +203,30 @@ put it first: with `.present = if r.setpoint is missing then 0 else 1` and
 level, taken_at)` keeps the highest setpoint, and a reading with none only
 when no reading of the machine has one.
 
-**A field of that row, or every tied row.**  To keep only a value of the
-row at the maximum, beside other aggregates of the bag, use `fold_by` at
-`` `:>` `` with the same order as its key:
-`` fold_by `:>` (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b `` is
-the time of the hottest reading
-([Folding in order](../transforming/views.md#folding-in-order-fold_by)),
-and `` `<:` `` keeps the first value instead, the one at the minimum.  To
-keep *every* row that ties for the maximum, give each row its place with
+**A field of that row.**  To keep only a value of the row at the maximum,
+beside other aggregates of the bag, use `bag.last_by` with the same order:
+`bag.last_by (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b` is the
+time of the hottest reading.  The first function says which value to
+keep, the second what to order by.  `bag.first_by` keeps the value at the
+first row instead, the one at the minimum, and with an order by time the
+two are simply the first and the last value:
+
+```mensura
+{{#include ../examples/value-at-extreme.mensura}}
+```
+
+`math.argmax` and `math.argmin` are the same two functions, `bag.last_by`
+and `bag.first_by`, under the names numeric code uses.  They give the
+value of the first function at that row, here a status, not a position
+or an index label as numpy's and pandas' `argmax` do; for the time of the
+hottest reading, ask for `r.taken_at`.  The order and its ties follow
+the rules above: an order that can tie, such as `(|r| r.temperature)`
+alone, is rejected until it ends in `taken_at`.  Both are `fold_by` at
+`` `:>` `` and `` `<:` ``
+([Folding in order](../transforming/views.md#folding-in-order-fold_by)).
+
+**Every tied row.**  To keep *every* row that ties for the maximum, give
+each row its place with
 [`map_ranked`](../transforming/views.md#places-in-an-order-map_ranked) at
 weight one: a row is at the maximum exactly when its `through` equals
 `#b`.  That needs no tie order, since tied rows get the same place.

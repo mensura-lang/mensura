@@ -59,3 +59,18 @@ larger one.  Nothing is relatively close to zero but zero, so combine the
 two with `or` when values can be near zero.  There is no default tolerance:
 how close counts as equal depends on the measurement.  Closeness is not
 transitive, so it cannot be a key or match rows in a `lookup`.
+
+## The value at the largest: `argmax`
+
+`math.argmax` and `math.argmin` are not functions on numbers but on a
+bag: they are `bag.last_by` and `bag.first_by` under the names numeric
+code uses:
+
+```mensura,ignore
+math.argmax (|r| r.status) (|r| (r.temperature, r.taken_at)) b
+```
+
+is the status of the hottest reading, the latest among equally hot ones.  Unlike numpy's and pandas' `argmax`, the result is the value of
+the first function at that row, not a position or an index label.  The
+order must have no ties, as for `last`; see
+[The row at the largest value](../windows/over-time.md#the-row-at-the-largest-value).
