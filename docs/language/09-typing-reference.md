@@ -1327,7 +1327,10 @@ construction because they sit in exclusive branches (section 9).  Tier A
 
 **`(a, b) |> union`** is the multiset union of two tables of the same schema at
 each key.  It is **total**: no precondition, always split-safe, associative and
-commutative (`bind_comm`, `bind_assoc`).  Content: unchanged.  Cardinality:
+commutative (`bind_comm`, `bind_assoc`).  Content: unchanged.  Totality: a
+column is optional where either input has it optional, since that input's
+rows keep their missing values; the order of the pair does not matter.
+Cardinality:
 binding inputs whose lineage is **disjoint** preserves `singletons`; binding
 **overlapping** inputs may push a key above one row, raising the bound to `bag`.
 Completeness: the union is complete over a key iff both inputs are.  Lineage:
@@ -1768,7 +1771,7 @@ the full key.
 | `lookup` | + right cols | pres. if right `singletons`, else `bag` | right **optional** | pres. left; against a `bag`, iff both sides whole | carried | A | `lookup_splitSafe` |
 | `lookup_total` | + right cols | pres. if right `singletons`, else `bag` | pres. | pres. left | carried | A | `lookupTotal_splitSafe` |
 | `split` | unchanged | unchanged | unchanged | unchanged | adds branches | A | `split_disjoint` |
-| `union` | unchanged | `singletons` if disjoint, else `bag` | pres. | iff both | unions tags; untagged if either is | A | `union_split` |
+| `union` | unchanged | `singletons` if disjoint, else `bag` | optional if either is | iff both | unions tags; untagged if either is | A | `union_split` |
 | `unpivot` | all attrs -> (name, value); missing cells drop | pres. | `value` total | establishes `exhaustive` | carried | A | `unpivotDrop_splitSafe` |
 | `pivot` | name leaves key, variants spread | demands `singletons` | per `exhaustive` | not consumed | dropped | B | `pivot_not_splitInvariant`, `pivot_total_of_exhaustive` |
 | `window` | `w` joins the key | pres.; each grading gains `w` | pres. | pres. | carried | A | `window_splitSafe`, `window_functional` |

@@ -183,6 +183,15 @@ impl Totality {
     pub fn narrow(&mut self, column: &str) {
         self.optional.remove(column);
     }
+
+    /// The totality of a merge of two tables' rows: a column is optional
+    /// where either side has it optional, since that side's rows keep their
+    /// missing values.
+    pub fn join(&self, other: &Totality) -> Totality {
+        Totality {
+            optional: self.optional.union(&other.optional).cloned().collect(),
+        }
+    }
 }
 
 /// Table-scoped completeness qualifier (`09` section 3.4): whether each key's
