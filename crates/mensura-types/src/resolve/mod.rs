@@ -1137,7 +1137,7 @@ mod tests {
             ),
             ("let x: int! { 1 }", &["takes no `!`"]),
             // A const expression has no failure either.
-            ("let x { invalid }", &["not a const expression"]),
+            ("let x { invalid \"never\" }", &["always invalid: never"]),
             ("let x { 1 !! 2 }", &["`!!`"]),
             // `id` is both the key field and a declared attribute.
             (

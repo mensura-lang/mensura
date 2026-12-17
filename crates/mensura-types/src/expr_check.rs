@@ -113,11 +113,20 @@ impl Eq for Facts {}
 
 /// The value of a closed expression, as the const evaluator computes it:
 /// a scalar [`ConstValue`] that is `Copy`.  A `real` is its magnitude in
-/// base units with its dimension.
+/// base units with its dimension.  A boolean folds too, and a value that
+/// is surely invalid is known with its reason (ADR 0079 decisions 2
+/// and 3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Known {
     Int(i64),
-    Real { magnitude: f64, dim: Dimension },
+    Real {
+        magnitude: f64,
+        dim: Dimension,
+    },
+    Bool(bool),
+    /// The failed value, with the reason it failed: an `invalid "msg"`'s
+    /// text or a built-in failure's.
+    Invalid(&'static str),
 }
 
 impl Known {
@@ -129,16 +138,38 @@ impl Known {
                 magnitude: *magnitude,
                 dim: *dim,
             }),
+            ConstValue::Bool(b) => Some(Known::Bool(*b)),
             _ => None,
         }
     }
 
-    fn to_const(self) -> ConstValue {
+    /// The constant a present known value is; `None` for a failed one.
+    fn to_const(self) -> Option<ConstValue> {
         match self {
-            Known::Int(n) => ConstValue::Int(n),
-            Known::Real { magnitude, dim } => ConstValue::Real { magnitude, dim },
+            Known::Int(n) => Some(ConstValue::Int(n)),
+            Known::Real { magnitude, dim } => Some(ConstValue::Real { magnitude, dim }),
+            Known::Bool(b) => Some(ConstValue::Bool(b)),
+            Known::Invalid(_) => None,
         }
     }
+}
+
+/// A reason as the `'static` text [`Known::Invalid`] carries.  Each
+/// distinct text is stored once for the life of the process, so a reason
+/// costs its bytes once however often it is folded.
+pub(crate) fn intern_reason(text: &str) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static REASONS: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
+    let mut set = REASONS
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = set.get(text) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    set.insert(leaked);
+    leaked
 }
 
 impl Facts {
@@ -176,6 +207,12 @@ impl Facts {
         let v = match k {
             Known::Int(n) => n as f64,
             Known::Real { magnitude, .. } => magnitude,
+            Known::Bool(_) | Known::Invalid(_) => {
+                return Facts {
+                    value: Some(k),
+                    ..Facts::NONE
+                };
+            }
         };
         Facts {
             value: Some(k),
@@ -1068,6 +1105,10 @@ pub struct Context {
     /// Whether the expression is inside a function body checked per call
     /// ([`TyClosure::shared`]), where a dead discharge is not an error.
     in_fn_body: bool,
+    /// Whether the expression is in the branch an `if` whose condition
+    /// folds does not take (ADR 0079 decision 4): still checked, but a
+    /// failure folding finds there is never reached.
+    dead: bool,
 }
 
 /// The evidence a scan's demands can be discharged against.
@@ -1226,6 +1267,7 @@ impl Context {
             scope: None,
             aliases: BTreeMap::new(),
             in_fn_body: false,
+            dead: false,
         }
     }
 
@@ -1247,6 +1289,7 @@ impl Context {
             scope: None,
             aliases: BTreeMap::new(),
             in_fn_body: false,
+            dead: false,
         }
     }
 
@@ -1261,6 +1304,7 @@ impl Context {
             scope: None,
             aliases: BTreeMap::new(),
             in_fn_body: false,
+            dead: false,
         }
     }
 
@@ -1351,6 +1395,7 @@ impl Context {
             // Where the lambda was written decides, not where it is
             // applied: a view's lambda handed to `bag.count_if` is checked.
             in_fn_body: closure.shared,
+            dead: self.dead,
         }
     }
 }
@@ -1914,11 +1959,14 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
             }),
         )),
         ExprKind::Str(_) => Ok(total(ColumnType::Text)),
-        ExprKind::Bool(_) => Ok(total(ColumnType::Bool)),
+        ExprKind::Bool(b) => Ok(with_facts(
+            total(ColumnType::Bool),
+            Facts::of_known(Known::Bool(*b)),
+        )),
         // ADR 0056 decision 9: the literal has no type of its own.  The
         // positions that supply one (a discharge's default, an `if` branch)
         // consume it before it gets here.
-        ExprKind::Marker(marker) => {
+        ExprKind::Marker(marker, _) => {
             let word = marker_word(*marker);
             Err(vec![TypeError::new(
                 format!(
@@ -1930,7 +1978,7 @@ pub fn type_expr(ctx: &Context, expr: &Expr) -> Result<Ty, Vec<TypeError>> {
         }
         ExprKind::Name(name) => type_name(ctx, name, expr.span),
         ExprKind::Member(base, field) => type_member(ctx, base, field),
-        ExprKind::Binary(op, lhs, rhs) => type_binary(ctx, *op, lhs, rhs),
+        ExprKind::Binary(op, lhs, rhs) => type_binary(ctx, *op, lhs, rhs, expr.span),
         ExprKind::Unary(op, operand) => type_unary(ctx, *op, operand),
         ExprKind::App(..) => apply_value(ctx, expr, None),
         ExprKind::Presence(base, _) => type_presence(ctx, base, expr.span),
@@ -2015,7 +2063,7 @@ fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>
 pub(crate) fn failure_origin(ctx: &Context, expr: &Expr) -> Span {
     // A bare `invalid` has no type by itself, so it is recognized by form.
     let may_fail = |e: &Expr| {
-        matches!(e.kind, ExprKind::Marker(Marker::Invalid))
+        matches!(e.kind, ExprKind::Marker(Marker::Invalid, _))
             || matches!(
                 type_expr(ctx, e),
                 Ok(Ty::Value { opt, .. } | Ty::Bag { opt, .. }) if opt.may_fail()
@@ -2297,7 +2345,19 @@ fn apply_closure(
         });
     }
     match apply_steps(ctx, name, closure.clone(), args, head_span) {
-        Ok(ty) => Ok(ty),
+        // A call whose value folding decides is invalid is an error at the
+        // argument that decided it (ADR 0079 decision 5).  Inside a function
+        // body the failed value is carried to the program's call instead.
+        Ok(ty) => match invalid_reason(&ty) {
+            Some(reason) if !ctx.in_fn_body && !ctx.dead => {
+                let span = surely_invalid_call_site(ctx, name, &closure, args, head_span);
+                Err(vec![TypeError::new(
+                    format!("`{name}` is always invalid here: {reason}"),
+                    span,
+                )])
+            }
+            _ => Ok(ty),
+        },
         Err(CallError::Plain(errs)) => Err(errs),
         // A call inside a module's body: the program's call reports it.
         Err(CallError::Body { errs, .. }) if ctx.scope.is_some() => Err(errs),
@@ -2314,6 +2374,55 @@ fn apply_closure(
             ));
             Err(errs)
         }
+    }
+}
+
+/// Where a call that is surely invalid is reported: at the argument whose
+/// value decides it, found by forgetting that argument's folded value and
+/// checking that the call then no longer folds to invalid; at the whole
+/// call when no single argument decides it, or several do.
+fn surely_invalid_call_site(
+    ctx: &Context,
+    name: &str,
+    closure: &Arc<TyClosure>,
+    args: &[&Expr],
+    head_span: Span,
+) -> Span {
+    let decides = |i: usize| {
+        let Ok(Ty::Value { domain, opt, facts }) = type_expr(ctx, args[i]) else {
+            return false;
+        };
+        if facts.value.is_none() {
+            return false;
+        }
+        let mut probe_ctx = ctx.clone();
+        let unknown = Ty::Value {
+            domain,
+            opt,
+            facts: Facts {
+                value: None,
+                ..facts
+            },
+        };
+        probe_ctx.names.insert(PROBE.to_string(), unknown);
+        let probe = Expr {
+            kind: ExprKind::Name(PROBE.to_string()),
+            span: args[i].span,
+        };
+        let mut probed = args.to_vec();
+        probed[i] = &probe;
+        matches!(
+            apply_steps(&probe_ctx, name, closure.clone(), &probed, head_span),
+            Ok(ty) if invalid_reason(&ty).is_none()
+        )
+    };
+    let deciding: Vec<usize> = (0..args.len()).filter(|&i| decides(i)).collect();
+    match deciding[..] {
+        [i] => args[i].span,
+        _ => Span::new(
+            head_span.start,
+            args.last().map_or(head_span.end, |a| a.span.end),
+        ),
     }
 }
 
@@ -4853,32 +4962,37 @@ fn type_cast(
     })
 }
 
-fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
+fn type_binary(
+    ctx: &Context,
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    span: Span,
+) -> Result<Ty, Vec<TypeError>> {
     match op {
         // `+`/`-` require *equal* numeric domains, dimension included
         // (ADR 0026), plus the three torsor rows of ADR 0036 decision 4.
         BinOp::Add | BinOp::Sub => type_add_sub(ctx, op, lhs, rhs),
         BinOp::Mul => type_mul(ctx, lhs, rhs),
-        BinOp::Div => type_div(ctx, lhs, rhs),
-        BinOp::Pow => type_pow(ctx, lhs, rhs),
+        BinOp::Div => type_div(ctx, lhs, rhs, span),
+        BinOp::Pow => type_pow(ctx, lhs, rhs, span),
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            let (_, opt) = match ordered_enum_vs_literal(ctx, lhs, rhs, "a comparison") {
-                Some(res) => res?,
-                None => matching_operands_with(
-                    ctx,
-                    lhs,
-                    rhs,
-                    ColumnType::is_orderable,
-                    "a comparison",
-                    ORDERABLE_VALUE,
-                    true,
-                )?,
+            let (opt, known) = match ordered_enum_vs_literal(ctx, lhs, rhs, "a comparison") {
+                Some(res) => (res?.1, None),
+                None => {
+                    let (_, opt, known) = matching_values(
+                        ctx,
+                        lhs,
+                        rhs,
+                        ColumnType::is_orderable,
+                        "a comparison",
+                        ORDERABLE_VALUE,
+                        true,
+                    )?;
+                    (opt, known)
+                }
             };
-            Ok(Ty::Value {
-                domain: ColumnType::Bool,
-                opt,
-                facts: Facts::NONE,
-            })
+            Ok(folded_bool(op, opt, known))
         }
         // `<<`/`>>` (binary minimum and maximum, ADR 0031 Decision 6) take
         // both operands of *one* orderable domain, dimension included, and
@@ -4931,24 +5045,50 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
         }
         BinOp::Coalesce => type_coalesce(ctx, lhs, rhs),
         BinOp::Recover => type_recover(ctx, lhs, rhs),
-        BinOp::Eq | BinOp::Ne => type_equality(ctx, lhs, rhs),
+        BinOp::Eq | BinOp::Ne => type_equality(ctx, op, lhs, rhs),
         BinOp::And | BinOp::Or => {
-            let (_, opt) = matching_operands(
+            let (_, opt, known) = matching_values(
                 ctx,
                 lhs,
                 rhs,
                 |d| *d == ColumnType::Bool,
                 "a boolean operator",
                 "a boolean",
+                false,
             )?;
-            Ok(Ty::Value {
-                domain: ColumnType::Bool,
-                opt,
-                facts: Facts::NONE,
-            })
+            Ok(folded_bool(op, opt, known))
         }
         BinOp::In => type_membership(ctx, lhs, rhs),
         BinOp::Pipe => apply_value(ctx, rhs, Some(lhs)),
+    }
+}
+
+/// A boolean operator's result: folded where both operands fold (ADR 0079
+/// decision 3), as a row computes it.  `and` and `or` are strict, so a
+/// known side never decides an unknown one, and a surely invalid operand
+/// makes the result surely invalid.
+fn folded_bool(op: BinOp, opt: Optionality, known: Option<KnownPair>) -> Ty {
+    let value = match known {
+        Some((Known::Invalid(reason), _) | (_, Known::Invalid(reason))) => {
+            let (opt, facts) = carried_invalid(reason);
+            return Ty::Value {
+                domain: ColumnType::Bool,
+                opt,
+                facts,
+            };
+        }
+        Some((Known::Bool(a), Known::Bool(b))) if op == BinOp::And => Some(a && b),
+        Some((Known::Bool(a), Known::Bool(b))) if op == BinOp::Or => Some(a || b),
+        Some((a, b)) => a
+            .to_const()
+            .zip(b.to_const())
+            .and_then(|(a, b)| crate::consts::fold_compare(op, &a, &b)),
+        None => None,
+    };
+    Ty::Value {
+        domain: ColumnType::Bool,
+        opt,
+        facts: value.map_or(Facts::NONE, |b| Facts::of_known(Known::Bool(b))),
     }
 }
 
@@ -5041,7 +5181,7 @@ fn discharge_operands(
 ) -> Result<(ColumnType, Optionality, ColumnType, Optionality), Vec<TypeError>> {
     let mut errs = Vec::new();
     let lt = collect_ty(type_expr(ctx, lhs), &mut errs);
-    if let ExprKind::Marker(marker) = rhs.kind {
+    if let ExprKind::Marker(marker, _) = rhs.kind {
         let Some(lt) = lt else {
             return Err(errs);
         };
@@ -5110,7 +5250,18 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
         one: false,
         value: None,
     };
-    let (opt, facts) = folded(op, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
+    let (opt, facts) = match folded(
+        ctx,
+        op,
+        lhs,
+        (lo, lf),
+        rhs,
+        (ro, rf),
+        Span::new(lhs.span.start, rhs.span.end),
+    ) {
+        Some(folded) => folded?,
+        None => (opt, facts),
+    };
     let lifted = |domain: ColumnType| Ok(Ty::Value { domain, opt, facts });
     let duration = Dimension::base("time")
         .expect("time is a base dimension")
@@ -5255,7 +5406,18 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         value: None,
     }
     .or_one(lf.one && rf.one);
-    let (opt, facts) = folded(BinOp::Mul, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
+    let (opt, facts) = match folded(
+        ctx,
+        BinOp::Mul,
+        lhs,
+        (lo, lf),
+        rhs,
+        (ro, rf),
+        Span::new(lhs.span.start, rhs.span.end),
+    ) {
+        Some(folded) => folded?,
+        None => (opt, facts),
+    };
     match (ld.dimension(), rd.dimension()) {
         (Some(a), Some(b)) => Ok(Ty::Value {
             domain: (a * b).applied(),
@@ -5295,7 +5457,7 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
 /// `Rounding.intCast_ne_zero` in `formal/Mensura/Expr/Sign.lean`); the
 /// result divides the dimensions, so a same-dimension ratio cancels to bare
 /// `real`.
-fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
+fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr, span: Span) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
     let ok = |d: &ColumnType| {
         matches!(
@@ -5325,7 +5487,10 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         value: None,
     }
     .or_one(lf.one && rf.one);
-    let (opt, facts) = folded(BinOp::Div, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
+    let (opt, facts) = match folded(ctx, BinOp::Div, lhs, (lo, lf), rhs, (ro, rf), span) {
+        Some(folded) => folded?,
+        None => (opt, facts),
+    };
     Ok(Ty::Value {
         domain: (a / b).applied(),
         opt,
@@ -5338,7 +5503,7 @@ fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
 /// on a dimensioned base the exponent must be an integer literal (optionally
 /// negated), because the result dimension is computed at compile time.
 /// `^ 0` cancels to bare `real`.
-fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
+fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr, span: Span) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
     let ld = operand_value(
         ctx,
@@ -5381,7 +5546,10 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
             Optionality::Total,
             Facts::of_known(Known::Int(i64::from(n))),
         );
-        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, exponent).unwrap_or((opt, facts));
+        let (opt, facts) = match folded(ctx, BinOp::Pow, lhs, (lo, lf), rhs, exponent, span) {
+            Some(folded) => folded?,
+            None => (opt, facts),
+        };
         return Ok(Ty::Value {
             domain: dim.pow(n).applied(),
             opt,
@@ -5405,7 +5573,10 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         // `int ^ int` keeps its rule: a negative exponent is an error.
         let fails = ld != ColumnType::Int && !(lf.nonneg && (lf.nonzero || nonneg_literal(rhs)));
         let opt = join_opt(lo, ro).join(Optionality::new(false, fails));
-        let (opt, facts) = folded(BinOp::Pow, lhs, (lo, lf), rhs, (ro, rf)).unwrap_or((opt, facts));
+        let (opt, facts) = match folded(ctx, BinOp::Pow, lhs, (lo, lf), rhs, (ro, rf), span) {
+            Some(folded) => folded?,
+            None => (opt, facts),
+        };
         Ok(Ty::Value {
             domain: ld,
             opt,
@@ -5425,23 +5596,90 @@ fn type_pow(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
 
 /// An operation on two closed operands has the facts of the value it
 /// folds to, and cannot fail where folding succeeds (ADR 0077 decision 3).
-/// `None` where an operand is not a total known value or folding fails;
-/// the operation is then typed by the rules of ADR 0056 decision 7.  The
-/// folding is the const evaluator's own, so the value is the one a row
-/// computes.
+/// Where the operation is undefined on those values, or an operand is
+/// already surely invalid, the result is the failed value (ADR 0079
+/// decision 5; see [`surely_invalid`]).  `None` where an operand is not a
+/// known value or folding does not apply; the operation is then typed by
+/// the rules of ADR 0056 decision 7.  The folding is the const
+/// evaluator's own, so the value is the one a row computes.
 fn folded(
+    ctx: &Context,
     op: BinOp,
     lhs: &Expr,
     (lo, lf): (Optionality, Facts),
     rhs: &Expr,
     (ro, rf): (Optionality, Facts),
-) -> Option<(Optionality, Facts)> {
-    if lo != Optionality::Total || ro != Optionality::Total {
-        return None;
+    span: Span,
+) -> Option<Result<(Optionality, Facts), Vec<TypeError>>> {
+    let (a, b) = (known_operand(lo, lf)?, known_operand(ro, rf)?);
+    let (a, b) = match (a, b) {
+        (Known::Invalid(reason), _) | (_, Known::Invalid(reason)) => {
+            return Some(Ok(carried_invalid(reason)));
+        }
+        (a, b) => (a.to_const()?, b.to_const()?),
+    };
+    match crate::consts::fold_binary(op, lhs, a, rhs, b)? {
+        crate::consts::Fold::Value(v) => Some(Ok((
+            Optionality::Total,
+            Facts::of_known(Known::of_const(&v)?),
+        ))),
+        crate::consts::Fold::Undefined(reason) => Some(surely_invalid(ctx, reason, span)),
     }
-    let (a, b) = (lf.value?.to_const(), rf.value?.to_const());
-    let v = crate::consts::fold_binary(op, lhs, a, rhs, b)?;
-    Some((Optionality::Total, Facts::of_known(Known::of_const(&v)?)))
+}
+
+/// The known value of an operand: a total value folding knows, or the
+/// failed value with its reason.
+fn known_operand(opt: Optionality, facts: Facts) -> Option<Known> {
+    match facts.value? {
+        k @ Known::Invalid(_) => Some(k),
+        k if opt == Optionality::Total => Some(k),
+        _ => None,
+    }
+}
+
+/// The markers and facts of a value known to be invalid for `reason`.
+fn carried_invalid(reason: &'static str) -> (Optionality, Facts) {
+    (
+        Optionality::Failing,
+        Facts::of_known(Known::Invalid(reason)),
+    )
+}
+
+/// The reason a value is surely invalid, if folding has decided it is.
+fn invalid_reason(ty: &Ty) -> Option<&'static str> {
+    match ty {
+        Ty::Value {
+            facts:
+                Facts {
+                    value: Some(Known::Invalid(reason)),
+                    ..
+                },
+            ..
+        } => Some(reason),
+        _ => None,
+    }
+}
+
+/// Folding has decided that the value at `span` is invalid for `reason`
+/// (ADR 0079 decision 5).  Written directly in a view, that is an error
+/// there.  Inside a function body checked per call, the failed value is
+/// carried to the call, which reports it at its argument; in the branch a
+/// folded condition does not take, it is never reached.
+fn surely_invalid(
+    ctx: &Context,
+    reason: &'static str,
+    span: Span,
+) -> Result<(Optionality, Facts), Vec<TypeError>> {
+    if ctx.dead {
+        Ok((Optionality::Failing, Facts::NONE))
+    } else if ctx.in_fn_body {
+        Ok(carried_invalid(reason))
+    } else {
+        Err(vec![TypeError::new(
+            format!("this value is always invalid: {reason}"),
+            span,
+        )])
+    }
 }
 
 /// Whether `e` is a numeric literal that is not negative.
@@ -5575,17 +5813,35 @@ fn matching_operands_with(
     expected: &str,
     adapt: bool,
 ) -> Result<(ColumnType, Optionality), Vec<TypeError>> {
+    matching_values(ctx, lhs, rhs, ok, label, expected, adapt).map(|(d, o, _)| (d, o))
+}
+
+/// The values two operands fold to.
+type KnownPair = (Known, Known);
+
+/// [`matching_operands_with`], with the value both operands fold to when
+/// they do: each a total known value, or one surely invalid.
+fn matching_values(
+    ctx: &Context,
+    lhs: &Expr,
+    rhs: &Expr,
+    ok: fn(&ColumnType) -> bool,
+    label: &str,
+    expected: &str,
+    adapt: bool,
+) -> Result<(ColumnType, Optionality, Option<KnownPair>), Vec<TypeError>> {
     let mut errs = Vec::new();
-    let ld = operand_domain(ctx, lhs, ok, label, expected, &mut errs);
-    let rd = operand_domain(ctx, rhs, ok, label, expected, &mut errs);
-    let (Some((mut ld, lo)), Some((mut rd, ro))) = (ld, rd) else {
+    let ld = operand_value(ctx, lhs, ok, label, expected, &mut errs);
+    let rd = operand_value(ctx, rhs, ok, label, expected, &mut errs);
+    let (Some((mut ld, lo, lf)), Some((mut rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
     if adapt {
         adapt_operand_literal(lhs, &mut ld, rhs, &mut rd);
     }
     if ld == rd {
-        Ok((ld, join_opt(lo, ro)))
+        let known = known_operand(lo, lf).zip(known_operand(ro, rf));
+        Ok((ld, join_opt(lo, ro), known))
     } else {
         // Two enums are both "enum" by domain name; name the declarations
         // so a comparison across two enum types says which two.
@@ -5629,18 +5885,8 @@ fn temporal_hint(a: &ColumnType, b: &ColumnType) -> &'static str {
 const ORDERABLE_VALUE: &str =
     "an orderable value (int, real, date, datetime, instant, or an ordered enum)";
 
-fn operand_domain(
-    ctx: &Context,
-    operand: &Expr,
-    ok: fn(&ColumnType) -> bool,
-    label: &str,
-    expected: &str,
-    errs: &mut Vec<TypeError>,
-) -> Option<(ColumnType, Optionality)> {
-    operand_value(ctx, operand, ok, label, expected, errs).map(|(d, o, _)| (d, o))
-}
-
-/// [`operand_domain`], with the operand's sign facts (ADR 0056 decision 7).
+/// An operand's domain and markers, with its sign facts (ADR 0056
+/// decision 7).
 fn operand_value(
     ctx: &Context,
     operand: &Expr,
@@ -5788,16 +6034,19 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
             match d {
                 Some((domain, opt, facts)) if errs.is_empty() => {
                     // A negated constant folds (ADR 0077 decision 3).
-                    let known = facts
-                        .value
-                        .filter(|_| opt == Optionality::Total)
-                        .and_then(|k| crate::consts::fold_neg(k.to_const()))
-                        .and_then(|v| Known::of_const(&v));
-                    Ok(Ty::Value {
-                        domain,
-                        opt,
-                        facts: known.map_or(Facts::NONE, Facts::of_known),
-                    })
+                    let (opt, facts) = match known_operand(opt, facts) {
+                        // A failure is carried (ADR 0079).
+                        Some(Known::Invalid(reason)) => carried_invalid(reason),
+                        known => (
+                            opt,
+                            known
+                                .and_then(Known::to_const)
+                                .and_then(crate::consts::fold_neg)
+                                .and_then(|v| Known::of_const(&v))
+                                .map_or(Facts::NONE, Facts::of_known),
+                        ),
+                    };
+                    Ok(Ty::Value { domain, opt, facts })
                 }
                 _ => Err(errs),
             }
@@ -5806,7 +6055,7 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
         // negation of an absent boolean is absent.
         UnOp::Not => {
             let mut errs = Vec::new();
-            let d = operand_domain(
+            let d = operand_value(
                 ctx,
                 operand,
                 |d| *d == ColumnType::Bool,
@@ -5815,11 +6064,15 @@ fn type_unary(ctx: &Context, op: UnOp, operand: &Expr) -> Result<Ty, Vec<TypeErr
                 &mut errs,
             );
             match d {
-                Some((domain, opt)) if errs.is_empty() => Ok(Ty::Value {
-                    domain,
-                    opt,
-                    facts: Facts::NONE,
-                }),
+                // A known boolean negates (ADR 0079 decision 3).
+                Some((domain, opt, facts)) if errs.is_empty() => {
+                    let (opt, facts) = match known_operand(opt, facts) {
+                        Some(Known::Invalid(reason)) => carried_invalid(reason),
+                        Some(Known::Bool(b)) => (opt, Facts::of_known(Known::Bool(!b))),
+                        _ => (opt, Facts::NONE),
+                    };
+                    Ok(Ty::Value { domain, opt, facts })
+                }
                 _ => Err(errs),
             }
         }
@@ -5962,7 +6215,7 @@ fn stats_import_suffix(ctx: &Context) -> &'static str {
 /// exception of section 5.7.  Optional operands lift (ADR 0039): the
 /// comparison is then an optional boolean, absent when either side is,
 /// never a three-valued "missing equals missing".
-fn type_equality(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
+fn type_equality(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
     let lt = collect_ty(type_expr(ctx, lhs), &mut errs);
     let rt = collect_ty(type_expr(ctx, rhs), &mut errs);
@@ -5983,11 +6236,8 @@ fn type_equality(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
         return Err(errs);
     };
     if ld == rd {
-        Ok(Ty::Value {
-            domain: ColumnType::Bool,
-            opt: join_opt(lo, ro),
-            facts: Facts::NONE,
-        })
+        let known = known_operand(lo, facts_of(&lt)).zip(known_operand(ro, facts_of(&rt)));
+        Ok(folded_bool(op, join_opt(lo, ro), known))
     } else {
         Err(vec![TypeError::new(
             format!(
@@ -6194,26 +6444,41 @@ fn type_if(
     els: &Expr,
     span: Span,
 ) -> Result<Ty, Vec<TypeError>> {
-    let mut errs = require_bool(ctx, cond, "an `if` condition");
+    let (mut errs, decided) = require_bool(ctx, cond, "an `if` condition");
     // Each branch types under the facts its guard establishes (ADR 0059).
-    let then_ctx = ctx.narrowed(cond, true);
-    let els_ctx = ctx.narrowed(cond, false);
-    let then_ctx = then_ctx.as_ref().unwrap_or(ctx);
-    let els_ctx = els_ctx.as_ref().unwrap_or(ctx);
+    // Where the condition folds, the branch not taken is still checked,
+    // but nothing folded there is ever reached (ADR 0079 decision 4).
+    let then_narrowed = ctx.narrowed(cond, true);
+    let els_narrowed = ctx.narrowed(cond, false);
+    let then_ctx = branch_ctx(ctx, &then_narrowed, decided == Some(false));
+    let els_ctx = branch_ctx(ctx, &els_narrowed, decided == Some(true));
+    let (then_ctx, els_ctx) = (then_ctx.as_ref(), els_ctx.as_ref());
     // A literal `missing` or `invalid` branch takes the other branch's
     // type (ADR 0056 decision 9).
     let literal = match (&then.kind, &els.kind) {
-        (ExprKind::Marker(_), ExprKind::Marker(_)) => None,
-        (ExprKind::Marker(m), _) => Some((*m, els, els_ctx, then)),
-        (_, ExprKind::Marker(m)) => Some((*m, then, then_ctx, els)),
+        (ExprKind::Marker(..), ExprKind::Marker(..)) => None,
+        (ExprKind::Marker(m, reason), _) => Some((*m, reason, els, els_ctx, then, true)),
+        (_, ExprKind::Marker(m, reason)) => Some((*m, reason, then, then_ctx, els, false)),
         _ => None,
     };
-    if let Some((marker, typed, typed_ctx, lit)) = literal {
+    if let Some((marker, reason, typed, typed_ctx, lit, lit_is_then)) = literal {
         let ty = collect_ty(type_expr(typed_ctx, typed), &mut errs);
         let Some(ty) = ty.filter(|_| errs.is_empty()) else {
             return Err(errs);
         };
         return match ty {
+            // The literal's branch is taken: the value is that literal.
+            Ty::Value { domain, .. } if decided == Some(lit_is_then) => {
+                let (opt, facts) = match (marker, reason) {
+                    (Marker::Invalid, Some(reason)) => {
+                        surely_invalid(ctx, intern_reason(reason), cond.span)?
+                    }
+                    _ => (marker_opt(marker), Facts::NONE),
+                };
+                Ok(Ty::Value { domain, opt, facts })
+            }
+            // The other branch is taken: the value is that branch's.
+            ty @ Ty::Value { .. } if decided.is_some() => Ok(ty),
             Ty::Value { domain, opt, .. } => Ok(Ty::Value {
                 domain,
                 opt: opt.join(marker_opt(marker)),
@@ -6247,7 +6512,54 @@ fn type_if(
         let other = dt.clone();
         adapt_result_literal(ctx, els, de, &other)?;
     }
-    unify_branches(&then_ty, &els_ty, span)
+    let merged = unify_branches(&then_ty, &els_ty, span)?;
+    match decided {
+        // The `if` has the type of the branch it takes (ADR 0079
+        // decision 4): its markers, and its value where that folds.
+        Some(truth) => Ok(taken_branch(if truth { then_ty } else { els_ty })),
+        None => Ok(merged),
+    }
+}
+
+/// The context of one branch of an `if`: narrowed by its guard where that
+/// establishes something, and marked dead where a folded condition does
+/// not take it.
+fn branch_ctx<'a>(
+    ctx: &'a Context,
+    narrowed: &'a Option<Context>,
+    dead: bool,
+) -> std::borrow::Cow<'a, Context> {
+    use std::borrow::Cow;
+    let base = narrowed.as_ref().unwrap_or(ctx);
+    if dead {
+        let mut owned = base.clone();
+        owned.dead = true;
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(base)
+    }
+}
+
+/// The type of the branch a folded condition takes, its known value read
+/// at the merged domain: an integer literal beside a `real` branch has
+/// been read as `real` (ADR 0074), and so is its value.
+fn taken_branch(ty: Ty) -> Ty {
+    match ty {
+        Ty::Value {
+            domain,
+            opt,
+            mut facts,
+        } => {
+            if let (Some(Known::Int(n)), true) = (facts.value, domain != ColumnType::Int) {
+                facts.value = (domain == ColumnType::Real).then_some(Known::Real {
+                    magnitude: n as f64,
+                    dim: Dimension::DIMENSIONLESS,
+                });
+            }
+            Ty::Value { domain, opt, facts }
+        }
+        other => other,
+    }
 }
 
 /// Unify the two branch types of a conditional. Two values of the same domain
@@ -6304,15 +6616,22 @@ fn describe_ty(ty: &Ty) -> String {
 /// Require `operand` to be a *total* boolean: the branching boundary of
 /// ADR 0039 decision 3.  Absence may flow through values, never past a
 /// decision unconsulted, so an optional boolean is rejected with the
-/// policy the author must state.
-fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
-    match type_expr(ctx, operand) {
+/// policy the author must state.  Also the value the operand folds to,
+/// if it does (ADR 0079 decision 3).
+fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> (Vec<TypeError>, Option<bool>) {
+    let errs = match type_expr(ctx, operand) {
         Err(errs) => errs,
         Ok(Ty::Value {
             domain: ColumnType::Bool,
             opt: Optionality::Total,
-            ..
-        }) => Vec::new(),
+            facts,
+        }) => {
+            let decided = match facts.value {
+                Some(Known::Bool(b)) => Some(b),
+                _ => None,
+            };
+            return (Vec::new(), decided);
+        }
         // ADR 0056 decision 5: a failure never passes a decision.
         Ok(Ty::Value {
             domain: ColumnType::Bool,
@@ -6340,7 +6659,8 @@ fn require_bool(ctx: &Context, operand: &Expr, what: &str) -> Vec<TypeError> {
             format!("{what} expects a boolean"),
             operand.span,
         )],
-    }
+    };
+    (errs, None)
 }
 
 pub(crate) fn domain_name(domain: &ColumnType) -> String {
@@ -7028,6 +7348,109 @@ mod tests {
                 assert!(!e.message.contains("__"), "`{src}`: {}", e.message);
             }
         }
+    }
+
+    // ADR 0079 decision 5: a value folding decides is invalid is an error
+    // with its reason, at the argument that decides a call, and at the
+    // condition or the failing operation written in a view.
+    #[test]
+    fn a_surely_invalid_value_is_reported_with_its_reason() {
+        for (ctx, src, needles, at) in [
+            (
+                bag_ctx(),
+                "stats.quantile 90.0 b.temperature",
+                &[
+                    "`stats.quantile` is always invalid here",
+                    "for the 90th percentile write 0.9",
+                ][..],
+                "90.0",
+            ),
+            (
+                bag_ctx(),
+                "stats.quantile_w 1.5 (|r| r.temperature) (|r| r.size) b",
+                &["`stats.quantile_w` is always invalid here", "a fraction"],
+                "1.5",
+            ),
+            (
+                row_ctx(),
+                "2.0 * (1.0 / 0)",
+                &["always invalid", "division by zero"],
+                "1.0 / 0",
+            ),
+            (
+                row_ctx(),
+                "0.0 ^ -1.0 + 1.0",
+                &["always invalid", "zero raised to a negative power"],
+                "0.0 ^ -1.0",
+            ),
+            (
+                row_ctx(),
+                "if 1 > 2 or not true then r.temperature else invalid \"never here\"",
+                &["always invalid: never here"],
+                "1 > 2 or not true",
+            ),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter()
+                    .any(|e| needles.iter().all(|n| e.message.contains(n))),
+                "{needles:?} not found for `{src}`: {errs:?}"
+            );
+            for e in &errs {
+                assert_eq!(e.span.slice(src), at, "`{src}`: {}", e.message);
+                assert!(!e.message.contains("__"), "`{src}`: {}", e.message);
+            }
+        }
+    }
+
+    // ADR 0079 decisions 3 and 4: a condition that folds selects its
+    // branch's type; the branch not taken is checked, but what it folds to
+    // is never reached.
+    #[test]
+    fn a_folded_condition_takes_its_branch() {
+        use ColumnType::Real;
+        let t = "r.temperature";
+        for (ctx, src, want) in [
+            (
+                bag_ctx(),
+                "stats.quantile 0.9 b.temperature".to_string(),
+                (Real, ""),
+            ),
+            (
+                bag_ctx(),
+                "stats.quantile (1.0 / cast[real] #b) b.temperature".to_string(),
+                (Real, "!"),
+            ),
+            (
+                row_ctx(),
+                format!("if 1 < 2 then {t} else invalid \"never\""),
+                (Real, ""),
+            ),
+            (
+                row_ctx(),
+                format!("if 1 > 2 then 1.0 / (2.0 - 2.0) else {t}"),
+                (Real, ""),
+            ),
+            (
+                row_ctx(),
+                format!("if 2 >= 1 and not false then 1.0 / {t} else 0.0"),
+                (Real, "!"),
+            ),
+            (
+                row_ctx(),
+                format!("if 2 == 1 then 1.0 / {t} else 0.0"),
+                (Real, ""),
+            ),
+            (
+                row_ctx(),
+                format!("if r.size > 0 then {t} else invalid \"negative\""),
+                (Real, "!"),
+            ),
+        ] {
+            assert_eq!(markers(&ctx, &src), want, "{src}");
+        }
+        // The branch not taken is still checked.
+        assert!(ty_of(&row_ctx(), "if 1 > 2 then r.nope else 1.0").is_err());
     }
 
     // ADR 0075 decision 3: an importer sees the exports only.
@@ -7941,13 +8364,13 @@ mod tests {
             (format!("{both} ?? 0"), (Int, "!")),
             (format!("({both} ?? 0) !! 0"), (Int, "")),
             (format!("({both} !! 0) ?? 0"), (Int, "")),
-            ("r.peak ?? invalid".to_string(), (Real, "!")),
+            ("r.peak ?? invalid \"unknown\"".to_string(), (Real, "!")),
             // Decision 4: the tests are total and do not narrow.
             (format!("({both}) is invalid"), (Bool, "")),
             (format!("({both}) is missing"), (Bool, "")),
             // Decision 9: a literal takes the other branch's type.
             (
-                "if r.size >= 0 then r.size else invalid".to_string(),
+                "if r.size >= 0 then r.size else invalid \"negative\"".to_string(),
                 (Int, "!"),
             ),
             (
@@ -7955,7 +8378,7 @@ mod tests {
                 (Real, "?"),
             ),
             (
-                "if r.flag then invalid else r.peak".to_string(),
+                "if r.flag then invalid \"flagged\" else r.peak".to_string(),
                 (Real, "?!"),
             ),
         ] {
@@ -7985,7 +8408,7 @@ mod tests {
             (&row, format!("{t} / cast[real] 3"), ""),
             (&row, format!("{t} / (2.0 * 3.0)"), ""),
             (&row, format!("{t} / (1e-200 * 1e-200)"), "!"),
-            (&row, "(0.0 - 4.0) ^ 0.5".to_string(), "!"),
+            (&row, format!("(0.0 - {t}) ^ 0.5"), "!"),
             (&row, format!("({t} / 2.0) / ({t} - {t})"), "!"),
             // A count and a `+` fold of positives are non-zero.
             (&bag, "1.0 / cast[real] #b".to_string(), ""),
@@ -8036,7 +8459,7 @@ mod tests {
             ("1.0 / (meter / second)", ""),
             ("1.0 / (2.0 * second)", ""),
             ("1.0 / (60.0 * second)", ""),
-            ("1.0 / (second - second)", "!"),
+            ("r.temperature / (second - second)", "!"),
             ("1.0 / (1.0 * second)", ""),
             ("(r.kelvin_reading - r.kelvin_reading) ^ -1", "!"),
             ("r.kelvin_reading ^ 2", ""),
@@ -8458,7 +8881,11 @@ mod tests {
             ),
             // Decision 3: the default has the left operand's type.
             (&row, format!("{failing} !! 0.0"), "same type"),
-            (&row, format!("{failing} !! invalid"), "discharges nothing"),
+            (
+                &row,
+                format!("{failing} !! invalid \"x\""),
+                "discharges nothing",
+            ),
             (&row, "r.peak ?? missing".to_string(), "discharges nothing"),
             // ADR 0077 decision 2: `and` is strict, so its right side
             // gets no fact from its left.
@@ -8502,17 +8929,17 @@ mod tests {
                 "`??` has nothing to remove",
             ),
             // Decision 9: a literal needs a position that types it.
-            (&row, "invalid".to_string(), "has no type here"),
+            (&row, "invalid \"x\"".to_string(), "has no type here"),
             (&row, "missing + 1".to_string(), "has no type here"),
-            (&row, "invalid !! 0".to_string(), "has no type here"),
+            (&row, "invalid \"x\" !! 0".to_string(), "has no type here"),
             (
                 &row,
-                "if r.flag then missing else invalid".to_string(),
+                "if r.flag then missing else invalid \"flagged\"".to_string(),
                 "has no type here",
             ),
             (
                 &row,
-                "if r.flag then invalid else r".to_string(),
+                "if r.flag then invalid \"flagged\" else r".to_string(),
                 "stands for a single value",
             ),
         ] {

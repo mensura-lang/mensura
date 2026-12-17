@@ -106,7 +106,7 @@ pub(crate) fn rewrite(e: &mut Expr, spans: &BTreeSet<SpanKey>) {
         ExprKind::Float(_)
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
-        | ExprKind::Marker(_)
+        | ExprKind::Marker(..)
         | ExprKind::Name(_)
         | ExprKind::Combiner(_)
         | ExprKind::TypeApp { .. } => {}

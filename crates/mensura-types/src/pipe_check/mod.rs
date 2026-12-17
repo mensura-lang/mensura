@@ -794,7 +794,8 @@ mod tests {
                 "is a deliberate choice",
             ),
             (
-                "readings |> flat_map |k, r| (.n = if r.flag then k.ts else invalid)".to_string(),
+                "readings |> flat_map |k, r| (.n = if r.flag then k.ts else invalid \"late\")"
+                    .to_string(),
                 "`n` may be invalid",
             ),
             (
@@ -812,7 +813,7 @@ mod tests {
             ),
             (
                 "readings |> lookup machines |_, r| \
-                 (.machine = if r.flag then r.machine else invalid)"
+                 (.machine = if r.flag then r.machine else invalid \"unknown\")"
                     .to_string(),
                 "a failure is no key",
             ),
@@ -839,7 +840,7 @@ mod tests {
                 "cast[",
             ),
             (
-                "readings |> flat_map |k, r| (.n = if r.flag then 0 else invalid)",
+                "readings |> flat_map |k, r| (.n = if r.flag then 0 else invalid \"flagged\")",
                 "invalid",
             ),
             (

@@ -58,8 +58,9 @@ pub(super) fn eval_scalar(scope: &Scope, expr: &Expr) -> Result<RtVal, EvalError
         ExprKind::Unary(op, operand) => eval_unary(scope, *op, operand),
         ExprKind::Binary(op, lhs, rhs) => eval_binary(scope, *op, lhs, rhs),
         // ADR 0056 decision 9.
-        ExprKind::Marker(Marker::Missing) => Ok(RtVal::V(Value::Missing)),
-        ExprKind::Marker(Marker::Invalid) => Ok(RtVal::V(Value::Invalid)),
+        ExprKind::Marker(Marker::Missing, _) => Ok(RtVal::V(Value::Missing)),
+        // A reason is compile-time only (ADR 0079 decision 6).
+        ExprKind::Marker(Marker::Invalid, _) => Ok(RtVal::V(Value::Invalid)),
         // Each test asks about one state (ADR 0056 decision 4): a failed
         // value is not missing, and a missing one is not invalid.
         ExprKind::Presence(base, presence) => {
@@ -759,13 +760,10 @@ fn rank_literal_against(lit: Value, other: &Value) -> Value {
 }
 
 /// Whether `x op y` has no real value: a zero divisor, zero to a negative
-/// power, or a negative base to a fractional power.
+/// power, or a negative base to a fractional power.  The checker folds
+/// with the same rule, so the two agree on what fails.
 fn undefined(op: BinOp, x: f64, y: f64) -> bool {
-    match op {
-        BinOp::Div => y == 0.0,
-        BinOp::Pow => (x == 0.0 && y < 0.0) || (x < 0.0 && y.fract() != 0.0),
-        _ => false,
-    }
+    mensura_types::undefined_reason(op, x, y).is_some()
 }
 
 /// A real result, which is always finite (issue #134): what IEEE would make

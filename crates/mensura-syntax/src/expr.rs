@@ -70,8 +70,10 @@ pub enum ExprKind {
     Str(String),
     /// A boolean literal: `true` / `false`.
     Bool(bool),
-    /// The literal `missing` or `invalid` (ADR 0056 decision 9).
-    Marker(Marker),
+    /// The literal `missing` or `invalid "reason"` (ADR 0056 decision 9).
+    /// The reason is the string literal an `invalid` requires (ADR 0079
+    /// decision 1), already unescaped; `missing` takes none.
+    Marker(Marker, Option<String>),
     /// A bare name resolved against the site's context: `machine`.
     Name(String),
     /// A backtick-quoted combiner: `` `+` ``, `` `<<` ``, `` `:>` `` (ADR 0031,
