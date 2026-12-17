@@ -595,7 +595,7 @@ checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
 
 [[package]]
 name = "mensura-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "mensura-deploy",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-deploy"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "mensura-serve",
  "serde",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-highlight"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "mensura-syntax",
  "mensura-types",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-lsp"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-mdbook"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "mensura-highlight",
  "serde_json",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-runtime"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "csv",
  "jiff",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-serve"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "mensura-runtime",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-syntax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "unicode-normalization",
  "unicode-properties",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "mensura-types"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "jiff-tzdb",
