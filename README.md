@@ -31,6 +31,19 @@ each operation, not in the surface syntax.
 - Stay a small, focused language whose power comes from its type system rather
   than from a large surface area.
 
+## Stability
+
+Until version 1.0, any release may change the language, the command-line
+interface, the serving configuration, and the deploy format without
+deprecation.  `CHANGELOG.md` records what each release changes.
+
+## Installing
+
+The toolchain image is published as `ghcr.io/mensura-lang/mensura`, tagged
+with each release version.  The book's installation page
+(`book/src/getting-started/installation.md`) shows how to run it and how to
+build from source.
+
 ## Building
 
 Install Rust via [rustup](https://rustup.rs):
@@ -39,7 +52,7 @@ Install Rust via [rustup](https://rustup.rs):
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Mensura requires Rust 1.85 or later (edition 2024).  After installation,
+Mensura requires Rust 1.89 or later (edition 2024).  After installation,
 reload your shell and use the `Makefile` targets:
 
 | Target | Command |
@@ -82,6 +95,12 @@ request that touches `formal/`.  The blueprint itself is documented in
 
 See `docs/language/00-overview.md` for what the language is and `ROADMAP.md`
 for the phased plan.
+
+## Citing
+
+If you use Mensura in your work, please cite it with the metadata in
+`CITATION.cff` (GitHub's "Cite this repository" button reads it).  Each
+release is archived on Zenodo with its own DOI.
 
 ## License
 
