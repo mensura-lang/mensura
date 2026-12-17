@@ -624,8 +624,7 @@ Two ways to discharge it:
 
 A key the checker can neither prove nor see claimed is an **error**, not a
 silent stable sort.  Tier 2 (lexicographic tuple keys) is still not
-expressible (proposed in
-`docs/decisions/0078-the-row-at-an-extreme.md`), and when it lands the grading lookup must extend to the tuple's
+expressible, and when it lands the grading lookup must extend to the tuple's
 whole component set, since a tuple can be injective when no single component
 is.  Where ties are genuinely unresolvable the arrangement is still a stable
 sort, so a claimed-but-false key gives a reproducible answer rather than a

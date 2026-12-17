@@ -128,7 +128,9 @@ still `assume { arranged }`, visible at the site.
   decision 7 as amended by ADR 0044.
 - **A field of that row** is `` fold_by `:>` f key b ``, and at the
   minimum `` fold_by `<:` f key b ``, inside `map_bags`, where it sits
-  beside the group's other aggregates.
+  beside the group's other aggregates.  This ADR names no binding for
+  it: first, last, and the value at the maximum and the minimum are one
+  library family over `fold_by`, to be named together (issue #208).
 - **Every tied row** is already expressible, with no tie demand:
   `map_ranked` gives each row `through`, and a row is at the maximum
   exactly when `through` equals `#b`, an `int` comparison.
@@ -186,7 +188,14 @@ After the second `demote`, `{machine_id, status}` is a grading, so
 determined.  `last n` alone would be rejected: two statuses can share a
 count.  The second claim is true by construction (the counts come from
 whole machine fibers), but no tracked fact carries it through the
-coarsening `demote` (ADR 0035).
+coarsening `demote` (ADR 0035).  Re-deriving completeness across such a
+round trip is a question about ADR 0035, outside this ADR (issue #206).
+
+The tie order must be orderable, so the mode of a `text` column or an
+unordered enum needs a tie order on another column, or the claim.  This
+limitation is accepted: `text` stays unordered on purpose (ADR 0014),
+and an ordered mode over text belongs to a future string type with
+explicit order semantics, not to an order imposed on `text`.
 
 Over a projected bag, the same reduction is a library binding.  The
 bundled `stats` module gains `mode`, the smallest of the most frequent
@@ -211,7 +220,10 @@ let mode {
 
 Its argument is a bag of any orderable, total domain (`int`, an ordered
 enum, `date`, a `real`), unlike the module's other bindings, which take
-`real`.  It inherits `map_ranked`'s completeness demand.
+`real`.  It inherits `map_ranked`'s completeness demand.  The smallest
+value is the documented convention, and no twin returns the largest:
+the table-level form chooses either through the direction of its tie
+component.
 
 ### 7.  Formal backing
 
@@ -290,20 +302,11 @@ today:
 6. **A fixed rule for missing values** (SQL's `NULLS FIRST`/`LAST`).
    Declined: it would be a default the writer did not state, and a
    leading component states it in one expression (decision 4).
-
-## Open questions
-
-1. **Sugar.**  Whether a library binds the field at an extreme (a
-   `fold_by` at `` `:>` ``), and under which name; ADR 0069 decision 6
-   left the same question for first and last values.
-2. **The mode of `text` and of unordered enums.**  A count works over
-   any key-eligible column, but the tie order needs an orderable one,
-   and `text` is not orderable (ADR 0014).  Such a mode is reachable
-   today only with the claim, until an order on `text` exists.
-3. **The largest of the most frequent values**, a dual for
-   `stats.mode`: whether it is a second binding or waits for a use.
-4. **Completeness through a promote, reduce, demote round trip.**  The
-   second claim in `usual_status` restates a fact the pipeline
-   guarantees.  Whether a reducing `map_bags` between a `promote` and
-   the `demote` that undoes it should re-derive completeness is a
-   question about ADR 0035, outside this ADR.
+7. **A name for the field at an extreme in this ADR.**  Declined:
+   naming it alone would fix one member of the first, last, maximum,
+   and minimum family before the others (issue #208).
+8. **An order on `text`** for the mode's tie order.  Declined: `text`
+   stays unordered on purpose; an ordered string type with explicit
+   semantics is the place for it.
+9. **A largest-value twin of `stats.mode`.**  Declined: a second
+   binding for a choice the table-level form already expresses.
