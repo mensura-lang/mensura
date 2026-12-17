@@ -23,6 +23,12 @@
 // - **Dimensions follow the function**: `abs` keeps one, `sqrt` halves one
 //   whose exponents are all even (the root of an area is a length), and
 //   `exp` and `ln` take dimensionless values only.
+//
+// `argmax` and `argmin` are the exception: reductions over a bag, kept here
+// as synonyms of `bag.last_by` and `bag.first_by` for readers who look for
+// them by that name (ADR 0080).  The conventions above do not apply to them.
+
+import bag
 
 // The absolute value of an `int`, a `real`, or a quantity.
 export let abs { __abs }
@@ -55,3 +61,12 @@ export let close_abs { |tol| |a| |b| abs (a - b) <= tol }
 // Nothing is relatively close to zero but zero; `close_abs t a b or
 // close_rel r a b` is Python's `isclose`.
 export let close_rel { |r| |a| |b| abs (a - b) <= r * (abs a >> abs b) }
+
+// The value of `f` at the row where the order `key` is largest, and where it
+// is smallest: `argmax f key b`, with the arguments of `bag.last_by`.  Not a
+// position or an index label, as in numpy and pandas, but the mapper's value
+// at that row.  Ties are broken by the trailing components of a
+// lexicographic key, `(|r| (r.level, r.seq))`, and a key that can tie is
+// rejected.
+export let argmax { bag.last_by }
+export let argmin { bag.first_by }

@@ -91,4 +91,4 @@ both rows.
 | 0077 | A comparison in an `if` gives its branch sign facts on a path; a closed expression has its value's facts; a dead `!!` or `??` is an error | Accepted; amends 0056, 0059; boolean folding and folded failures per 0079 |
 | 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044; field at an extreme per 0080 |
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
-| 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack; `math.argmax`/`argmin` are synonyms | Proposed; amends 0061, 0069 |
+| 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack; `math.argmax`/`argmin` are synonyms | Accepted; amends 0061, 0069 |

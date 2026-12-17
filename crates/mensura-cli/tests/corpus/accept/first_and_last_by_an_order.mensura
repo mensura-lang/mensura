@@ -1,0 +1,38 @@
+// Accepted: `bag.first_by` and `bag.last_by` are `fold_by` at keep-left and
+// keep-right, the value at the first and the last row of the arrangement.
+// The value at the maximum of an order is `last_by` with the measured value
+// leading a lexicographic key, and its tie order after it; `math.argmax` and
+// `math.argmin` are the same bindings under the names readers search for.
+//
+// `(|r| r.level)` alone as the order is rejected: two tags can share a
+// level.  Ending the order in `seq`, which the `demote` grades, makes it
+// tie-free with no claim.  `desc` is per component, so `.lowest` breaks a
+// tie toward the latest tag at the lowest level.
+import bag
+import math
+
+unit Tag {
+  sensor: text
+  seq: int
+}
+
+store tags {
+  unit { Tag }
+  attr {
+    label: text
+    level: real
+  }
+}
+
+view tag_summary {
+  tags |> demote seq
+       |> assume { complete }
+       |> map_bags |_, b| (
+    .opening = bag.first_by (|r| r.level) (|r| r.seq) b,
+    .closing = bag.last_by  (|r| r.level) (|r| r.seq) b,
+    .highest = bag.last_by  (|r| r.label) (|r| (r.level, r.seq)) b,
+    .lowest  = bag.first_by (|r| r.label) (|r| (r.level, desc r.seq)) b,
+    .peak_label   = math.argmax (|r| r.label) (|r| (r.level, r.seq)) b,
+    .trough_label = math.argmin (|r| r.label) (|r| (r.level, desc r.seq)) b
+  )
+}

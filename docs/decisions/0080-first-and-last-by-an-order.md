@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Resolves issue #208.  Names the library family that
+Accepted.  Resolves issue #208.  Names the library family that
 `0069-ordered-fold-and-unicode-join.md` (decision 6, Open question 2)
 and `0078-the-row-at-an-extreme.md` (decision 3) left unnamed: the
 first value and the last value of a field by an order, and the value at

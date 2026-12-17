@@ -579,20 +579,23 @@ mod tests {
         }
     }
 
-    /// The `bag` oracle (ADR 0031, Decision 8): each binding and the combiner
-    /// it folds with.  Editing `stdlib/bag.mensura` without editing this fails
-    /// the test in both directions, exactly as `si_oracle` does.
-    fn bag_oracle() -> Vec<(&'static str, &'static str)> {
+    /// The `bag` oracle (ADR 0031, Decision 8): each binding, the fold it
+    /// is (`fold`, or `fold_by` for the ordered pair of ADR 0080), and the
+    /// combiner it folds with.  Editing `stdlib/bag.mensura` without editing
+    /// this fails the test in both directions, exactly as `si_oracle` does.
+    fn bag_oracle() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
-            ("sum", "+"),
-            ("prod", "*"),
-            ("min", "<<"),
-            ("max", ">>"),
-            ("any", "or"),
-            ("all", "and"),
-            ("count_known", "+"),
-            ("count_true", "+"),
-            ("count_if", "+"),
+            ("sum", "fold", "+"),
+            ("prod", "fold", "*"),
+            ("min", "fold", "<<"),
+            ("max", "fold", ">>"),
+            ("any", "fold", "or"),
+            ("all", "fold", "and"),
+            ("count_known", "fold", "+"),
+            ("count_true", "fold", "+"),
+            ("count_if", "fold", "+"),
+            ("first_by", "fold_by", "<:"),
+            ("last_by", "fold_by", ":>"),
         ]
     }
 
@@ -603,13 +606,14 @@ mod tests {
             .as_ref()
             .expect("bag resolves cleanly");
         let oracle = bag_oracle();
-        for (name, combiner) in &oracle {
+        for (name, primitive, combiner) in &oracle {
             let value = env
                 .values
                 .get(*name)
                 .unwrap_or_else(|| panic!("bag has no binding `{name}`: stale oracle row"));
-            // Each binding is a partial `fold`, eta-expanded to a closure at
-            // const evaluation; the combiner is the backticked token inside.
+            // Each binding is a partial `fold` or `fold_by`, eta-expanded to
+            // a closure at const evaluation; the combiner is the backticked
+            // token inside.
             let ConstValue::Closure(c) = value else {
                 panic!("`{name}` is not a function binding");
             };
@@ -619,14 +623,14 @@ mod tests {
                 "`{name}` does not fold with `{combiner}`"
             );
             assert!(
-                rendered.contains("Name(\"fold\")"),
-                "`{name}` is not a `fold` (the ordered siblings live in \
-                 `series`)"
+                rendered.contains(&format!("Name(\"{primitive}\")")),
+                "`{name}` is not a `{primitive}` (the per-row siblings live \
+                 in `series`)"
             );
         }
         for name in env.values.keys() {
             assert!(
-                oracle.iter().any(|(n, _)| n == name),
+                oracle.iter().any(|(n, ..)| n == name),
                 "binding `{name}` has no oracle row: add it to `bag_oracle`"
             );
         }
@@ -822,6 +826,8 @@ mod tests {
             ("sign", 1),
             ("close_abs", 3),
             ("close_rel", 3),
+            ("argmax", 3),
+            ("argmin", 3),
         ];
         for (name, arity) in oracle {
             let Some(ConstValue::Closure(c)) = env.values.get(name) else {
@@ -834,6 +840,21 @@ mod tests {
             oracle.len(),
             "a binding has no oracle row"
         );
+        // The synonyms are `bag`'s bindings, not definitions of their own
+        // (ADR 0080): the value at the maximum is the last by the order.
+        let bag = bundled("bag").expect("bundled").as_ref().expect("resolves");
+        for (synonym, of) in [("argmax", "last_by"), ("argmin", "first_by")] {
+            let (ConstValue::Closure(a), ConstValue::Closure(b)) =
+                (&env.values[synonym], &bag.values[of])
+            else {
+                panic!("`{synonym}` and `bag.{of}` are functions");
+            };
+            assert_eq!(
+                format!("{:?}", a.body),
+                format!("{:?}", b.body),
+                "`math.{synonym}` is `bag.{of}`"
+            );
+        }
     }
 
     #[test]

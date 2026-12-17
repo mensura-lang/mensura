@@ -3051,6 +3051,12 @@ mod tests {
                 "fold_by `+` (|r| r.temperature) (|r| r.temperature) b",
                 "may have ties",
             ),
+            // The named partial applications inherit it (ADR 0080): the
+            // value at a maximum that can tie is not determined.
+            (
+                "bag.last_by (|r| r.ts) (|r| r.temperature) b",
+                "may have ties",
+            ),
             // A function combiner is `fold_by`'s alone.
             (
                 "fold (|acc| |x| acc) (|v| v) b.temperature",
