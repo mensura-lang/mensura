@@ -2,11 +2,11 @@
 
 use mensura_syntax::{Expr, Span};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, type_expr};
+use crate::expr_check::{Context, Optionality, Ty, TypeError, domain_name, type_expr};
 use crate::model::ColumnType;
 use crate::table::{
-    Arranged, Cardinality, Completeness, Exhaustive, Functional, Lineage, Qualifiers, Rectangles,
-    Reductions, TableType, Windows,
+    Arranged, Cardinality, Completeness, Content, Exhaustive, Functional, Lineage, Qualifiers,
+    Rectangles, Reductions, TableType, Windows,
 };
 
 use super::{PipeTy, Sources, error, expect_table, lambda_params, split_id};
@@ -66,7 +66,10 @@ pub(super) fn op_union(
     };
     if !a.content.same_columns(&b.content) {
         return Err(error(
-            "`union` requires both tables to have the same schema",
+            format!(
+                "`union` requires both tables to have the same schema: {}",
+                first_difference(&a.content, &b.content)
+            ),
             span,
         ));
     }
@@ -114,6 +117,60 @@ pub(super) fn op_union(
             reach: a.qualifiers.reach,
         },
     }))
+}
+
+/// The first way two contents differ, key columns first, then attributes,
+/// each by name: a column on one side only, a column that is a key on one
+/// side and an attribute on the other, or a column whose domain differs.
+fn first_difference(a: &Content, b: &Content) -> String {
+    let find = |c: &Content, name: &str| -> Option<(bool, ColumnType)> {
+        c.key
+            .iter()
+            .map(|col| (true, col))
+            .chain(c.columns.iter().map(|col| (false, col)))
+            .find(|(_, col)| col.name == name)
+            .map(|(is_key, col)| (is_key, col.domain.clone()))
+    };
+    let mut names: Vec<(bool, &str)> = Vec::new();
+    for c in [a, b] {
+        names.extend(c.key.iter().map(|col| (false, col.name.as_str())));
+        names.extend(c.columns.iter().map(|col| (true, col.name.as_str())));
+    }
+    names.sort();
+    names.dedup();
+    let role = |is_key: bool| {
+        if is_key {
+            "a key column"
+        } else {
+            "an attribute"
+        }
+    };
+    for (_, name) in names {
+        match (find(a, name), find(b, name)) {
+            (Some((ka, _)), None) => {
+                return format!("`{name}` is {} of the first table only", role(ka));
+            }
+            (None, Some((kb, _))) => {
+                return format!("`{name}` is {} of the second table only", role(kb));
+            }
+            (Some((ka, _)), Some((kb, _))) if ka != kb => {
+                return format!(
+                    "`{name}` is {} of the first table but {} of the second",
+                    role(ka),
+                    role(kb)
+                );
+            }
+            (Some((_, da)), Some((_, db))) if da != db => {
+                return format!(
+                    "`{name}` is {} in the first table but {} in the second",
+                    domain_name(&da),
+                    domain_name(&db)
+                );
+            }
+            _ => {}
+        }
+    }
+    "their columns differ".to_string()
 }
 
 /// One side of a `split`: the same table under a branch lineage, with the

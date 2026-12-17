@@ -1148,6 +1148,10 @@ pub struct FiberFacts {
     /// The columns an order may end in: orderable and total (a failure is
     /// never a column).
     pub orderable: BTreeSet<String>,
+    /// The keyless `store` the table reads whole, if it does, so a missing
+    /// completeness is best fixed at its declaration.  Set by the caller,
+    /// which knows the sources.
+    pub keyless_store: Option<String>,
 }
 
 impl FiberFacts {
@@ -1171,6 +1175,7 @@ impl FiberFacts {
                 .filter(|c| c.domain.is_orderable() && table.qualifiers.totality.is_total(&c.name))
                 .map(|c| c.name.clone())
                 .collect(),
+            keyless_store: None,
         }
     }
 
@@ -1290,6 +1295,14 @@ impl Context {
             aliases: BTreeMap::new(),
             in_fn_body: false,
             dead: false,
+        }
+    }
+
+    /// Mark the fiber in scope as a keyless `store`'s, for the
+    /// completeness remedy.
+    pub(crate) fn mark_keyless_store(&mut self, store: Option<String>) {
+        if let Some(facts) = &mut self.fiber_facts {
+            facts.keyless_store = store;
         }
     }
 
@@ -2101,9 +2114,9 @@ fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<Type
     // the same failure the same way, so `b.nope` and `r.nope` read alike.
     let fields = match type_expr(ctx, base)? {
         Ty::Record(fields) | Ty::Rows(fields) => fields,
-        _ => {
+        ty => {
             return Err(vec![TypeError::new(
-                "member access on a non-record value",
+                non_record_member(base, &field.name, &ty),
                 field.span,
             )]);
         }
@@ -2126,6 +2139,117 @@ fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<Type
             field.span,
         )]),
     }
+}
+
+/// `x.f` where `x` is not a record: a value has no methods, so name the
+/// bundled function `f` most likely meant, applied as `module.f x`.
+fn non_record_member(base: &Expr, field: &str, ty: &Ty) -> String {
+    let shown = path_text(base);
+    let what = match &shown {
+        Some(p) => format!("`{p}` is {}", describe_ty(ty)),
+        None => format!("this is {}", describe_ty(ty)),
+    };
+    let arg = shown.unwrap_or_else(|| "x".to_string());
+    let domain = match ty {
+        Ty::Value { domain, .. } => Some(domain),
+        _ => None,
+    };
+    let func = match domain {
+        Some(ColumnType::Text) => text_function(field).map(|f| ("unicode", f)),
+        Some(ColumnType::Date | ColumnType::Instant | ColumnType::DateTime) => {
+            calendar_function(field).map(|f| ("calendar", f))
+        }
+        _ => None,
+    };
+    match func {
+        Some((module, f)) => format!(
+            "member access on a non-record value: {what}, which has no members; \
+             apply a function to it instead, as in `{module}.{f} {arg}`"
+        ),
+        None => format!(
+            "member access on a non-record value: {what}, which has no members; \
+             a function is applied to a value (`module.f {arg}`), not accessed \
+             as its member"
+        ),
+    }
+}
+
+/// The hint for a function found where a value is expected, when it is a
+/// paired statistic given bag columns rather than mappers:
+/// `stats.corr b.x b.y` is a function still waiting for its bag.
+pub(crate) fn under_applied_hint(e: &Expr) -> String {
+    let mut args = Vec::new();
+    let mut head = e;
+    while let ExprKind::App(f, a) = &head.kind {
+        args.push(a.as_ref());
+        head = f;
+    }
+    args.reverse();
+    let ExprKind::Member(m, f) = &head.kind else {
+        return String::new();
+    };
+    if !matches!(&m.kind, ExprKind::Name(n) if n == "stats")
+        || !matches!(f.name.as_str(), "corr" | "cov_pop" | "cov_samp")
+    {
+        return String::new();
+    }
+    // `b.x b.y` names the columns and the bag; otherwise use placeholders.
+    let column = |a: Option<&&Expr>| match a.map(|a| &a.kind) {
+        Some(ExprKind::Member(b, c)) if let ExprKind::Name(b) = &b.kind => {
+            Some((b.clone(), c.name.clone()))
+        }
+        _ => None,
+    };
+    let (bag, x, y) = match (column(args.first()), column(args.get(1))) {
+        (Some((b, x)), Some((_, y))) => (b, x, y),
+        _ => ("b".to_string(), "x".to_string(), "y".to_string()),
+    };
+    format!(
+        "; `stats.{}` takes two mappers and a bag, as in \
+         `stats.{} (|r| r.{x}) (|r| r.{y}) {bag}`",
+        f.name, f.name
+    )
+}
+
+/// The source text of a name or a chain of members (`r.spent_on`), if the
+/// expression is one.
+fn path_text(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Member(base, f) => Some(format!("{}.{}", path_text(base)?, f.name)),
+        _ => None,
+    }
+}
+
+/// The `unicode` function a text method name means.
+fn text_function(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "lower" | "lowercase" | "to_lower" | "casefold" => "lower",
+        "upper" | "uppercase" | "to_upper" => "upper",
+        "trim" | "strip" | "lstrip" | "rstrip" | "trim_start" | "trim_end" => "trim",
+        "contains" | "includes" => "contains",
+        "starts_with" | "startswith" => "starts_with",
+        "ends_with" | "endswith" => "ends_with",
+        "len" | "length" | "size" | "code_points" => "code_points",
+        "byte_length" => "byte_length",
+        _ => return None,
+    })
+}
+
+/// The `calendar` function a date or time accessor name means.
+fn calendar_function(accessor: &str) -> Option<&'static str> {
+    Some(match accessor {
+        "year" => "year",
+        "month" => "month",
+        "day" => "day",
+        "hour" => "hour",
+        "minute" => "minute",
+        "second" => "second",
+        "weekday" | "dayofweek" | "day_of_week" => "weekday",
+        "day_of_year" | "dayofyear" => "day_of_year",
+        "date" => "date_of",
+        _ => return None,
+    })
 }
 
 /// Apply a value operation, whether the argument arrived from the left of a
@@ -3491,13 +3615,18 @@ fn require_combiner_domain(
             CombinerDomain::Any => unreachable!("`Any` always admits"),
         };
         // `bag.max` over an unordered enum: suggest `ordered` (ADR 0055).
+        // `bag.sum` over a `bool`: the count of the true values is a
+        // function of its own.
         let hint = match row.domain {
             CombinerDomain::Orderable => ordered_enum_hint(&domain),
+            CombinerDomain::Numeric if domain == ColumnType::Bool => {
+                "; to count the true values, use `bag.count_true`".to_string()
+            }
             _ => String::new(),
         };
         return Err(vec![TypeError::new(
             format!(
-                "`` `{}` `` folds {expected}, found {}{hint}",
+                "the combiner `{}` folds {expected}, found {}{hint}",
                 row.spelling,
                 domain_name(&domain)
             ),
@@ -3882,9 +4011,8 @@ fn require_whole_fiber(ctx: &Context, what: &str, span: Span) -> Result<(), Vec<
         Some(facts) if !facts.complete => Err(vec![TypeError::new(
             format!(
                 "{what} weighs each element against the whole bag, so it \
-                 needs completeness over the current key like any reducer; \
-                 establish it with `assume {{ complete }}` first, after any \
-                 `demote` (the fact does not survive a key coarsening)"
+                 needs completeness over the current key like any reducer; {}",
+                completeness_remedy(facts.keyless_store.as_deref())
             ),
             span,
         )]),
@@ -4010,15 +4138,33 @@ fn require_complete_fiber(
     Err(vec![TypeError::new(
         format!(
             // ADR 0037 decision 5.
-            "{what} at `` `{}` `` contains its reduction (every output row \
-             folds a prefix of the bag, and its last row is the fold itself), \
-             so it needs completeness over the current key like any reducer; \
-             establish it with `assume {{ complete }}` first, \
-             after any `demote` (the fact does not survive a key coarsening)",
-            row.spelling
+            "{what} at the combiner `{}` contains its reduction (every output \
+             row folds a prefix of the bag, and its last row is the fold \
+             itself), so it needs completeness over the current key like any \
+             reducer; {}",
+            row.spelling,
+            completeness_remedy(facts.keyless_store.as_deref())
         ),
         span,
     )])
+}
+
+/// How to establish the completeness a reducer demands.  Over a keyless
+/// `store` read whole, declaring it a `registry` makes the fact hold by
+/// mechanism (ADR 0076); elsewhere the claim is `assume { complete }`,
+/// after any `demote`, since a registry's fact does not survive a
+/// coarsening (ADR 0035).
+pub(crate) fn completeness_remedy(keyless_store: Option<&str>) -> String {
+    match keyless_store {
+        Some(store) => format!(
+            "`{store}` is a keyless `store`, so declare it a `registry` \
+             instead, which is complete by mechanism, or else establish \
+             completeness with `assume {{ complete }}` first"
+        ),
+        None => "establish it with `assume { complete }` first, after any \
+                 `demote` (the fact does not survive a key coarsening)"
+            .to_string(),
+    }
 }
 
 /// The columns a key lambda's components project (`|r| r.c`, possibly under
@@ -5185,7 +5331,7 @@ fn discharge_operands(
         let Some(lt) = lt else {
             return Err(errs);
         };
-        let (ld, lo) = as_value(&lt, what, lhs.span)?;
+        let (ld, lo) = discharged_value(&lt, what, lhs)?;
         if marker == discharged {
             return Err(vec![TypeError::new(
                 format!("{what} with this default discharges nothing"),
@@ -5198,7 +5344,7 @@ fn discharge_operands(
     let (Some(lt), Some(rt)) = (lt, rt) else {
         return Err(errs);
     };
-    let (ld, lo) = as_value(&lt, what, lhs.span)?;
+    let (ld, lo) = discharged_value(&lt, what, lhs)?;
     let (mut rd, ro) = as_value(&rt, what, rhs.span)?;
     adapt_result_literal(ctx, rhs, &mut rd, &ld)?;
     Ok((ld, lo, rd, ro))
@@ -6387,6 +6533,23 @@ fn ordered_enum_hint(domain: &ColumnType) -> String {
     }
 }
 
+/// [`as_value`] of the operand `e`, whose error says how to finish an
+/// under-applied statistic.
+fn discharged_value(
+    ty: &Ty,
+    what: &str,
+    e: &Expr,
+) -> Result<(ColumnType, Optionality), Vec<TypeError>> {
+    as_value(ty, what, e.span).map_err(|mut errs| {
+        if matches!(ty, Ty::Fn(_) | Ty::Builtin(_)) {
+            for err in &mut errs {
+                err.message.push_str(&under_applied_hint(e));
+            }
+        }
+        errs
+    })
+}
+
 /// The domain and optionality of `ty` as a single value, else a located
 /// error (the scalar rule, section 5.3, under ADR 0039's lifting: the
 /// cardinality axis is still hard, but an optional value is accepted and
@@ -7460,6 +7623,32 @@ mod tests {
         for (src, needle) in [
             ("stats.n b.temperature", "`n` is not exported by `stats`"),
             ("stats.meen b.temperature", "did you mean `mean`"),
+            // No close spelling: the nearest exports, a containing one first.
+            ("bag.argmax b.temperature", "nearest members are `max`"),
+            ("stats.percentile 0.5 b.temperature", "`quantile`"),
+        ] {
+            let errs = ty_of(&ctx, src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+
+    // A value has no methods: the diagnostic names the function to apply.
+    #[test]
+    fn a_method_style_call_points_to_the_function() {
+        for (ctx, src, needle) in [
+            (row_ctx(), "r.at.month", "`calendar.month r.at`"),
+            (row_ctx(), "r.started.hour", "`calendar.hour r.started`"),
+            (row_ctx(), "r.note.strip", "`unicode.trim r.note`"),
+            (row_ctx(), "r.temperature.round", "`module.f r.temperature`"),
+            (
+                bag_ctx(),
+                "stats.corr b.temperature b.size !! missing",
+                "`stats.corr (|r| r.temperature) (|r| r.size) b`",
+            ),
+            (bag_ctx(), "bag.sum b.flag", "`bag.count_true`"),
         ] {
             let errs = ty_of(&ctx, src).expect_err(src);
             assert!(

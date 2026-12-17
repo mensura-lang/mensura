@@ -157,6 +157,24 @@ impl Sources {
         self.bound.get(name)
     }
 
+    /// The keyless `store` whose rows `table` is, when it is keyless and
+    /// has exactly one, where `registry` is the better fix for a reducer's
+    /// missing completeness (ADR 0076).  A keyed source demoted to no key
+    /// is not one: a registry's fact would not survive the `demote`
+    /// (ADR 0035).
+    pub(crate) fn keyless_store(&self, table: &TableType) -> Option<String> {
+        let roots = &table.qualifiers.reach.row_roots;
+        let [root] = roots.iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let source = self.table(root)?;
+        (table.content.key.is_empty()
+            && source.content.key.is_empty()
+            && source.qualifiers.completeness == crate::table::Completeness::Incomplete
+            && source.qualifiers.reach.row_roots == *roots)
+            .then(|| root.clone())
+    }
+
     /// Whether `name` is a source table, so a partition may divide it.
     pub fn table(&self, name: &str) -> Option<&TableType> {
         match self.bound.get(name) {
@@ -333,7 +351,7 @@ fn dispatch_op(
         "assume" => op_assume(input, args, span),
         "window" => op_window(sources, input, args, span),
         "closed" => op_closed(input, args, span),
-        "last" => op_last(input, args, span),
+        "last" => op_last(sources, input, args, span),
         "dense" => op_dense(sources, input, args, span),
         other => {
             // TODO(ADR-0025): `map` is a deliberately vacant name. Give it a
@@ -905,6 +923,20 @@ mod tests {
                 "unknown column `machine`",
             ),
             ("readings |> union", "expects a pair"),
+            // A schema mismatch names its first difference.
+            (
+                "(readings, readings |> demote ts) |> union",
+                "`ts` is a key column of the first table but an attribute of the second",
+            ),
+            (
+                "(readings, readings |> flat_map |k, r| (.extra = 1, ...r)) |> union",
+                "`extra` is an attribute of the second table only",
+            ),
+            (
+                "(readings |> flat_map |k, r| (.x = r.machine), \
+                  readings |> flat_map |k, r| (.x = r.temperature)) |> union",
+                "`x` is text in the first table but real in the second",
+            ),
             ("readings |> demote bogus", "not a key column `bogus`"),
             (
                 "readings |> promote machine |> demote machine machine",
@@ -1712,6 +1744,68 @@ mod tests {
             (
                 "readings |> lookup_total stat |_, r| (.machine = r.machine)",
                 "`stat` has no key",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+    }
+
+    #[test]
+    fn a_reducer_over_a_keyless_store_suggests_a_registry() {
+        let batch = TableType::from_store(&Schema {
+            store: "batch".to_string(),
+            kind: StoreKind::Store,
+            unit: "Row".to_string(),
+            columns: vec![scol("x", ColumnType::Real, ColumnRole::Attr, false)],
+            cardinality: Cardinality::Bag,
+            foreign_keys: Vec::new(),
+            lateness: Vec::new(),
+            span: Span::new(0, 0),
+        });
+        let s = sample_sources().with("batch", batch);
+        let registry = "`batch` is a keyless `store`, so declare it a `registry`";
+        for (src, needle) in [
+            ("batch |> map_bags |_, b| (.m = bag.sum b.x)", registry),
+            (
+                "batch |> flat_map |_, r| (.x = r.x) |> map_bags |_, b| (.m = bag.sum b.x)",
+                registry,
+            ),
+            // A keyed source demoted to no key keeps the usual remedy.
+            (
+                "readings |> demote ts |> map_bags |_, b| (.m = bag.sum b.temperature)",
+                "after any `demote`",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+        let errs = pipe_ty(
+            &s,
+            "readings |> demote ts |> map_bags |_, b| (.m = bag.sum b.temperature)",
+        )
+        .expect_err("keyed");
+        assert!(errs.iter().all(|e| !e.message.contains("registry")));
+    }
+
+    #[test]
+    fn a_duplicate_lookup_column_names_its_table_and_cause() {
+        let s = sample_sources();
+        // `ts` left the key of `per_machine` with no reducer after it.
+        let per_machine =
+            table_of(pipe_ty(&s, "readings |> promote machine |> demote ts").expect("demoted"));
+        let s = s.with("per_machine", per_machine);
+        for (src, needle) in [
+            (
+                "readings |> lookup per_machine |_, r| (.machine = r.machine)",
+                "`per_machine` demotes `ts` without reducing its bags",
+            ),
+            (
+                "readings |> lookup per_machine |_, r| (.machine = r.machine)",
+                "would duplicate columns `temperature`, `taken_at`",
+            ),
+            (
+                "readings |> flat_map |_, r| (.vendor = r.machine, .machine = r.machine) \
+                 |> lookup machines |_, r| (.machine = r.machine)",
+                "the lookup into `machines` would duplicate column `vendor`",
             ),
         ] {
             assert_rejects(&s, src, needle);
