@@ -5,6 +5,7 @@
 //! for what a store is and `docs/toolkit/03-storage-backend.md` for how a
 //! `Schema` becomes a table.
 
+mod adapt;
 mod blocks;
 pub mod calendar;
 mod consts;

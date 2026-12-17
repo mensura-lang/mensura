@@ -875,7 +875,10 @@ mod tests {
             ("readings |> promote bogus", "unknown column `bogus`"),
             // `peak` is `real?`: optionality lifts (ADR 0039), the domain
             // rule still rejects.
-            ("readings |> flat_map |k, r| (.x = r.peak + 1)", "same type"),
+            (
+                "readings |> flat_map |k, r| (.x = r.peak + k.ts)",
+                "same type",
+            ),
             ("readings |> flat_map |k, r| ()", "infer the output"),
             ("readings |> flat_map |k, r| (.ts = 1)", "key column `ts`"),
             (

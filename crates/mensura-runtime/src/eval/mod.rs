@@ -2761,11 +2761,57 @@ mod tests {
             "stats.skew_samp b.len",
             &[("a", g1 * 56.0f64.sqrt() / 6.0), ("b", 0.0)],
         );
-        // An `int` column is converted first.
+        // An `int` column is converted, or read as `real` by `/`.
         assert_close(
             "stats.mean (map (|v| cast[real] v) b.n)",
             &[("a", 5.0), ("b", 3.0)],
         );
+    }
+
+    #[test]
+    fn an_int_read_as_real_evaluates_as_real() {
+        // ADR 0074: wherever the checker reads an `int` as `real`, the
+        // value is a `real` and `/` divides truly.
+        assert_close("stats.mean b.n", &[("a", 5.0), ("b", 3.0)]);
+        assert_close("stats.median b.n", &[("a", 4.5), ("b", 3.0)]);
+        assert_close(
+            "(fold `+` (|v| v) b.n + 1) / #b",
+            &[("a", 5.125), ("b", 3.2)],
+        );
+        assert_close("stats.mean b.x + 1 / 4", &[("a", 5.25), ("b", 3.25)]);
+        // Per row, at the first row, where `x` and `n` are 2.
+        let at_first = |expr: &str| -> Value {
+            let rows = eval_over(
+                SAMPLES,
+                &format!("view s {{ samples |> flat_map |k, r| (.v = {expr}) }}"),
+                &samples(),
+            );
+            rows[0].last().expect("a column").clone()
+        };
+        for (expr, want) in [
+            ("r.n / 4", Value::Real(0.5)),
+            ("r.x / r.n !! 0.0", Value::Real(1.0)),
+            ("r.x * 3 - 1", Value::Real(5.0)),
+            ("(if r.x > 1 then r.x else missing) ?? 0", Value::Real(2.0)),
+            ("(if r.x > 3 then r.x else missing) ?? 0", Value::Real(0.0)),
+            ("if r.x > 3 then r.x else -1", Value::Real(-1.0)),
+            ("if r.x > 3 then 7 else r.x", Value::Real(2.0)),
+            ("if r.x < 3 then 7 else r.x", Value::Real(7.0)),
+            ("cast[real] r.x", Value::Real(2.0)),
+            ("cast[int, round] r.n", Value::Int(2)),
+        ] {
+            assert_eq!(at_first(expr), want, "`{expr}`");
+        }
+        // A literal in the program's own function reads as `real` where
+        // that function is applied to one.
+        let rows = eval_over(
+            SAMPLES,
+            "let cap { |v| if v > 3.0 then 0 else v }\n\
+             view s { samples |> flat_map |k, r| (.v = cap r.x + 0.5) }",
+            &samples(),
+        );
+        assert_eq!(rows[0].last(), Some(&Value::Real(2.5)));
+        assert_eq!(rows[6].last(), Some(&Value::Real(0.5)));
     }
 
     #[test]

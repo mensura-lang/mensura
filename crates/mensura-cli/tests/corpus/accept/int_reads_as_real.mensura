@@ -1,0 +1,68 @@
+// Accepted: an `int` reads as `real` where nothing is lost (ADR 0074).  An
+// integer literal adapts beside a `real` in arithmetic, an ordering, a
+// discharge's default, and an `if` branch, and scales a dimensioned value;
+// `/` reads an `int` operand on either side; a cast to the operand's own
+// type is the identity; and `stats.mean` of an `int` bag typechecks.
+import si
+import stats
+
+unit Station {
+  id: text
+}
+
+store visits {
+  unit { Station }
+  attr* {
+    hits: int
+    total: int
+    rate: real
+    spare: real?
+    span: length[real]
+  }
+}
+
+let half { 1 / 2 }
+let scaled { 2.5 * 2 }
+
+view adapted {
+  visits
+    |> flat_map |k, r| (
+         .over = r.rate > 180,
+         .pct = r.rate * 100 - 1,
+         .shifted = 1 + r.rate,
+         .neg = r.rate * -1,
+         .filled = r.spare ?? 0,
+         .chosen = if r.rate > 0 then r.rate else 0,
+         .either = if r.hits > 0 then 1 else r.rate,
+         .doubled = 2 * r.span,
+         .consts = half + scaled
+       )
+}
+
+view divided {
+  visits
+    |> flat_map |k, r| (
+         .share = r.hits / r.total !! 0.0,
+         .per = r.rate / r.total !! 0.0,
+         .inverse = 1 / r.rate !! 0.0,
+         .quarter = r.hits / 4,
+         .stride = r.span / 2
+       )
+}
+
+view identity {
+  visits
+    |> flat_map |k, r| (
+         .rate = cast[real] r.rate,
+         .hits = cast[int] r.hits,
+         .floored = cast[int, floor] r.hits,
+         .exact = cast[int, exact] r.hits,
+         .spare = cast[real] r.spare ?? 0.0
+       )
+}
+
+view mean_hits {
+  visits
+    |> assume { complete }
+    |> map_bags |k, b| (.mean = stats.mean b.hits, .median = stats.median b.hits)
+}

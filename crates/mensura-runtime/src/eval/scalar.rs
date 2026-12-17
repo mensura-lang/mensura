@@ -728,6 +728,10 @@ pub(super) fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, EvalEr
             Some(ord) => Ok(ord),
             None => err("comparison with a NaN value"),
         },
+        // An integer literal beside a `real` reads as one (ADR 0074
+        // decision 1).
+        (Value::Int(x), Value::Real(_)) => compare(&Value::Real(*x as f64), b),
+        (Value::Real(_), Value::Int(y)) => compare(a, &Value::Real(*y as f64)),
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Instant(x), Value::Instant(y)) => Ok(x.cmp(y)),
         // Fixed-width too (ADR 0073), so the text order is the clock's.
@@ -792,12 +796,27 @@ fn op_symbol(op: BinOp) -> &'static str {
     }
 }
 
-/// Arithmetic on matching numeric domains (no coercion, ADR 0014); `/` is
-/// real-only and `^` on ints requires a non-negative exponent.  A result
-/// outside its type's range is unrepresentable (ADR 0060 decision 1).
+/// Arithmetic on matching numeric domains (ADR 0014); `^` on ints requires
+/// a non-negative exponent.  `/` is true division, reading an `int`
+/// operand as a `real`, and an integer literal beside a `real` reads as
+/// one (ADR 0074).  A result outside its type's range is unrepresentable
+/// (ADR 0060 decision 1).
 pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalError> {
+    let as_real = |v: Value| match v {
+        Value::Int(i) => Value::Real(i as f64),
+        v => v,
+    };
     match (a, b) {
         (v @ Value::Unrepresentable(_), _) | (_, v @ Value::Unrepresentable(_)) => Ok(v),
+        (a @ Value::Int(_), b @ (Value::Int(_) | Value::Real(_))) if op == BinOp::Div => {
+            arithmetic(op, as_real(a), as_real(b))
+        }
+        (a @ Value::Real(_), b @ Value::Int(_)) if op != BinOp::Pow => {
+            arithmetic(op, a, as_real(b))
+        }
+        (a @ Value::Int(_), b @ Value::Real(_)) if op != BinOp::Pow => {
+            arithmetic(op, as_real(a), b)
+        }
         (Value::Int(x), Value::Int(y)) => {
             let out = match op {
                 BinOp::Add => x.checked_add(y),
@@ -805,7 +824,7 @@ pub(super) fn arithmetic(op: BinOp, a: Value, b: Value) -> Result<Value, EvalErr
                 BinOp::Mul => x.checked_mul(y),
                 // `int ^ -n` has no `int` answer.
                 BinOp::Pow => u32::try_from(y).ok().and_then(|exp| x.checked_pow(exp)),
-                BinOp::Div => return internal("`/` on ints (it is real-only)"),
+                BinOp::Div => unreachable!("`/` reads its ints as reals above"),
                 _ => unreachable!(),
             };
             Ok(match out {

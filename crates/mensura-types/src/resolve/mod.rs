@@ -421,7 +421,8 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
     let ascription = |ty: &TypeExpr| -> Result<ColumnType, ResolveError> {
         resolve_type(ty, units, enums, dim_aliases)
     };
-    let (const_values, const_errors) = eval_const_bindings(const_decls, &modules, &ascription);
+    let (const_values, const_errors) =
+        eval_const_bindings(const_decls, &modules, &ascription, false);
     errors.extend(const_errors);
 
     // The ambient value environment every expression site sees: the
@@ -2376,6 +2377,39 @@ mod tests {
             errs.iter()
                 .any(|e| e.message.contains("cannot apply a value of type `int`"))
         );
+    }
+
+    // ADR 0074: a literal reads as `real` only where it is written, so a
+    // binding keeps its `int`, at const time too; and one literal cannot
+    // stand for both types in one view.
+    #[test]
+    fn a_bound_int_is_not_read_as_real() {
+        let stores = "unit Sensor { id: text }
+            store readings { unit { Sensor } attr { celsius: real  count: int } }\n";
+        for (src, needle) in [
+            (
+                "let limit { 80 }\n\
+                 view v { readings |> flat_map |k, r| (.hot = r.celsius > limit) }",
+                "same type",
+            ),
+            (
+                "view v { readings |> flat_map |k, r| \
+                 { let limit = 80; (.hot = r.celsius > limit) } }",
+                "same type",
+            ),
+            ("let k { 3 }\nlet bad { 2.5 * k }", "is not defined on"),
+            (
+                "let cap { |v| if v > 3 then 0 else v }\n\
+                 view v { readings |> flat_map |k, r| (.a = cap r.celsius, .b = cap r.count) }",
+                "at one use of its function and for an `int` at another",
+            ),
+        ] {
+            let errs = errors(&format!("{stores}{src}"));
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{src}: {errs:?}"
+            );
+        }
     }
 
     // ADR 0072: every `let` is read, and inside a lambda none rebinds a

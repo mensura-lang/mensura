@@ -3919,11 +3919,57 @@ fn type_cast(
                 span,
             );
         }
-        (ColumnType::Int, "int") | (ColumnType::Real, "real") => {
-            return err(
-                format!("the value is already {}; no cast is needed", tname.name),
-                span,
-            );
+        // A cast to the operand's own type is the identity (ADR 0074
+        // decision 4).  An integer is already whole, so every mode keeps
+        // it, but none can fail.
+        (ColumnType::Int, "int") => {
+            if let Some(m) = mode
+                && m.name != "exact"
+                && !ROUNDING_MODES.contains(&m.name.as_str())
+            {
+                return err(
+                    format!(
+                        "unknown mode `{}` for a cast to `int`; the valid modes are {}",
+                        m.name,
+                        valid_int_modes()
+                    ),
+                    m.span,
+                );
+            }
+            if fallible_target {
+                let fix = match mode {
+                    Some(m) => format!("cast[int, {}]", m.name),
+                    None => "cast[int]".to_string(),
+                };
+                return err(
+                    format!(
+                        "the value is already an `int`, so the cast cannot \
+                         fail and its target takes no `!`; write `{fix}`"
+                    ),
+                    target.span,
+                );
+            }
+            ColumnType::Int
+        }
+        (ColumnType::Real, "real") => {
+            if let Some(m) = mode {
+                return err(
+                    format!(
+                        "a cast to `real` takes no mode, found `{}`; write `cast[real]`",
+                        m.name
+                    ),
+                    m.span,
+                );
+            }
+            if fallible_target {
+                return err(
+                    "a cast to `real` cannot fail, so its target takes no `!`; \
+                     write `cast[real]`"
+                        .to_string(),
+                    target.span,
+                );
+            }
+            ColumnType::Real
         }
         (ColumnType::Int, "real") => {
             if let Some(m) = mode {
@@ -4012,8 +4058,8 @@ fn type_cast(
         }
     } else {
         // `cast[real]` is exact on the values it converts, so it keeps the
-        // sign (ADR 0056 decision 7).
-        let facts = if result_domain == ColumnType::Real {
+        // sign (ADR 0056 decision 7); the identity keeps every fact.
+        let facts = if result_domain == ColumnType::Real || result_domain == domain {
             arg_facts
         } else {
             Facts::NONE
@@ -4037,13 +4083,14 @@ fn type_binary(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, V
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let (_, opt) = match ordered_enum_vs_literal(ctx, lhs, rhs, "a comparison") {
                 Some(res) => res?,
-                None => matching_operands(
+                None => matching_operands_with(
                     ctx,
                     lhs,
                     rhs,
                     ColumnType::is_orderable,
                     "a comparison",
                     ORDERABLE_VALUE,
+                    true,
                 )?,
             };
             Ok(Ty::Value {
@@ -4136,9 +4183,10 @@ fn type_coalesce(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeEr
     if ld != rd {
         return Err(vec![TypeError::new(
             format!(
-                "`??` expects a default of the same type, found {} and {}",
+                "`??` expects a default of the same type, found {} and {}{}",
                 domain_name(&ld),
-                domain_name(&rd)
+                domain_name(&rd),
+                int_real_hint(&ld, &rd)
             ),
             rhs.span,
         )]);
@@ -4164,9 +4212,10 @@ fn type_recover(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeErr
     if ld != rd {
         return Err(vec![TypeError::new(
             format!(
-                "`!!` expects a default of the same type, found {} and {}",
+                "`!!` expects a default of the same type, found {} and {}{}",
                 domain_name(&ld),
-                domain_name(&rd)
+                domain_name(&rd),
+                int_real_hint(&ld, &rd)
             ),
             rhs.span,
         )]);
@@ -4213,7 +4262,8 @@ fn discharge_operands(
         return Err(errs);
     };
     let (ld, lo) = as_value(&lt, what, lhs.span)?;
-    let (rd, ro) = as_value(&rt, what, rhs.span)?;
+    let (mut rd, ro) = as_value(&rt, what, rhs.span)?;
+    adapt_result_literal(ctx, rhs, &mut rd, &ld)?;
     Ok((ld, lo, rd, ro))
 }
 
@@ -4248,9 +4298,10 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
     let mut errs = Vec::new();
     let ld = operand_value(ctx, lhs, |_| true, "arithmetic", "a value", &mut errs);
     let rd = operand_value(ctx, rhs, |_| true, "arithmetic", "a value", &mut errs);
-    let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
+    let (Some((mut ld, lo, lf)), Some((mut rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
+    adapt_operand_literal(lhs, &mut ld, rhs, &mut rd);
     // The result's optionality is the join of the operands' (ADR 0039):
     // absence flows through the torsor rows exactly as through the numeric
     // ones.
@@ -4358,9 +4409,10 @@ fn type_add_sub(ctx: &Context, op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<Ty, 
                 lifted(ld)
             } else {
                 reject(format!(
-                    "arithmetic expects operands of the same type, found {} and {}",
+                    "arithmetic expects operands of the same type, found {} and {}{}",
                     domain_name(&ld),
-                    domain_name(&rd)
+                    domain_name(&rd),
+                    int_real_hint(&ld, &rd)
                 ))
             }
         }
@@ -4389,9 +4441,10 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
         "a number",
         &mut errs,
     );
-    let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
+    let (Some((mut ld, lo, lf)), Some((mut rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
+    adapt_operand_literal(lhs, &mut ld, rhs, &mut rd);
     let opt = join_opt(lo, ro);
     // A square, or a product of non-negatives, is non-negative; non-zero
     // does not survive rounding, except in a product of ones, which is
@@ -4413,28 +4466,52 @@ fn type_mul(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>>
             opt,
             facts,
         }),
-        _ => Err(vec![TypeError::new(
-            format!(
-                "arithmetic expects operands of the same type, found {} and {}",
-                domain_name(&ld),
-                domain_name(&rd)
-            ),
-            lhs.span,
-        )]),
+        _ => {
+            // A count times a measurement converts the count (ADR 0074
+            // decision 3).
+            let hint = match (&ld, &rd) {
+                (ColumnType::Int, ColumnType::Quantity(_))
+                | (ColumnType::Quantity(_), ColumnType::Int) => {
+                    "; convert the `int` with `cast[real]`"
+                }
+                _ => int_real_hint(&ld, &rd),
+            };
+            Err(vec![TypeError::new(
+                format!(
+                    "arithmetic expects operands of the same type, found {} and {}{hint}",
+                    domain_name(&ld),
+                    domain_name(&rd)
+                ),
+                lhs.span,
+            )])
+        }
     }
 }
 
-/// `/` (ADR 0014, ADR 0026): `real`-backed operands only; the result divides
-/// the dimensions, so a same-dimension ratio cancels to bare `real`.
+/// `/` (ADR 0014, ADR 0026, ADR 0074 decision 2): true division, with a
+/// `real` result.  An `int` operand reads as a bare `real`, keeping its
+/// sign facts as `cast[real]` does (`Rounding.intCast_nonneg`,
+/// `Rounding.intCast_ne_zero` in `formal/Mensura/Expr/Sign.lean`); the
+/// result divides the dimensions, so a same-dimension ratio cancels to bare
+/// `real`.
 fn type_div(ctx: &Context, lhs: &Expr, rhs: &Expr) -> Result<Ty, Vec<TypeError>> {
     let mut errs = Vec::new();
-    let ok = |d: &ColumnType| matches!(d, ColumnType::Real | ColumnType::Quantity(_));
-    let ld = operand_value(ctx, lhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
-    let rd = operand_value(ctx, rhs, ok, "`/`", "a real (`/` is real only)", &mut errs);
+    let ok = |d: &ColumnType| {
+        matches!(
+            d,
+            ColumnType::Int | ColumnType::Real | ColumnType::Quantity(_)
+        )
+    };
+    let ld = operand_value(ctx, lhs, ok, "`/`", "a number", &mut errs);
+    let rd = operand_value(ctx, rhs, ok, "`/`", "a number", &mut errs);
     let (Some((ld, lo, lf)), Some((rd, ro, rf))) = (ld, rd) else {
         return Err(errs);
     };
-    let (Some(a), Some(b)) = (ld.dimension(), rd.dimension()) else {
+    let as_real = |d: ColumnType| match d {
+        ColumnType::Int => ColumnType::Real,
+        d => d,
+    };
+    let (Some(a), Some(b)) = (as_real(ld).dimension(), as_real(rd).dimension()) else {
         unreachable!("`/` operands are real-backed, so both carry a dimension");
     };
     // A divisor not known non-zero makes the quotient `real!`
@@ -4554,6 +4631,87 @@ fn int_literal(e: &Expr) -> Option<i64> {
     }
 }
 
+/// Whether a domain is `real`-backed: bare `real` or a dimensioned value.
+fn real_backed(domain: &ColumnType) -> bool {
+    matches!(domain, ColumnType::Real | ColumnType::Quantity(_))
+}
+
+/// The span of the integer literal `e` is, seeing through one negation.
+fn literal_span(e: &Expr) -> Option<Span> {
+    match &e.kind {
+        ExprKind::Int(_) => Some(e.span),
+        ExprKind::Unary(UnOp::Neg, inner) => match inner.kind {
+            ExprKind::Int(_) => Some(inner.span),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// An integer-literal operand beside a `real`-backed one reads as the bare
+/// `real` literal of its value (ADR 0074 decision 1); the dimension rules
+/// then apply to it as to `1.0`.  The evaluator computes such a mixed pair
+/// in `real` by itself.
+fn adapt_operand_literal(lhs: &Expr, ld: &mut ColumnType, rhs: &Expr, rd: &mut ColumnType) {
+    if *ld == ColumnType::Int && literal_span(lhs).is_some() && real_backed(rd) {
+        *ld = ColumnType::Real;
+    } else if *rd == ColumnType::Int && literal_span(rhs).is_some() && real_backed(ld) {
+        *rd = ColumnType::Real;
+    }
+}
+
+/// An integer literal that is a result (a discharge's default, an `if`
+/// branch) reads as `real` beside a `real`-backed value (ADR 0074
+/// decision 1).  Nothing at run time tells which it stands for, so the
+/// reading is recorded for lowering to rewrite (`crate::adapt`).
+fn adapt_result_literal(
+    ctx: &Context,
+    lit: &Expr,
+    domain: &mut ColumnType,
+    other: &ColumnType,
+) -> Result<(), Vec<TypeError>> {
+    let Some(span) = literal_span(lit) else {
+        return Ok(());
+    };
+    if *domain != ColumnType::Int {
+        return Ok(());
+    }
+    let as_real = real_backed(other);
+    if ctx.foreign {
+        // A bundled body is never rewritten, so it spells its reals.
+        if as_real {
+            return Err(vec![TypeError::new(
+                "a bundled function writes a `real` result as a real literal",
+                span,
+            )]);
+        }
+        return Ok(());
+    }
+    if !crate::adapt::record(span, as_real) {
+        return Err(vec![TypeError::new(
+            "this integer literal stands for a `real` at one use of its \
+             function and for an `int` at another; write it as a real \
+             literal, or give each use its own function",
+            span,
+        )]);
+    }
+    if as_real {
+        *domain = ColumnType::Real;
+    }
+    Ok(())
+}
+
+/// The conversion hint for an `int` meeting a `real` (ADR 0074
+/// decision 3); empty for any other pair.
+fn int_real_hint(a: &ColumnType, b: &ColumnType) -> &'static str {
+    match (a, b) {
+        (ColumnType::Int, ColumnType::Real) | (ColumnType::Real, ColumnType::Int) => {
+            "; convert the `int` with `cast[real]`"
+        }
+        _ => "",
+    }
+}
+
 /// Type both operands as values whose domain satisfies `ok` and that match
 /// each other; return the common domain and the joined optionality
 /// (ADR 0039: an optional operand is accepted and its absence propagates,
@@ -4567,12 +4725,30 @@ fn matching_operands(
     label: &str,
     expected: &str,
 ) -> Result<(ColumnType, Optionality), Vec<TypeError>> {
+    matching_operands_with(ctx, lhs, rhs, ok, label, expected, false)
+}
+
+/// [`matching_operands`], reading an integer-literal operand as `real`
+/// beside a `real`-backed one when `adapt` (the orderings, ADR 0074
+/// decision 1).
+fn matching_operands_with(
+    ctx: &Context,
+    lhs: &Expr,
+    rhs: &Expr,
+    ok: fn(&ColumnType) -> bool,
+    label: &str,
+    expected: &str,
+    adapt: bool,
+) -> Result<(ColumnType, Optionality), Vec<TypeError>> {
     let mut errs = Vec::new();
     let ld = operand_domain(ctx, lhs, ok, label, expected, &mut errs);
     let rd = operand_domain(ctx, rhs, ok, label, expected, &mut errs);
-    let (Some((ld, lo)), Some((rd, ro))) = (ld, rd) else {
+    let (Some((mut ld, lo)), Some((mut rd, ro))) = (ld, rd) else {
         return Err(errs);
     };
+    if adapt {
+        adapt_operand_literal(lhs, &mut ld, rhs, &mut rd);
+    }
     if ld == rd {
         Ok((ld, join_opt(lo, ro)))
     } else {
@@ -4586,8 +4762,9 @@ fn matching_operands(
         };
         Err(vec![TypeError::new(
             format!(
-                "{label} expects operands of the same type, found {ln} and {rn}{}",
-                temporal_hint(&ld, &rd)
+                "{label} expects operands of the same type, found {ln} and {rn}{}{}",
+                temporal_hint(&ld, &rd),
+                int_real_hint(&ld, &rd)
             ),
             lhs.span,
         )])
@@ -5202,11 +5379,21 @@ fn type_if(
     }
     let then_ty = collect_ty(type_expr(then_ctx, then), &mut errs);
     let els_ty = collect_ty(type_expr(els_ctx, els), &mut errs);
-    let (Some(then_ty), Some(els_ty)) = (then_ty, els_ty) else {
+    let (Some(mut then_ty), Some(mut els_ty)) = (then_ty, els_ty) else {
         return Err(errs);
     };
     if !errs.is_empty() {
         return Err(errs);
+    }
+    // An integer-literal branch beside a `real`-backed one reads as `real`
+    // (ADR 0074 decision 1).
+    if let (Ty::Value { domain: dt, .. }, Ty::Value { domain: de, .. }) =
+        (&mut then_ty, &mut els_ty)
+    {
+        let other = de.clone();
+        adapt_result_literal(ctx, then, dt, &other)?;
+        let other = dt.clone();
+        adapt_result_literal(ctx, els, de, &other)?;
     }
     unify_branches(&then_ty, &els_ty, span)
 }
@@ -5551,9 +5738,11 @@ mod tests {
         let ctx = row_ctx();
         let msg = |src: &str| ty_of(&ctx, src).expect_err(src)[0].message.clone();
         // The default's domain must match, dimension included (the `0.0`
-        // here is a bare real against a temperature).
-        assert!(msg("r.peak ?? 1").contains("same type"));
+        // and the `0` here are a bare real against a temperature).  An
+        // `int` default that is not a literal is not read as `real`.
+        assert!(msg("r.peak ?? r.size").contains("convert the `int` with `cast[real]`"));
         assert!(msg("r.kelvin_reading ?? 0.0").contains("same type"));
+        assert!(msg("r.kelvin_reading ?? 0").contains("same type"));
         // A bag is not a value; the cardinality axis is untouched.
         let bag = bag_ctx();
         let e = ty_of(&bag, "b.peak ?? 0.0").expect_err("bag operand");
@@ -5659,14 +5848,64 @@ mod tests {
     }
 
     #[test]
-    fn division_is_real_only() {
+    fn only_a_literal_or_a_division_reads_an_int_as_real() {
+        // ADR 0074: an `int` that is not a literal, beside a `real`, stays
+        // an error that names the conversion; an adapted literal is a bare
+        // `real`, so the dimension and equality rules still apply; the
+        // exponent of `^` does not adapt; the identity cast cannot fail.
         let ctx = row_ctx();
-        assert_eq!(
-            ty_of(&ctx, "r.temperature / 2.0"),
-            Ok(total(ColumnType::Real))
-        );
-        let errs = ty_of(&ctx, "r.size / 2").expect_err("int division");
-        assert!(errs[0].message.contains("real"));
+        let convert = "convert the `int` with `cast[real]`";
+        for (src, needle) in [
+            ("r.size + r.temperature", convert),
+            ("r.temperature - r.size", convert),
+            ("r.size * r.temperature", convert),
+            ("r.size * r.kelvin_reading", convert),
+            ("r.temperature < r.size", convert),
+            ("r.peak ?? r.size", convert),
+            ("r.kelvin_reading + 1", "same type"),
+            ("r.kelvin_reading > 1", "same type"),
+            ("r.kelvin_reading ?? 0", "same type"),
+            (
+                "if r.flag then 1 else r.kelvin_reading",
+                "branches must have the same type",
+            ),
+            ("r.temperature == 3", "`==`/`!=`"),
+            ("r.temperature ^ 2", "same type"),
+            ("cast[int!, exact] r.size", "the value is already an `int`"),
+            ("cast[int!, floor] r.size", "write `cast[int, floor]`"),
+            ("cast[int, nearest] r.size", "unknown mode `nearest`"),
+            ("cast[real, floor] r.temperature", "takes no mode"),
+            ("cast[real!] r.temperature", "write `cast[real]`"),
+            ("cast[real] r.kelvin_reading", "never cast"),
+        ] {
+            let msg = cast_error(&ctx, src);
+            assert!(msg.contains(needle), "{src}: {msg}");
+        }
+    }
+
+    #[test]
+    fn division_reads_an_int_as_real() {
+        // ADR 0074 decision 2: `/` is true division whatever its operands'
+        // numeric types, and an `int` keeps its sign facts, so a literal
+        // divisor leaves the quotient plain and a column makes it `real!`.
+        use ColumnType::Real;
+        let ctx = row_ctx();
+        let kelvin = ColumnType::Quantity(Dimension::base("temperature").unwrap());
+        for (src, want) in [
+            ("r.temperature / 2.0", (Real, "")),
+            ("r.temperature / 2", (Real, "")),
+            ("r.size / 2", (Real, "")),
+            ("1 / 4", (Real, "")),
+            ("r.size / r.size", (Real, "!")),
+            ("r.temperature / r.size", (Real, "!")),
+            ("2 / r.temperature", (Real, "!")),
+            ("r.kelvin_reading / 2", (kelvin.clone(), "")),
+            ("r.kelvin_reading / r.size", (kelvin, "!")),
+        ] {
+            assert_eq!(markers(&ctx, src), want, "{src}");
+        }
+        let errs = ty_of(&ctx, "r.note / 2").expect_err("text division");
+        assert!(errs[0].message.contains("a number"));
     }
 
     #[test]
@@ -5857,6 +6096,8 @@ mod tests {
             ("stats.median b.temperature", ""),
             ("stats.quantile 0.75 b.temperature", ""),
             ("stats.mean (map (|v| cast[real] v) b.size)", ""),
+            // `/` reads the `int` sum as `real` (ADR 0074 decision 2).
+            ("stats.mean b.size", ""),
             ("b.temperature |> stats.var_pop", ""),
             ("stats.var_samp b.temperature", "!"),
             ("stats.std_samp b.temperature", "!"),
@@ -5882,8 +6123,6 @@ mod tests {
         let errs = ty_of(&ctx, src).expect_err("an optional bag");
         assert!(errs.iter().any(|e| e.message.contains("total")), "{errs:?}");
         assert!(errs.iter().all(|e| e.span.end <= src.len()), "{errs:?}");
-        // An `int` bag is converted first: `/` is `real`-only.
-        assert!(ty_of(&ctx, "stats.mean b.size").is_err());
     }
 
     #[test]
@@ -6644,8 +6883,7 @@ mod tests {
         assert!(cast_error(&row, "cast[string] r.size").contains("renamed"));
         // Counting true values has its own names.
         assert!(cast_error(&row, "cast[int] r.flag").contains("`bag.count_true`"));
-        // No identity casts, and nothing outside the table.
-        assert!(cast_error(&row, "cast[real] r.temperature").contains("already real"));
+        // Nothing outside the table.
         assert!(cast_error(&row, "cast[int] r.at").contains("no cast from date to int"));
     }
 
@@ -7602,8 +7840,10 @@ mod tests {
         let errs = ty_of(&ctx, "meter + second").expect_err("dimension mismatch");
         assert!(errs[0].message.contains("same type"));
         assert!(ty_of(&ctx, "meter + 1.0").is_err());
-        // `int` never mixes with a `real`-backed domain.
-        assert!(ty_of(&ctx, "2 * meter").is_err());
+        // An integer literal reads as a bare `real` (ADR 0074 decision 1),
+        // so it scales a quantity and does not add to one.
+        assert_eq!(ty_of(&ctx, "2 * meter"), Ok(total(quantity("length"))));
+        assert!(ty_of(&ctx, "meter + 1").is_err());
         // Negation preserves the dimension.
         assert_eq!(ty_of(&ctx, "-kelvin"), Ok(total(quantity("temperature"))));
     }

@@ -55,6 +55,9 @@ pub struct Closure {
     /// so a parameter shadows a captured local (the `Name` lookup searches
     /// innermost-first).
     pub env: Vec<(String, ConstValue)>,
+    /// Whether the body comes from a bundled module's source, whose spans
+    /// do not address the program's file (`TyClosure::foreign`).
+    pub foreign: bool,
 }
 
 impl ConstValue {
@@ -89,10 +92,10 @@ impl ConstValue {
             ConstValue::Closure(c) => Some(Ty::Fn(std::sync::Arc::new(TyClosure {
                 params: c.params.clone(),
                 body: c.body.clone(),
-                // A const declared in the file being checked; a module's
-                // members are marked foreign as they enter the ambient
-                // (`Ty::from_module`).
-                foreign: false,
+                // A module's members are also marked foreign as they enter
+                // the ambient (`Ty::from_module`); a program's const may
+                // name one (`let f { stats.mean }`).
+                foreign: c.foreign,
                 names: c
                     .env
                     .iter()
@@ -145,12 +148,14 @@ pub(crate) struct ConstDecl<'a> {
 
 /// Evaluate a set of const bindings against the intrinsics and the imported
 /// modules.  `resolve_ascription` resolves a `let name: type = ...`
-/// ascription to a domain in the caller's type environment.  Returns every
-/// successfully evaluated binding plus all diagnostics.
+/// ascription to a domain in the caller's type environment; `foreign` says
+/// the bindings are a bundled module's.  Returns every successfully
+/// evaluated binding plus all diagnostics.
 pub(crate) fn eval_const_bindings(
     decls: &[ConstDecl],
     modules: &BTreeMap<String, &'static ModuleEnv>,
     resolve_ascription: &dyn Fn(&TypeExpr) -> Result<ColumnType, ResolveError>,
+    foreign: bool,
 ) -> (BTreeMap<String, ConstValue>, Vec<ResolveError>) {
     let mut ev = Evaluator {
         decls: decls
@@ -162,6 +167,7 @@ pub(crate) fn eval_const_bindings(
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
+        foreign,
     };
     for decl in decls {
         let Some(value) = ev.value_of(&decl.name.name, decl.name.span) else {
@@ -216,6 +222,7 @@ pub(crate) fn eval_const_expr(
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
+        foreign: false,
     };
     match ev.eval_expr(e, &mut Vec::new()) {
         Some(v) if ev.errors.is_empty() => Ok(v),
@@ -287,6 +294,9 @@ struct Evaluator<'a> {
     /// Current function-application nesting depth; see [`MAX_APPLY_DEPTH`].
     depth: u32,
     errors: Vec<ResolveError>,
+    /// Whether the code being evaluated is a bundled module's, which the
+    /// closures it makes inherit ([`Closure::foreign`]).
+    foreign: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -433,7 +443,8 @@ impl<'a> Evaluator<'a> {
             ExprKind::Binary(op, lhs, rhs) => {
                 let a = self.eval_expr(lhs, locals);
                 let b = self.eval_expr(rhs, locals);
-                self.arith(*op, a?, b?, lhs.span, rhs.span)
+                let (a, b) = read_as_real(*op, lhs, a?, rhs, b?);
+                self.arith(*op, a, b, lhs.span, rhs.span)
             }
             ExprKind::Lambda { params, ret, body } => {
                 if ret.is_some() {
@@ -456,6 +467,7 @@ impl<'a> Evaluator<'a> {
                     params: params.clone(),
                     body: (**body).clone(),
                     env: locals.clone(),
+                    foreign: self.foreign,
                 })))
             }
             ExprKind::App(..) => {
@@ -570,6 +582,7 @@ impl<'a> Evaluator<'a> {
             params: vec![params[params.len() - 1].clone()],
             body,
             env: Vec::new(),
+            foreign: self.foreign,
         }));
         for p in params.iter().rev().skip(1) {
             let ConstValue::Closure(inner) = value else {
@@ -586,6 +599,7 @@ impl<'a> Evaluator<'a> {
                     span: spine.span,
                 },
                 env: Vec::new(),
+                foreign: self.foreign,
             }));
         }
         let ConstValue::Closure(outermost) = value else {
@@ -656,7 +670,10 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.depth += 1;
+        // A closure the body makes has the body's provenance.
+        let caller = std::mem::replace(&mut self.foreign, c.foreign);
         let result = self.eval_expr(&c.body, &mut env);
+        self.foreign = caller;
         self.depth -= 1;
         result
     }
@@ -699,10 +716,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The arithmetic rules of the expression checker, mirrored over
-    /// values: strict `int`/`real` separation (ADR 0014) and the ADR 0026
-    /// dimension rules.  The one liberalization: a dimensioned base may be
-    /// raised to any const `int` (not only a literal), since a const
-    /// exponent is compile-time known by construction.
+    /// values: `int`/`real` separation (ADR 0014) once [`read_as_real`] has
+    /// read the operands, and the ADR 0026 dimension rules.  The one
+    /// liberalization: a dimensioned base may be raised to any const `int`
+    /// (not only a literal), since a const exponent is compile-time known
+    /// by construction.
     fn arith(
         &mut self,
         op: BinOp,
@@ -738,8 +756,6 @@ impl<'a> Evaluator<'a> {
                     ),
                 }
             }
-            // ADR 0014.
-            (BinOp::Div, Int(_), Int(_)) => self.fail("`/` is real-only", lspan),
             (
                 BinOp::Add | BinOp::Sub,
                 Real {
@@ -975,6 +991,45 @@ impl<'a> Evaluator<'a> {
     fn fail(&mut self, message: impl Into<String>, span: Span) -> Option<ConstValue> {
         self.errors.push(ResolveError::new(message, span));
         None
+    }
+}
+
+/// The operands of a const arithmetic operator, each `int` read as a bare
+/// `real` where the checker reads it so (ADR 0074): an operand of `/`, and
+/// an integer literal beside a `real` under `+ - * /`.  Whether an operand
+/// is a literal is syntactic, so a bound `int` keeps its type.
+fn read_as_real(
+    op: BinOp,
+    lhs: &Expr,
+    a: ConstValue,
+    rhs: &Expr,
+    b: ConstValue,
+) -> (ConstValue, ConstValue) {
+    let real = |v: ConstValue| match v {
+        ConstValue::Int(n) => ConstValue::Real {
+            magnitude: n as f64,
+            dim: Dimension::DIMENSIONLESS,
+        },
+        v => v,
+    };
+    let literal = |e: &Expr| match &e.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_)),
+        _ => false,
+    };
+    let is_real = |v: &ConstValue| matches!(v, ConstValue::Real { .. });
+    match op {
+        BinOp::Div => (real(a), real(b)),
+        BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            if literal(lhs) && is_real(&b) {
+                (real(a), b)
+            } else if literal(rhs) && is_real(&a) {
+                (a, real(b))
+            } else {
+                (a, b)
+            }
+        }
+        _ => (a, b),
     }
 }
 

@@ -18,11 +18,12 @@
 //! builtin spine heads (`fold`, `cast[real]`, the pipeline ops) are left
 //! untouched, mirroring how the checker resolves those positions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mensura_syntax::{BinOp, Block, Expr, ExprKind, Stmt};
 
+use crate::adapt::SpanKey;
 use crate::consts::{Closure, ConstValue};
 use crate::model::ColumnType;
 use crate::modules::ModuleEnv;
@@ -43,6 +44,9 @@ pub(crate) struct Subst {
     closures: BTreeMap<String, Arc<Closure>>,
     /// The program's enums by name, for `parse[E!]` ([`carry_enum_variants`]).
     enums: BTreeMap<String, ColumnType>,
+    /// The integer literals the view's check read as `real`, rewritten
+    /// in the program's own closures as they reduce (`crate::adapt`).
+    adapted: BTreeSet<SpanKey>,
 }
 
 impl Subst {
@@ -95,12 +99,27 @@ impl Subst {
             modules: module_scalars,
             closures,
             enums,
+            adapted: BTreeSet::new(),
+        }
+    }
+
+    /// This substitution for a view whose check read the literals at
+    /// `adapted` as `real` (ADR 0074 decision 1).
+    pub(crate) fn for_view(&self, adapted: BTreeSet<SpanKey>) -> Subst {
+        Subst {
+            consts: self.consts.clone(),
+            modules: self.modules.clone(),
+            closures: self.closures.clone(),
+            enums: self.enums.clone(),
+            adapted,
         }
     }
 }
 
-/// Lower one view body in place.
+/// Lower one view body in place.  The literals the view's check read as
+/// `real` are rewritten first, while every node is still the program's own.
 pub(crate) fn lower_view_body(block: &mut Block, subst: &Subst) {
+    crate::adapt::rewrite_block(block, &subst.adapted);
     for stmt in &mut block.stmts {
         match stmt {
             Stmt::Let { value, .. }
@@ -590,6 +609,11 @@ fn reify(c: &Closure, s: &Subst, span: mensura_syntax::Span, depth: u32, fresh: 
     let base = env.len();
     shadow_params(&mut params, &mut env, fresh);
     let mut body = c.body.clone();
+    // A bundled body's spans address another source, and it never relies
+    // on a literal read as `real`.
+    if !c.foreign {
+        crate::adapt::rewrite(&mut body, &s.adapted);
+    }
     reduce(&mut body, s, &mut env, depth, fresh);
     env.truncate(base);
     Expr {
