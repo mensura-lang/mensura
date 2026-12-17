@@ -2,7 +2,7 @@
 
 use mensura_syntax::{Expr, ExprKind, Span};
 
-use crate::expr_check::TypeError;
+use crate::expr_check::{FiberFacts, TypeError, identity_hint, tie_free, tie_remedy};
 use crate::model::ColumnType;
 use crate::table::{Arranged, Cardinality, Column, Completeness, WindowFact};
 
@@ -159,18 +159,39 @@ pub(super) fn op_window(
 /// the name `desc` is sound because it is an ambient builtin that
 /// `resolve` refuses to let a program redeclare or shadow.
 ///
+/// A point may also be a parenthesized sequence of points, compared
+/// lexicographically (ADR 0078): `desc` of a sequence distributes, and a
+/// nested sequence flattens.  The components are returned in order.
+///
 /// The direction is deliberately dropped: no obligation in `op_last`
 /// depends on it, and the runtime reads it back off the same syntax.
-fn point_argument(arg: &Expr) -> Option<&str> {
+fn point_argument(arg: &Expr) -> Result<Vec<(&str, Span)>, TypeError> {
     match &arg.kind {
-        ExprKind::Name(p) => Some(p),
+        ExprKind::Name(p) => Ok(vec![(p.as_str(), arg.span)]),
         ExprKind::App(head, inner) if matches!(&head.kind, ExprKind::Name(n) if n == "desc") => {
-            match &inner.kind {
-                ExprKind::Name(p) => Some(p),
-                _ => None,
+            if matches!(&inner.kind, ExprKind::App(h, _) if matches!(&h.kind, ExprKind::Name(n) if n == "desc"))
+            {
+                return Err(te(
+                    "`desc` is already applied here; the dual of the dual is \
+                     the original order",
+                    arg.span,
+                ));
             }
+            point_argument(inner)
         }
-        _ => None,
+        ExprKind::Tuple(items) if items.len() >= 2 => {
+            let mut out = Vec::new();
+            for item in items {
+                out.extend(point_argument(item)?);
+            }
+            Ok(out)
+        }
+        _ => Err(te(
+            "`last`'s point must be a column name, optionally marked \
+             descending (`last (desc taken_at)`), or a sequence of them \
+             compared in order (`last (temperature, taken_at)`)",
+            arg.span,
+        )),
     }
 }
 
@@ -228,69 +249,69 @@ pub(super) fn op_last(input: PipeTy, args: &[&Expr], span: Span) -> Result<PipeT
             span,
         ));
     };
-    let Some(p) = point_argument(p_arg) else {
-        return Err(error(
-            "`last`'s point column must be an identifier, optionally marked \
-             descending (`last (desc taken_at)`)",
-            p_arg.span,
-        ));
-    };
+    let points = point_argument(p_arg).map_err(|e| vec![e])?;
 
-    if table.content.key.iter().any(|c| c.name == p) {
-        return Err(error(
-            format!(
-                "`last` needs `{p}` in the fiber, not in the key: coarsening \
-                 inside the operation would leave its completeness demand with \
-                 nowhere to stand, so write the coarsening out (`demote {p}`, \
-                 then the claim the fold rests on, then `last {p}`)"
-            ),
-            p_arg.span,
-        ));
-    }
-    let Some(point) = table.content.columns.iter().find(|c| c.name == p).cloned() else {
-        return Err(error(format!("unknown column `{p}`"), p_arg.span));
-    };
-    if !point.domain.is_orderable() {
-        return Err(error(
-            format!(
-                "`last` orders by `{p}`, which must land in an orderable \
-                 domain (`int`, `real`, a dimensioned real, `date`, \
-                 `datetime`, `instant`, or an ordered enum), found `{}`",
-                crate::resolve::type_name(&point.domain)
-            ),
-            p_arg.span,
-        ));
-    }
-    if table.qualifiers.totality.is_optional(p) {
-        return Err(error(
-            format!(
-                "`last` needs `{p}` total: a missing point has no position in \
-                 the order, so there is no last row to keep"
-            ),
-            p_arg.span,
-        ));
-    }
-
-    // Tie-freedom, the same tier 1 discharge a scan gets: a projection key
-    // is injective on the fiber when `key + {p}` contains a grading
-    // (`Mensura.keyInjOn_demote_tag`), and `assume { arranged }` is the
-    // tier 3 hatch for everything else.
-    if table.qualifiers.arranged != Arranged::Assumed {
-        let mut with = table.key_names();
-        with.insert(p.to_string());
-        if !table
-            .qualifiers
-            .functional
-            .iter()
-            .any(|grading| grading.is_subset(&with))
-        {
+    for &(p, at) in &points {
+        if table.content.key.iter().any(|c| c.name == p) {
             return Err(error(
                 format!(
-                    "`last`'s point `{p}` may have ties, so the last row is \
-                     not determined: nothing says at most one row per key \
-                     shares it.  Order by a column projected out of the key \
-                     (`demote` carries that fact), or claim it with \
-                     `assume {{ arranged }}`"
+                    "`last` needs `{p}` in the fiber, not in the key: coarsening \
+                     inside the operation would leave its completeness demand with \
+                     nowhere to stand, so write the coarsening out (`demote {p}`, \
+                     then the claim the fold rests on, then `last {p}`)"
+                ),
+                at,
+            ));
+        }
+        let Some(point) = table.content.columns.iter().find(|c| c.name == p).cloned() else {
+            return Err(error(format!("unknown column `{p}`"), at));
+        };
+        if !point.domain.is_orderable() {
+            return Err(error(
+                format!(
+                    "`last` orders by `{p}`, which must land in an orderable \
+                     domain (`int`, `real`, a dimensioned real, `date`, \
+                     `datetime`, `instant`, or an ordered enum), found `{}`",
+                    crate::resolve::type_name(&point.domain)
+                ),
+                at,
+            ));
+        }
+        if table.qualifiers.totality.is_optional(p) {
+            return Err(error(
+                format!(
+                    "`last` needs `{p}` total: a missing point has no position in \
+                     the order, so there is no last row to keep"
+                ),
+                at,
+            ));
+        }
+    }
+
+    // Tie-freedom, the same discharge a scan gets (ADR 0078 decision 2): the
+    // points with the key columns contain a grading or cover every column
+    // (`Mensura.keyInjOn_of_gradedOn`, `Mensura.keyInjOn_of_covers`), and
+    // `assume { arranged }` is the hatch for everything else.
+    if table.qualifiers.arranged != Arranged::Assumed {
+        let facts = FiberFacts::of(&table);
+        let projected = points.iter().map(|(p, _)| p.to_string()).collect();
+        if !tie_free(&facts.key, &facts.gradings, &facts.columns, &projected) {
+            let names: Vec<String> = points.iter().map(|(p, _)| format!("`{p}`")).collect();
+            let hint = identity_hint(
+                &facts.key,
+                &facts.gradings,
+                &facts.columns,
+                &facts.orderable,
+                &projected,
+            );
+            return Err(error(
+                format!(
+                    "`last`'s point {} may have ties, so the last row is not \
+                     determined: nothing says at most one row per key shares \
+                     {}; {}",
+                    names.join(", "),
+                    if names.len() == 1 { "it" } else { "them" },
+                    tie_remedy(hint)
                 ),
                 p_arg.span,
             ));

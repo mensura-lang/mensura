@@ -27,6 +27,8 @@ view tag_summary {
     // Each level moves the average a fifth of the way towards it.
     .smoothed = fold_by (|acc| |x| 0.8 * acc + 0.2 * x) (|r| r.level) (|r| r.seq) b,
     // The level of the last tag.
-    .latest   = fold_by `:>` (|r| r.level) (|r| r.seq) b
+    .latest   = fold_by `:>` (|r| r.level) (|r| r.seq) b,
+    // The label at the highest level, the latest among equal levels.
+    .highest  = fold_by `:>` (|r| r.label) (|r| (r.level, r.seq)) b
   )
 }

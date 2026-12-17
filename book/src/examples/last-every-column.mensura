@@ -1,0 +1,20 @@
+unit Machine {
+  id: text
+}
+
+// A bag of samples per machine: nothing says two samples never share an
+// instant.
+registry vibrations {
+  unit { Machine }
+  attr* {
+    sampled_at: instant
+    amplitude:  real
+  }
+}
+
+// The newest sample per machine; among samples taken at the same instant,
+// the largest.  The order covers every column, so two rows it cannot tell
+// apart are equal rows, and either is the answer.
+view newest_sample {
+  vibrations |> last (sampled_at, amplitude)
+}

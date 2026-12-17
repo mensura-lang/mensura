@@ -66,6 +66,10 @@ Each bracket has exactly one role:
   (`docs/decisions/0043-record-spread.md`).  A `( )` is *either* a
   positional collection or all record items, never mixed.  A
   heterogeneous sequence `([ ... ])` is reserved for the future (ADR 0015).
+  In an **order key**, `(a, desc b, ...)` is a lexicographic key (ADR
+  0078): compared on `a`, then on `b` among elements equal on `a`, each
+  component in its own direction.  Its components need not share a type,
+  and it is not a value: it cannot be stored or computed with.
 - **`{ }`** is for blocks and declaration bodies.  In expression
   position it is a block, `{ let a = x; result }`, a value wherever its
   result may stand ("Blocks" below,
@@ -307,6 +311,19 @@ A backtick-quoted operator (`` `+` ``, `` `<<` ``, `` `:>` ``) is a
 **combiner**, the argument the reductions take.  The set of admissible
 operators is closed, so an unknown combiner is an error naming the table;
 it extends by decision record, never by assertion at a call site.
+
+An **order key** is the lambda the ordered primitives (`scan`,
+`prescan`, `fold_by`, `map_ranked`) take, and `last`'s point is its
+column-name form.  It lands in an orderable domain, total and valid,
+since a missing or failed value has no place in the order; `desc e`
+orders by the dual; and a parenthesized sequence `|r| (r.day, desc
+r.seq)` orders lexicographically, the later components deciding only
+among elements equal on the earlier ones (ADR 0078).  `desc` of a
+sequence flips each component, and a nested sequence flattens.  No rule
+places missing values first or last: a placement is written as a leading
+component (`|r| (if r.x is missing then 0 else 1, r.x ?? 0.0, r.at)`).
+The typing of keys, and when an order is tie-free, is
+`09-typing-reference.md` section 5.4.
 
 ### Temporal arithmetic (ADR 0036)
 

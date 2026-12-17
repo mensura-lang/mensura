@@ -529,7 +529,10 @@ and `map`, so none of them is a reserved word and the M0 freeze surface
 (the reserved list below, and the FIRST/FOLLOW table) is untouched.
 ADR 0031 Decision 7's choice to make a scan's order key an *argument* rather
 than a `by` clause is what buys that: a clause would have needed a
-production, a reserved word, and a lookahead argument.
+production, a reserved word, and a lookahead argument.  A lexicographic
+order key `(a, desc b)` (ADR 0078) is the existing `paren` production's
+`(a, b, ...)` form; that it orders lexicographically, and is admitted
+only in key position, is the checker's business.
 
 The type application `ident [ type_args ]` is the one bracket form in
 expression position (`docs/decisions/0053-cast.md`): `cast[real] n`,

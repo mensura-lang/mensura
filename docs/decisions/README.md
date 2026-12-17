@@ -42,7 +42,7 @@ both rows.
 | 0028 | The bundled `si` standard library | Accepted |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
 | 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072 |
-| 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052 |
+| 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052; tuple keys per 0078 |
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
 | 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0057 |
@@ -55,7 +55,7 @@ both rows.
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
 | 0043 | Record spread `...r` | Accepted |
-| 0044 | `last p` names the point reduction | Accepted |
+| 0044 | `last p` names the point reduction | Accepted; sequence points per 0078 |
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted; unrepresentable outputs dropped per 0060 |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
 | 0047 | `let (a, b) = ...` destructures a split pair; no `.0`/`.1` | Accepted |
@@ -88,3 +88,4 @@ both rows.
 | 0074 | An integer literal beside a `real` reads as `real`; `/` accepts `int` operands; a cast to the operand's own type is the identity | Accepted; amends 0014 |
 | 0076 | A batch load establishes no completeness; a whole file is a keyless `attr*` registry; no implicit row key | Accepted |
 | 0077 | A comparison in an `if` gives its branch sign facts on a path; a closed expression has its value's facts; a dead `!!` or `??` is an error | Accepted; amends 0056, 0059 |
+| 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044 |
