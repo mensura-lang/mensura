@@ -15,7 +15,7 @@ use mensura_syntax::{
     BinOp, Block, Expr, ExprKind, Ident, Span, Stmt, TypeExpr, UnOp, flatten_app,
 };
 
-use crate::expr_check::{Builtin, Facts, Optionality, Ty, TyClosure};
+use crate::expr_check::{Builtin, Facts, Known, Optionality, Ty, TyClosure};
 use crate::model::ColumnType;
 use crate::modules::{ModuleEnv, ModuleScope};
 use crate::resolve::ResolveError;
@@ -95,22 +95,20 @@ impl ConstValue {
                 // A program's const may name a module's member
                 // (`let f { stats.mean }`): it keeps the module's scope.
                 scope: c.module.clone(),
+                // A const function's body is checked at each call.
+                shared: true,
                 names: c
                     .env
                     .iter()
                     .filter_map(|(n, v)| Some((n.clone(), v.ty()?)))
                     .collect(),
             }))),
-            // A constant's sign is known exactly (ADR 0056 decision 7).
-            ConstValue::Int(n) => Some(Ty::Value {
-                domain: ColumnType::Int,
-                opt: Optionality::Total,
-                facts: Facts::of_value(*n as f64),
-            }),
-            ConstValue::Real { magnitude, .. } => Some(Ty::Value {
+            // A constant's sign is known exactly (ADR 0056 decision 7),
+            // and it folds (ADR 0077 decision 3).
+            ConstValue::Int(_) | ConstValue::Real { .. } => Some(Ty::Value {
                 domain: self.domain()?,
                 opt: Optionality::Total,
-                facts: Facts::of_value(*magnitude),
+                facts: Facts::of_known(Known::of_const(self)?),
             }),
             _ => Some(Ty::Value {
                 domain: self.domain()?,
@@ -228,6 +226,45 @@ pub(crate) fn eval_const_expr(
     match ev.eval_expr(e, &mut Vec::new()) {
         Some(v) if ev.errors.is_empty() => Ok(v),
         _ => Err(ev.errors),
+    }
+}
+
+/// Fold one operator over two constant operands exactly as a const
+/// expression evaluates it, its rounding and its reading of an `int` as a
+/// `real` included, so the checker sees the value a row computes
+/// (ADR 0077 decision 3).  `None` where the const evaluator rejects the
+/// operation; the caller then types it as if nothing were known.
+pub(crate) fn fold_binary(
+    op: BinOp,
+    lhs: &Expr,
+    a: ConstValue,
+    rhs: &Expr,
+    b: ConstValue,
+) -> Option<ConstValue> {
+    let modules = BTreeMap::new();
+    let mut ev = Evaluator {
+        decls: BTreeMap::new(),
+        modules: &modules,
+        done: BTreeMap::new(),
+        in_progress: Vec::new(),
+        depth: 0,
+        errors: Vec::new(),
+        scope: None,
+        home: None,
+    };
+    let (a, b) = read_as_real(op, lhs, a, rhs, b);
+    ev.arith(op, a, b, lhs.span, rhs.span)
+}
+
+/// Fold a negation over a constant operand, as [`fold_binary`] does.
+pub(crate) fn fold_neg(a: ConstValue) -> Option<ConstValue> {
+    match a {
+        ConstValue::Int(n) => n.checked_neg().map(ConstValue::Int),
+        ConstValue::Real { magnitude, dim } => Some(ConstValue::Real {
+            magnitude: -magnitude,
+            dim,
+        }),
+        _ => None,
     }
 }
 

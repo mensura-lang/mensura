@@ -114,8 +114,8 @@ before it can fill it in.
 "The newest reading per machine" is a question about time, but the operation
 that answers it is not: `last p` arranges each bag by its point `p` and keeps
 the last row, the one whose `p` is maximal.  The point may be any orderable
-column, so `last score` keeps the highest-scoring row just as `last taken_at`
-keeps the newest one.
+column, so it also keeps the highest-scoring row, as
+[The row at the largest value](#the-row-at-the-largest-value) shows.
 
 ```mensura
 {{#include ../examples/last-newest.mensura}}
@@ -156,3 +156,61 @@ annotation on the point, and the diagnostic says so.
 There is no `earliest`.  Direction is a marker, one word that works on every
 ordered operation, and the language prefers that to a second name for each of
 them.
+
+## The row at the largest value
+
+"The hottest reading per machine" is `last` again, with the temperature as
+the point.  But `last temperature` alone is rejected: two readings of a
+machine can be equally hot, and then there is no single hottest row.  The
+compiler does not pick one for you.  You say which one you mean by giving a
+**tie order**: more columns after the first, in parentheses, compared only
+among rows that are equal on the ones before.
+
+```mensura
+{{#include ../examples/last-hottest.mensura}}
+```
+
+`last (temperature, taken_at)` arranges the readings by temperature, and
+equally hot readings by time, so the last row is the hottest, and the
+latest among the hottest.  Each part of the order takes its own `desc`:
+`last (temperature, desc taken_at)` keeps the earliest of the hottest
+instead.  A `desc` in front of the whole order turns every part around, so
+`coldest_reading` arranges by descending temperature and ascending time,
+and keeps the coldest reading, the latest among equals.
+
+**An order that ends in the row's identity has no ties.**  A machine's
+readings are told apart by `taken_at`, so two readings that agree on
+`(temperature, taken_at)` are the same reading, and the compiler knows
+it: no claim is needed.  When an order can still tie, the error names the
+columns that would end it, and only then `assume { arranged }`, the claim
+that the data has no ties, which you write when any of the tied rows will
+do.
+
+**An order over every column has no ties either.**  When the order covers
+every column of the row, two rows it cannot tell apart are equal in every
+column, and keeping either keeps the same row:
+
+```mensura
+{{#include ../examples/last-every-column.mensura}}
+```
+
+The tie order is any column with an order, so it can also carry a
+preference.  Missing values have no place in an order, so a column that
+may be missing is not accepted as a point.  To say where its missing
+values go, compute a column that says whether the value is present, and
+put it first: with `.present = if r.setpoint is missing then 0 else 1` and
+`.level = r.setpoint ?? 0.0` computed by a `flat_map`, `last (present,
+level, taken_at)` keeps the highest setpoint, and a reading with none only
+when no reading of the machine has one.
+
+**A field of that row, or every tied row.**  To keep only a value of the
+row at the maximum, beside other aggregates of the bag, use `fold_by` at
+`` `:>` `` with the same order as its key:
+`` fold_by `:>` (|r| r.taken_at) (|r| (r.temperature, r.taken_at)) b `` is
+the time of the hottest reading
+([Folding in order](../transforming/views.md#folding-in-order-fold_by)),
+and `` `<:` `` keeps the first value instead, the one at the minimum.  To
+keep *every* row that ties for the maximum, give each row its place with
+[`map_ranked`](../transforming/views.md#places-in-an-order-map_ranked) at
+weight one: a row is at the maximum exactly when its `through` equals
+`#b`.  That needs no tie order, since tied rows get the same place.

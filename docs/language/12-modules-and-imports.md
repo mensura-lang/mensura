@@ -183,8 +183,9 @@ rather than being one, which is why they are a module of their own:
 `bag`'s members are each one row of the combiner table, and its oracle
 test pins that.  The order statistics (`median`, `quantile`, and
 `quantile_w`, the quantile of counted observations) fold over
-`map_ranked`, so they sort once rather than compare every pair.  `stats`
-adds no primitive and no combiner.  The module
+`map_ranked`, so they sort once rather than compare every pair, and so
+does `mode`, the smallest of the most frequent values, which takes a bag
+of any orderable domain.  `stats` adds no primitive and no combiner.  The module
 source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
 its members and their conventions; `09-typing-reference.md` section 5.4
 gives the typing rules every member inherits.

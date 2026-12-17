@@ -146,6 +146,23 @@ export let median {
   |xs| (lower xs + upper xs) / 2.0
 }
 
+// The mode, the most frequent value; among equally frequent values, the
+// smallest.  A value's frequency is its peers' count, `through - below`,
+// so ties among equal values need no rule and no order key is claimed.
+// Unlike the other bindings it takes a bag of any orderable domain (`int`,
+// `real`, an ordered enum, a date or time), since the tie order is the
+// value order itself.  For the largest of the most frequent, or a tie
+// order on another column, count and then keep the row with `last`.
+export let mode {
+  let freq = |xs| map_ranked (|_| 1) (|below| |through| |_| through - below)
+                             (|v| v) xs;
+  let most = |xs| fold `>>` (|f| f) (freq xs);
+  |xs| fold `<<` (|v| v)
+    (map_ranked (|_| 1)
+       (|below| |through| |v| if through - below == most xs then v else top xs)
+       (|v| v) xs)
+}
+
 // The `p`-quantile by linear interpolation between the order statistics
 // around rank `h = (n - 1) p` (from 0), numpy's default `linear` method and
 // pandas' `quantile`: `x[j] + (h - j) (x[j + 1] - x[j])` with `j = floor h`.

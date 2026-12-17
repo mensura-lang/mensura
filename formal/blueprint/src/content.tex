@@ -1498,6 +1498,32 @@ the same elements.
   which holds at most one row, so they are the same row.
 \end{proof}
 
+\begin{theorem}[A grading over the union of columns discharges tier 1]
+  \label{thm:keyinjon-of-gradedon}\lean{Mensura.keyInjOn_of_gradedOn}\leanok
+  \uses{thm:arrange-unique, thm:keyinjon-demote-tag}
+  An order key may be a sequence of components compared lexicographically,
+  a key into Mathlib's $\mathrm{Lex}$ order (ADR 0078).  If two rows of one
+  fiber that agree on a column set $G$ are the same row, and every column of
+  $G$ is a function of the key's value, the key is injective on every fiber.
+  It generalizes \ref{thm:keyinjon-demote-tag} from one demoted column to the
+  union of the key columns and the projected ones.
+\end{theorem}
+\begin{proof}\leanok
+  The columns of $G$, read off the key, are injective on the fiber, and a
+  function is injective wherever a function of it is.
+\end{proof}
+
+\begin{theorem}[An order over every column has no ties]
+  \label{thm:keyinjon-of-covers}\lean{Mensura.keyInjOn_of_covers}\leanok
+  \uses{thm:keyinjon-of-gradedon}
+  When every column is a function of the key's value, two tied rows of a
+  fiber are equal rows, hence the same member of its support.
+\end{theorem}
+\begin{proof}\leanok
+  The previous theorem at $G$ the set of all columns, which grades any
+  fiber.
+\end{proof}
+
 \begin{theorem}[Both sides of a split of a functional table are functional]
   \label{thm:split-functional}\lean{Mensura.split_functional}\leanok
   \uses{def:split, def:functional}

@@ -1,0 +1,24 @@
+enum Status ordered { "idle" "running" "fault" }
+
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr { status: Status }
+}
+
+// The most frequent status per machine, as a row: count each status, then
+// keep the row with the largest count.  Among equally frequent statuses,
+// `desc status` keeps the first declared; `status` would keep the last.
+view usual_status {
+  readings |> demote taken_at
+           |> promote status
+           |> assume { complete }
+           |> map_bags |_, b| (.n = #b)
+           |> demote status
+           |> assume { complete }
+           |> last (n, desc status)
+}

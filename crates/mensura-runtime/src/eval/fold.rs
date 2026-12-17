@@ -8,7 +8,7 @@ use mensura_syntax::{BinOp, Expr, ExprKind, Stmt};
 use crate::value::Value;
 
 use super::exact_sum::ExactSum;
-use super::scalar::{arithmetic, compare, eval_mapped, eval_scalar, mapper_elements};
+use super::scalar::{arithmetic, bind_block, compare, eval_mapped, eval_scalar, mapper_elements};
 use super::{EvalError, RtVal, Scope, internal, work};
 
 /// An expression lifted out of a mapper body by [`hoist_invariants`].
@@ -350,12 +350,12 @@ pub(super) fn eval_scan(
     // Both lambdas read the same rows, so the fiber is transposed once.
     let elements = mapper_elements(scope, bag)?;
     let values = apply_row_fn(scope, mapper, &elements, "a scan mapper")?;
-    let keys = apply_row_fn(scope, key, &elements, "a scan order key")?;
+    let keys = apply_key_fn(scope, key, &elements, "a scan order key")?;
     let n = values.len();
     if keys.len() != n {
         return internal("a scan's mapper and key disagree on the row count");
     }
-    let perm = arrangement(&keys, key)?;
+    let perm = arrangement(&keys)?;
     // An `int` running sum accumulates in 128 bits, like the fold, so a
     // prefix is unrepresentable exactly when its true sum is (ADR 0060
     // decision 4).
@@ -424,22 +424,15 @@ pub(super) fn eval_scan(
 }
 
 /// The arrangement: the permutation that sorts the rows by their keys,
-/// ascending, or descending when the key lambda is `desc`-marked.  Stable,
+/// component by component, each ascending or descending as marked.  Stable,
 /// so ties keep input order (see the note on [`eval_scan`]).
-fn arrangement(keys: &[Value], key: &Expr) -> Result<Vec<usize>, EvalError> {
-    let descending = key_is_descending(key);
+fn arrangement(keys: &[OrderKey]) -> Result<Vec<usize>, EvalError> {
     let mut perm: Vec<usize> = (0..keys.len()).collect();
     let mut cmp_err = None;
     perm.sort_by(|&i, &j| {
         work::tick(1);
-        match compare(&keys[i], &keys[j]) {
-            Ok(ord) => {
-                if descending {
-                    ord.reverse()
-                } else {
-                    ord
-                }
-            }
+        match compare_keys(&keys[i], &keys[j]) {
+            Ok(ord) => ord,
             Err(e) => {
                 cmp_err.get_or_insert(e);
                 std::cmp::Ordering::Equal
@@ -449,6 +442,84 @@ fn arrangement(keys: &[Value], key: &Expr) -> Result<Vec<usize>, EvalError> {
     match cmp_err {
         Some(e) => Err(e),
         None => Ok(perm),
+    }
+}
+
+/// An evaluated order key: its components in order, each with whether it
+/// is `desc`-marked.  A scalar key has one component; a sequence
+/// `(a, desc b)` has several (ADR 0078).
+pub(super) type OrderKey = Vec<(Value, bool)>;
+
+/// Compare two order keys lexicographically: the first component that
+/// differs decides, in its own direction.
+pub(super) fn compare_keys(a: &OrderKey, b: &OrderKey) -> Result<std::cmp::Ordering, EvalError> {
+    for ((x, desc), (y, _)) in a.iter().zip(b) {
+        let ord = compare(x, y)?;
+        let ord = if *desc { ord.reverse() } else { ord };
+        if ord.is_ne() {
+            return Ok(ord);
+        }
+    }
+    Ok(std::cmp::Ordering::Equal)
+}
+
+/// Apply a key lambda to each row of a transposed fiber.
+fn apply_key_fn(
+    scope: &Scope,
+    f: &Expr,
+    elements: &[RtVal],
+    what: &str,
+) -> Result<Vec<OrderKey>, EvalError> {
+    let ExprKind::Lambda { params, body, .. } = &f.kind else {
+        return internal(format!("{what} that is not a lambda"));
+    };
+    let [param] = &params[..] else {
+        return internal(format!("{what} that does not take exactly one row"));
+    };
+    let mut out = Vec::with_capacity(elements.len());
+    work::tick(elements.len() as u64);
+    let mut inner = scope.clone();
+    for element in elements {
+        inner.insert(param.name.clone(), element.clone());
+        let mut key = Vec::new();
+        eval_key(&inner, body, false, &mut key)?;
+        out.push(key);
+    }
+    Ok(out)
+}
+
+/// Evaluate an order-key body into its components.
+///
+/// The direction is read off the *syntax* rather than carried in a `Value`,
+/// for the same reason `Ty::Desc` is not a `ColumnType`: direction is a
+/// compile-time annotation on a key, and putting it in the runtime value type
+/// would let an order marker reach storage.  Lowering preserves the head,
+/// since `spine_head_is_function` beta-reduces a literal lambda applied to a
+/// row but leaves an unknown head like `desc` in place with its argument
+/// reduced.  `desc` of a sequence flips each component, and a nested
+/// sequence flattens.
+fn eval_key(scope: &Scope, body: &Expr, desc: bool, out: &mut OrderKey) -> Result<(), EvalError> {
+    match &body.kind {
+        ExprKind::Tuple(items) if items.len() >= 2 => {
+            for item in items {
+                eval_key(scope, item, desc, out)?;
+            }
+            Ok(())
+        }
+        ExprKind::App(f, arg) if matches!(&f.kind, ExprKind::Name(n) if n == "desc") => {
+            eval_key(scope, arg, !desc, out)
+        }
+        ExprKind::Block(_) => {
+            let (inner, tail) = bind_block(scope, body)?;
+            eval_key(&inner, tail, desc, out)
+        }
+        _ => match eval_scalar(scope, body)? {
+            RtVal::V(v) => {
+                out.push((v, desc));
+                Ok(())
+            }
+            _ => internal("an order key that did not produce a value"),
+        },
     }
 }
 
@@ -470,11 +541,11 @@ pub(super) fn eval_fold_by(
 ) -> Result<RtVal, EvalError> {
     let elements = mapper_elements(scope, bag)?;
     let values = apply_row_fn(scope, mapper, &elements, "a `fold_by` mapper")?;
-    let keys = apply_row_fn(scope, key, &elements, "a `fold_by` order key")?;
+    let keys = apply_key_fn(scope, key, &elements, "a `fold_by` order key")?;
     if keys.len() != values.len() {
         return internal("a `fold_by`'s mapper and key disagree on the row count");
     }
-    let arranged: Vec<Value> = arrangement(&keys, key)?
+    let arranged: Vec<Value> = arrangement(&keys)?
         .into_iter()
         .map(|i| values[i].clone())
         .collect();
@@ -548,19 +619,19 @@ pub(super) fn eval_map_ranked(
 ) -> Result<RtVal, EvalError> {
     let elements = mapper_elements(scope, bag)?;
     let weights = apply_row_fn(scope, weight, &elements, "a `map_ranked` weight")?;
-    let keys = apply_row_fn(scope, key, &elements, "a `map_ranked` order key")?;
+    let keys = apply_key_fn(scope, key, &elements, "a `map_ranked` order key")?;
     let n = elements.len();
     if weights.len() != n || keys.len() != n {
         return internal("a `map_ranked`'s weight and key disagree on the row count");
     }
-    let perm = arrangement(&keys, key)?;
+    let perm = arrangement(&keys)?;
     // The runs of equal keys along the arrangement, as half-open ranges.
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
     for i in 1..=n {
         let ends = i == n || {
             work::tick(1);
-            compare(&keys[perm[start]], &keys[perm[i]])?.is_ne()
+            compare_keys(&keys[perm[start]], &keys[perm[i]])?.is_ne()
         };
         if ends {
             runs.push((start, i));
@@ -699,28 +770,6 @@ fn apply_row_fn(
         }
     }
     Ok(out)
-}
-
-/// Whether a key lambda's body is wrapped in `desc`, i.e. orders the dual.
-///
-/// The marker is read off the *syntax* rather than carried in a `Value`, for
-/// the same reason `Ty::Desc` is not a `ColumnType`: direction is a compile-time
-/// annotation on a key, and putting it in the runtime value type would let an
-/// order marker reach storage.  Lowering preserves the head, since
-/// `spine_head_is_function` beta-reduces a literal lambda applied to a row but
-/// leaves an unknown head like `desc` in place with its argument reduced.
-pub(super) fn key_is_descending(key: &Expr) -> bool {
-    let ExprKind::Lambda { body, .. } = &key.kind else {
-        return false;
-    };
-    let mut cur = body.as_ref();
-    while let ExprKind::App(f, _) = &cur.kind {
-        if matches!(&f.kind, ExprKind::Name(n) if n == "desc") {
-            return true;
-        }
-        cur = f;
-    }
-    false
 }
 
 /// The combiner's identity at the sample's domain, for `prescan`'s first

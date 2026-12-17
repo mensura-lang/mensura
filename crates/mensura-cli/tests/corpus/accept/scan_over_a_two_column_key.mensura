@@ -1,0 +1,29 @@
+// Accepted: a scan over a lexicographic key `(day, seq)`, compared on `day`
+// first and on `seq` among rows of one day.
+//
+// Neither component alone is tie-free: many readings share a day, and `seq`
+// restarts every day.  The union is: `{machine_id, day, seq}` is the
+// registry's key, a grading that the two `demote`s carry, so the key columns
+// with the projected ones contain it and no claim is needed
+// (`Mensura.keyInjOn_of_gradedOn`).  The running sum contains its
+// reduction, so it still needs the completeness claim after the coarsening.
+unit Reading {
+  machine_id: text
+  day:        date
+  seq:        int
+}
+
+registry readings {
+  unit { Reading }
+  attr { temperature: real }
+}
+
+view running_heat {
+  readings
+    |> demote seq
+    |> demote day
+    |> assume { complete }
+    |> map_bags |k, b| (
+      .run = scan `+` (|r| r.temperature) (|r| (r.day, r.seq)) b
+    )
+}

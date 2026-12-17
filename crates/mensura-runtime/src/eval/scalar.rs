@@ -409,7 +409,7 @@ fn apply_value_fn(scope: &Scope, head: &Expr, args: &[&Expr]) -> Result<RtVal, E
         return internal(format!("`{name}` expects one argument"));
     };
     // `desc` is transparent at the value level: the direction it marks is read
-    // off the key's syntax by `key_is_descending`, so evaluating it yields the
+    // off the key's syntax by `eval_key`, so evaluating it yields the
     // underlying value unchanged.  Keeping the marker out of `Value` is what
     // stops an order annotation from reaching storage.
     if name == "desc" {

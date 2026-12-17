@@ -107,7 +107,8 @@ The stages:
 - `unpivot name value`: gather columns into an enum column.
 - `window w column width step`: assign rows to windows of time.
 - `closed`: keep only finished windows.
-- `last column`, or `last (desc column)`: keep each bag's newest row.
+- `last column`, `last (desc column)`, or `last (column, column, ...)`:
+  keep each bag's row with the largest point, later columns breaking ties.
 - `dense w population column`: complete the window grid.
 - `assume { complete }`, `assume { arranged }`, `assume { confined }`:
   state a fact the checker cannot derive.
@@ -244,6 +245,7 @@ function takes.
 | `skew_pop`, `skew_samp`, `kurt_pop`, `kurt_samp` | |
 | `cov_pop`, `cov_samp`, `corr` | of two columns |
 | `quantile_w q x n` | each row counts `n` times |
+| `mode` | the most frequent value, the smallest among ties; any orderable column |
 
 The two-column functions read each column with a function:
 `stats.corr (|r| r.x) (|r| r.y) b`, and
@@ -289,7 +291,9 @@ the value and the second reads what to order by.
 | `rank` | takes the order only |
 
 `series.rank (|r| r.at) b` ranks by `at`.  Wrap an order in `desc` to
-reverse it.
+reverse it.  An order may be several values in parentheses,
+`|r| (r.day, desc r.seq)`: compared on the first, and on the next only
+among rows equal on the ones before.
 
 **`si`** is units of measure: `15.0 * si.minute`, `2.0 * si.kilometer`.
 The base units `second`, `meter`, `kilogram`, `ampere`, `kelvin`, `mole`,
@@ -308,6 +312,7 @@ through it, equal for ties.
 fold `+` (|r| r.x) b
 scan `>>` (|r| r.x) (|r| r.at) b
 fold_by (unicode.join ", ") (|r| r.name) (|r| r.at) b
+fold_by `:>` (|r| r.name) (|r| (r.x, r.at)) b
 map_ranked (|_| 1) (|below| |through| |r| below + 1) (|r| r.x) b
 ```
 

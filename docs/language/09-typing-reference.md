@@ -415,6 +415,11 @@ exponent carries `!` unless `nn(a)` holds and either `nz(a)` holds or `b`
 is a non-negative literal; on a dimensioned base a negative exponent
 needs `nz(a)`.  `int ^ int` is unchanged.
 
+An expression built only from literals, consts, units, and operators on
+them is **closed**: the checker folds it as the evaluator does, and it
+has the sign facts of its value and no `!` (ADR 0077 decision 3).  Where
+folding fails, the rules above apply and no error comes from folding.
+
 Outside those two places, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result
 type, the failure marker `!` included (ADR 0056), over a closed table:
@@ -569,6 +574,23 @@ total order), unverifiable on a lambda.  In `formal/` it is Mathlib's
 `OrderDual`, so the arrangement absorbs it at no proof cost.  Its consumers
 are the ordered primitives' order keys and `last`'s point (section 6.9).
 
+**A key may be a sequence, compared lexicographically** (ADR 0078).
+Wherever an order key is accepted, `(a, desc b, ...)` of two or more
+components orders by the first, and each later component decides only
+among elements equal on every earlier one: `|r| (r.temperature,
+r.taken_at)` in a key lambda, `last (temperature, taken_at)` as a point.
+Each component obeys the scalar key's rules (orderable, total, valid),
+and components need not share a type.  Direction is per component;
+`desc` of a sequence distributes, flipping each component, and a nested
+sequence flattens into its place.  Like `desc`, a sequence in key
+position has a checker-internal type with no spelling: it is consumed
+only by the order-key sites, so it cannot be stored, ascribed, or
+computed with, and outside a key `( ... )` is still not a value (ADR
+0030's tupled parameters are untouched).  A lambda returning a key may be
+named with `let` and passed to an order-key site.  In `formal/` the key
+is Mathlib's `Lex` of the components' orders, a `LinearOrder`, so every
+arranged theorem applies unchanged (`Mensura.IsArrangement.unique_lex`).
+
 **A scan's result is a bag, so it is the window shape**, one output row per
 input row.  Its completeness demand is nonetheless per **combiner row**, not
 per shape (ADR 0037 decision 5, settling ADR 0029's flag): under a
@@ -608,25 +630,36 @@ problem as completeness"; the checker enforces it that way.
 
 Two ways to discharge it:
 
-- **A grading (tier 1), checked.**  A projection key `|r| r.c` is tie-free when
-  `key + {c}` contains a grading (section 3, ADR 0024), because two rows of one
-  fiber agreeing on `c` then agreed on a whole grading and are the same row.
-  `Mensura.keyInjOn_demote_tag` is that argument.  This makes the common window
-  shape ceremony-free: a history keyed by `(entity, time)` and `demote`d to
-  `entity` carries the grading through the key move unchanged, so the time is
-  unique within each group by construction.  A `desc` marker is transparent to
-  the question, since the dual of an injective key is injective.
-- **`assume { arranged }` (tier 3), claimed.**  For an ungraded column or a
-  computed key, the obligation is admitted locally and visibly, exactly as
+- **The row's identity (tiers 1 and 2), checked** (ADR 0078 decision 2).
+  Let `P` be the columns the key's components project (`r.c`, `desc r.c`,
+  or a bare column name in `last`).  The key is tie-free when the current
+  key columns together with `P` contain a grading (section 3, ADR 0024),
+  because two tied rows of one fiber then agree on a whole grading and are
+  the same row (`Mensura.keyInjOn_of_gradedOn`, which generalizes
+  `Mensura.keyInjOn_demote_tag` from one column to the union); or when they
+  cover every column of the row, because two tied rows are then equal
+  rows, and choosing between equal rows chooses the same row
+  (`Mensura.keyInjOn_of_covers`).  It is the union that must be graded,
+  not any one component: `(temperature, taken_at)` after `demote taken_at`
+  is tie-free though `temperature` is not.  A computed component
+  contributes no column and spoils none, since a sequence is injective
+  whenever a sub-sequence is.  This makes the common window shape
+  ceremony-free: a history keyed by `(entity, time)` and `demote`d to
+  `entity` carries the grading through the key move unchanged, so the
+  time is unique within each group by construction.  A `desc` marker is
+  transparent to the question, since the dual of an injective key is
+  injective.
+- **`assume { arranged }` (tier 3), claimed.**  For an order no grading
+  covers, the obligation is admitted locally and visibly, exactly as
   `assume { complete }` admits completeness (section 8).  This is the home ADR
   0029 Decision 11 left open for its arbitrary-tiebreak hatch; ADR 0017's block
   form was written to generalize this way, so it needs no new surface.
 
 A key the checker can neither prove nor see claimed is an **error**, not a
-silent stable sort.  Tier 2 (lexicographic tuple keys) is still not
-expressible, and when it lands the grading lookup must extend to the tuple's
-whole component set, since a tuple can be injective when no single component
-is.  Where ties are genuinely unresolvable the arrangement is still a stable
+silent stable sort, and the diagnostic names the remedy first: end the
+order in the columns that identify the row (naming them when a grading or
+the every-column rule says which), and only then the claim.  Where ties are
+genuinely unresolvable the arrangement is still a stable
 sort, so a claimed-but-false key gives a reproducible answer rather than a
 nondeterministic one; that is a courtesy of the implementation, not a
 guarantee the type carries.
@@ -749,8 +782,9 @@ missing value (`|v| v ?? false`), and `bag.count_true` is rejected.  Under
 
 **The descriptive statistics are a library too.**  The bundled `stats`
 module (`12-modules-and-imports.md`) defines them from `fold`, and the
-order statistics (`median`, `quantile`, `quantile_w`) from `fold` over
-`map_ranked`, with no new primitive or combiner, so this reference carries
+order statistics (`median`, `quantile`, `quantile_w`) and the mode
+(`mode`) from `fold` over `map_ranked`, with no new primitive or
+combiner, so this reference carries
 no rule of its own for
 any of them: each binding types as its definition does, and its value and
 convention are documented beside that definition in
@@ -822,8 +856,21 @@ failed value is not missing and a missing one is not invalid.  A test on
 a path narrows the branch it guards (ADR 0059): with `T(c)` and `F(c)` the
 facts `c` establishes where it is true and false (`p is missing` gives
 `F = {p without ?}`, `p is invalid` gives `F = {p without !}`, `not`
-swaps them, `and` unions the `T`s, `or` unions the `F`s, anything else
-gives none),
+swaps them, `and` unions the `T`s and intersects the `F`s, `or` unions
+the `F`s and intersects the `T`s).  A comparison of a path `p` with an
+expression `e` gives `p` sign facts (ADR 0077 decision 1): `T(p > e)` is
+`nz(p), nn(p)` where `nn(e)`; `T(p >= e)` is `nn(p)` where `nn(e)`, and
+`nz(p)` too where also `nz(e)`; `T(p < e)` is `nz(p)` where `e` is a
+constant `<= 0`, and `T(p <= e)` where it is one `< 0`; `F` of an
+ordering is `T` of its converse (`F(p < e) = T(p >= e)`, and so on);
+on an `int`, `T(p == e)` is `e`'s facts and `F(p == e)` is `nz(p)` where
+`e` is the constant `0`, and `!=` swaps them.  Either operand may be the
+path.  A defaulted condition (ADR 0077 decision 5) gives
+`T((c) ?? false) = T(c)` with every path `c` reaches through lifting
+operators without `?`, and `F((c) ?? false)` none; `(c) ?? true` is the
+mirror, and `!!` the same with `!`.  Anything else gives none.  The
+facts are sound by `Cond.guard_sound` in
+`formal/Mensura/Expr/Guard.lean`:
 
 ```
 Gamma |- c : bool    Gamma, T(c) |- a : U    Gamma, F(c) |- b : U
@@ -849,8 +896,10 @@ unless it failed and the default then; the default has the same domain,
 dimension included.  Both are right-associative, so a chain discharges at
 its first value and is free of the marker exactly when its final default
 is.  `??` leaves a failure failed and `!!` leaves an absence absent.  The
-default's markers arrive only where the default can: a total left operand
-makes the default of `??` unreachable.
+default's markers arrive only where the default can.  A discharge with
+nothing to remove, `e ?? d` with `m1` false or `e !! d` with `f1` false,
+is an error (ADR 0077 decision 6), except in a function body checked per
+call (a const function or a bundled module's binding).
 
 The literals `missing` and `invalid` have no type of their own
 (ADR 0056, Decision 9).  As the default of a discharge the literal takes
@@ -1401,6 +1450,7 @@ the device was working.
 ```
 last : p -> Table -> Table
 last : desc p -> Table -> Table
+last : (p1, desc p2, ...) -> Table -> Table
 ```
 
 Keeps, per fiber, the row with the maximal point `p`, which is
@@ -1430,6 +1480,23 @@ row either way.  The marker must be parenthesized, an unparenthesized
 `last desc p` being two arguments.  No `earliest` exists (ADR 0037
 decision 7, direction settled).  The name is relative to the arrangement,
 which is what the marker reverses, rather than to time (ADR 0044).
+
+**The point may be a sequence** (section 5.4, ADR 0078), so `last` is the
+row at an extreme with a stated tie order: `last (temperature,
+taken_at)` keeps the hottest row, the latest among equally hot ones, and
+`last (desc (temperature, desc taken_at))` the coldest, again the latest
+among equals.  Each component obeys the point's rules (an orderable,
+total attribute), and tie-freedom is the sequence's: its columns with the
+key columns contain a grading or cover every column, so `last
+(sampled_at, amplitude)` over a bag registry, which seeds no grading,
+needs no claim when those are its only attributes.  A missing value has
+no place in the order and no rule places it first or last: a placement is
+a leading component computed upstream.  A field of the row at an extreme
+is `` fold_by `:>` `` (or `` `<:` ``) with a sequence key, and every tied
+row is `map_ranked` with `through == #b`, which carries no tie demand.
+The mode is the counting case: count per value, `demote` the value, then
+`last (n, v)`, the direction of `v` choosing among equally frequent
+values.
 
 ### 6.10  `dense` (complete the window grid) -- Tier A
 
@@ -1657,10 +1724,10 @@ block form generalizes later without a surface change", and it is the home ADR
 qualifier axis in spirit: each records an assertion about the data, not a
 derived fact, and each is scoped to the pipeline stage that makes it.
 
-Prefer deriving over claiming where the shape allows it.  A tie-free order key
-projected out of the key needs no claim at all (section 5.4,
-`Mensura.keyInjOn_demote_tag`), and `assume { arranged }` is for orders that are
-genuinely ambiguous rather than a line to paste.
+Prefer deriving over claiming where the shape allows it.  An order that ends
+in the row's identity needs no claim at all (section 5.4,
+`Mensura.keyInjOn_of_gradedOn`), and `assume { arranged }` is for orders that
+are genuinely ambiguous rather than a line to paste.
 
 ## 10.  Consolidated effect matrix
 
