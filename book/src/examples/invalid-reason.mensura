@@ -1,0 +1,28 @@
+// A rule on a parameter, stated once with its reason.
+let share {
+  |f| |x| if f >= 0.0 and f <= 1.0 then f * x
+          else invalid "a share is a fraction in [0, 1]"
+}
+
+unit Batch {
+  id: text
+}
+
+store batches {
+  unit { Batch }
+  attr {
+    weight: real
+    ratio: real
+  }
+}
+
+view shares {
+  batches
+    |> flat_map |_, r| (
+         // A fraction written as a number: checked here, and plain.
+         .quarter = share 0.25 r.weight,
+         // A ratio known per row may break the rule, so `!!` says what
+         // to store then.
+         .part = share r.ratio r.weight !! missing
+       )
+}

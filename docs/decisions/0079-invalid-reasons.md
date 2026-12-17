@@ -2,11 +2,13 @@
 
 ## Status
 
-Proposed.  Amends `0056-failure-marker.md` decision 9: the `invalid`
+Accepted.  The boolean folding and the reasoned `invalid` of "Formal
+backing" are proved in `formal/Mensura/Expr/BoolFold.lean`.  Amends
+`0056-failure-marker.md` decision 9: the `invalid`
 literal carries a required reason, `invalid "msg"`.  Builds on
 `0075-module-scope-and-exports.md` (private module helpers, call errors
 reported at the argument) and `0077-guards-discharge-failure.md` (the
-folding of closed expressions, decision 3), both Proposed; this ADR
+folding of closed expressions, decision 3); this ADR
 extends that folding to booleans and qualifies its "no new error comes
 from folding".  Relies on `0030-const-functions.md` decision 4 (each
 call checked by substitution).  Implementation touches

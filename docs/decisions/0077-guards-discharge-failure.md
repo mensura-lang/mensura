@@ -113,7 +113,9 @@ rounding and source order (ADR 0060 decision 4), so the value the
 checker sees is the value the row sees.  Where folding fails or does
 not apply, the rules of ADR 0056 decision 7 are used as today; no new
 error comes from folding.  ADR 0079 extends this folding to booleans
-and lets an `invalid` carry a reason.
+and qualifies the last clause: a closed expression that folds to a
+failure, such as a literal division by zero, is now an error with the
+failure's reason.
 
 ### 4.  Missing and failed operands
 

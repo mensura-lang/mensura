@@ -418,7 +418,26 @@ needs `nz(a)`.  `int ^ int` is unchanged.
 An expression built only from literals, consts, units, and operators on
 them is **closed**: the checker folds it as the evaluator does, and it
 has the sign facts of its value and no `!` (ADR 0077 decision 3).  Where
-folding fails, the rules above apply and no error comes from folding.
+folding does not apply, the rules above apply.  Folding covers the
+boolean operators too (ADR 0079): a comparison of two folded operands,
+and `not`, `and`, `or` when every operand folds, fold to `true` or
+`false` (`fold_sound` in `formal/Mensura/Expr/BoolFold.lean`).  A closed
+expression that folds to a failure (`1.0 / 0`) is surely invalid.
+
+```
+Gamma |- c folds to true    Gamma |- a : T[m1, f1]    Gamma |- b : T[m2, f2]
+----------------------------------------------------------------------------- (IfFolded)
+Gamma |- if c then a else b : T[m1, f1]
+```
+
+and symmetrically for `false`; `b` is still checked.  `invalid "msg"`
+takes its type from the other branch, as the literal always has, and is
+the surely invalid value when its branch is the one taken.  A value
+that is surely invalid is a compile error carrying its reason, written
+or built-in (`06-expressions.md`, "Folding decides"): at the condition
+or the failing operation in a view, and at the deciding argument of a
+call, whose body is typed with the arguments' values; inside a function
+body the failed value is carried to that call.
 
 Outside those two places, a conversion is written as `cast` (ADR 0053,
 `06-expressions.md`, "Conversions").  The bracket's type is the result

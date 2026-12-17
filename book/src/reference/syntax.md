@@ -152,7 +152,8 @@ The expressions:
   `s |> parse[real!] "{:,}"`: a value from a text.
 - `parse[.a: int!, .b: real!] "{.a} x {.b}" s`, read as
   `(parse[...] t s).a`: a record from a text.
-- `missing`, `invalid`: a missing or invalid value.
+- `missing`, `invalid "reason"`: a missing or invalid value; the reason, a
+  string literal, is required and says which rule the value broke.
 - `{ let a = x; let b = a * 2.0; (.a = a, .b = b) }`: a block, anywhere
   its result may stand.
 
