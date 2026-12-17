@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+<p align="center">
+  <a href="https://doi.org/10.5281/zenodo.25338669"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25338669.svg" alt="DOI 10.5281/zenodo.25338669"></a>
+</p>
+
 A statically typed language for data handling.
 
 Mensura is a programming language in which the type system encodes properties
@@ -100,7 +104,9 @@ for the phased plan.
 
 If you use Mensura in your work, please cite it with the metadata in
 `CITATION.cff` (GitHub's "Cite this repository" button reads it).  Each
-release is archived on Zenodo with its own DOI.
+release is archived on Zenodo with its own DOI; the concept DOI
+[10.5281/zenodo.25338669](https://doi.org/10.5281/zenodo.25338669) always
+resolves to the latest release.
 
 ## License
 
