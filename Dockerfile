@@ -1,6 +1,7 @@
 # The toolchain image a deployment runs `mensura serve` from (ADR 0046
 # decision 4).  CI publishes it as ghcr.io/mensura-lang/mensura, tagged
-# `main` and `sha-<short commit>`; a deployment pins one of the latter.
+# `<version>` on a release tag and `main` from the main branch; a lasting
+# deployment pins a version.
 #
 # The runtime stage carries the `mensura` binary and nothing else: no
 # shell, no package manager.  `mensura health` is the readiness check.
