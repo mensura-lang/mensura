@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.  Issue #188.  Changes no rule: it settles where the fact a
+Accepted.  Issue #188.  Changes no rule: it settles where the fact a
 batch run seems to supply lives, using what
 `0033-registry-declarations.md`, `0035-completeness-cleared-by-demote.md`,
 `0058-batch-load-and-export.md`, and `0067-keyless-tables.md` already
