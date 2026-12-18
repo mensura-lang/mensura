@@ -1,8 +1,11 @@
 //! View bodies: typing a block of `let` statements and its result.
 
-use mensura_syntax::{Block, Stmt};
+use std::collections::HashSet;
+
+use mensura_syntax::{Block, Expr, Stmt};
 
 use crate::expr_check::TypeError;
+use crate::refs::pipeline_references;
 use crate::table::TableType;
 
 use super::{PipeTy, Sources, error, te, type_pipeline};
@@ -15,12 +18,32 @@ pub fn type_view_body(sources: &Sources, block: &Block) -> Result<PipeTy, Vec<Ty
     let mut env = sources.clone();
     let mut errs = Vec::new();
     let mut result: Option<PipeTy> = None;
+    // A `let` whose pipeline failed has been reported; a later statement
+    // reading it is skipped, rather than calling the name an unknown source.
+    let mut failed: HashSet<String> = HashSet::new();
+    let reads_failed = |e: &Expr, failed: &HashSet<String>| {
+        pipeline_references(e)
+            .iter()
+            .any(|(n, _)| failed.contains(n))
+    };
     let last = block.stmts.len().saturating_sub(1);
     for (i, stmt) in block.stmts.iter().enumerate() {
         match stmt {
+            Stmt::Let { name, value, .. } if reads_failed(value, &failed) => {
+                failed.insert(name.name.clone());
+            }
+            Stmt::LetPair {
+                left, right, value, ..
+            } if reads_failed(value, &failed) => {
+                fail_pair(&mut failed, &left.name, &right.name);
+            }
+            Stmt::Expr(e) if reads_failed(e, &failed) => {}
             Stmt::Let { name, value, .. } => match type_pipeline(&env, value) {
                 Ok(pipe) => env.bind(&name.name, pipe),
-                Err(e) => errs.extend(e),
+                Err(e) => {
+                    errs.extend(e);
+                    failed.insert(name.name.clone());
+                }
             },
             Stmt::LetPair {
                 left,
@@ -50,6 +73,7 @@ pub fn type_view_body(sources: &Sources, block: &Block) -> Result<PipeTy, Vec<Ty
                     }
                     Err(e) => {
                         errs.extend(e);
+                        fail_pair(&mut failed, &left.name, &right.name);
                         None
                     }
                 };
@@ -87,6 +111,15 @@ pub fn type_view_body(sources: &Sources, block: &Block) -> Result<PipeTy, Vec<Ty
                 crate::blocks::no_result(block, "a view body must end in a table expression");
             errs.push(te(&msg, at));
             Err(errs)
+        }
+    }
+}
+
+/// Mark the names of a failed `let (a, b)`; `_` binds nothing.
+fn fail_pair(failed: &mut HashSet<String>, left: &str, right: &str) {
+    for name in [left, right] {
+        if name != "_" {
+            failed.insert(name.to_string());
         }
     }
 }

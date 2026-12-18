@@ -8,7 +8,7 @@
 //! magnitude plus its dimension, which is how units are ordinary constants
 //! (ADR 0026, Decision 7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mensura_syntax::{
@@ -161,6 +161,7 @@ pub(crate) fn eval_const_bindings(
             .collect::<BTreeMap<_, _>>(),
         modules,
         done: BTreeMap::new(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -217,6 +218,7 @@ pub(crate) fn eval_const_expr(
         decls: BTreeMap::new(),
         modules,
         done: consts.clone(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -256,6 +258,7 @@ pub(crate) fn fold_binary(
         decls: BTreeMap::new(),
         modules: &modules,
         done: BTreeMap::new(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -383,6 +386,9 @@ struct Evaluator<'a> {
     decls: BTreeMap<&'a str, &'a ConstDecl<'a>>,
     modules: &'a BTreeMap<String, &'static ModuleEnv>,
     done: BTreeMap<String, ConstValue>,
+    /// Bindings whose evaluation failed and was reported; a reader of one
+    /// fails silently rather than reporting the same error again.
+    failed: BTreeSet<String>,
     in_progress: Vec<String>,
     /// Current function-application nesting depth; see [`MAX_APPLY_DEPTH`].
     depth: u32,
@@ -472,6 +478,9 @@ impl<'a> Evaluator<'a> {
         if let Some(v) = self.done.get(name) {
             return Some(v.clone());
         }
+        if self.failed.contains(name) {
+            return None;
+        }
         // A program cannot redeclare a base unit (the resolver rejects
         // it), so a declaration of one is a bundled module's member, read
         // qualified: `calendar.second` (ADR 0073).
@@ -511,8 +520,13 @@ impl<'a> Evaluator<'a> {
         self.in_progress.push(name.to_string());
         let value = self.eval_block(decl.value, &mut Vec::new());
         self.in_progress.pop();
-        if let Some(v) = &value {
-            self.done.insert(name.to_string(), v.clone());
+        match &value {
+            Some(v) => {
+                self.done.insert(name.to_string(), v.clone());
+            }
+            None => {
+                self.failed.insert(name.to_string());
+            }
         }
         value
     }

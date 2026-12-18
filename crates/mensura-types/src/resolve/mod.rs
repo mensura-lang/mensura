@@ -17,7 +17,7 @@
 //! [`Schema`]: crate::model::Schema
 //! [`ViewPlan`]: crate::model::ViewPlan
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use mensura_syntax::{
     EnumDecl, Item, LetKind, PartitionDecl, Program, ShapeDecl, Span, StoreDecl, TypeExpr,
@@ -360,6 +360,9 @@ fn check_value_names(program: &Program, decls: &Declarations, errors: &mut Vec<R
 struct ValueEnv {
     modules: BTreeMap<String, &'static ModuleEnv>,
     const_values: BTreeMap<String, ConstValue>,
+    /// The consts whose evaluation failed and was reported; a view reading
+    /// one fails silently rather than calling the name unknown.
+    failed_consts: BTreeSet<String>,
     ambient: crate::expr_check::Ambient,
     subst: crate::lower::Subst,
 }
@@ -450,9 +453,15 @@ fn value_environment(decls: &Declarations, errors: &mut Vec<ResolveError>) -> Va
         enum_types.insert(e.name.name.clone(), domain);
     }
     let subst = crate::lower::Subst::new(&const_values, &modules, enum_types);
+    let failed_consts = const_decls
+        .iter()
+        .map(|d| d.name.name.clone())
+        .filter(|n| !const_values.contains_key(n))
+        .collect();
     ValueEnv {
         modules,
         const_values,
+        failed_consts,
         ambient,
         subst,
     }
@@ -2300,6 +2309,17 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_const_is_reported_once() {
+        // Its readers, direct or through another binding, fail silently.
+        let errs = errors(
+            "let a { 1.0 + \"x\" }
+             let b { a * 2.0 }
+             let c { b + a }",
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+
+    #[test]
     fn const_blocks_host_local_lets() {
         // The value body is the ordinary statement block (ADR 0027,
         // Decision 1 as revised): local `let`s scope lexically and the
@@ -2992,6 +3012,20 @@ mod tests {
         assert_eq!(names, ["adults", "adults_feat"]);
         // The runtime body reads the source through a split.
         assert_eq!(program.views[1].sources, ["adults"]);
+    }
+
+    #[test]
+    fn a_failed_const_fails_its_view_readers_silently() {
+        // The const's own error is the only one: a view reading it, and a
+        // view reading that view, are skipped.
+        let src = format!(
+            "{PATIENTS}
+            let cap {{ 1.0 + \"x\" }}
+            view capped {{ patients |> flat_map |_, r| (.x = cap) }}
+            view again {{ capped }}"
+        );
+        let ms = messages(&src);
+        assert_eq!(ms.len(), 1, "{ms:?}");
     }
 
     #[test]

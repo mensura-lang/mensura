@@ -2603,6 +2603,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_let_fails_its_readers_silently() {
+        // The `let`'s own error is the only one: its readers, direct or
+        // through another `let`, are not reported as unknown sources.
+        let s = sample_sources();
+        for src in [
+            "view v { let a = readings |> promote ghost; a }",
+            "view v { let a = readings |> promote ghost; let b = a; b |> union }",
+            "view v { let (a, b) = readings |> promote ghost; (a, b) |> union }",
+        ] {
+            let errs = type_view(&s, &view_body(src)).expect_err(src);
+            assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        }
+    }
+
+    #[test]
     fn let_pair_binds_the_sides_of_a_split() {
         // ADR 0047: each name is a side, with its sibling lineage tag.
         let s = sample_sources();

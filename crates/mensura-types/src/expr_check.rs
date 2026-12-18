@@ -1441,11 +1441,25 @@ fn bind_block<'e>(ctx: &Context, block: &'e Block) -> Result<(Context, &'e Expr)
     };
     let mut ctx = ctx.clone();
     let mut errs = Vec::new();
+    // A `let` that failed has been reported; one reading it is skipped,
+    // rather than calling the name unknown.
+    let mut failed: Vec<&str> = Vec::new();
     for stmt in lets {
         match stmt {
+            Stmt::Let { name, value, .. }
+                if failed.iter().any(|f| crate::blocks::mentions(value, f)) =>
+            {
+                failed.push(&name.name);
+            }
             Stmt::Let { name, ty, value } => match type_binding(&ctx, ty.as_ref(), value) {
-                Ok(t) => ctx = ctx.bind_local(&name.name, t, value),
-                Err(e) => errs.extend(e),
+                Ok(t) => {
+                    failed.retain(|f| *f != name.name);
+                    ctx = ctx.bind_local(&name.name, t, value);
+                }
+                Err(e) => {
+                    errs.extend(e);
+                    failed.push(&name.name);
+                }
             },
             Stmt::LetPair { span, .. } => errs.push(TypeError::new(
                 "`let (a, b)` destructures a `split`'s pair, which only a view body has",
@@ -9581,6 +9595,22 @@ mod tests {
                 errs.iter().any(|e| e.message.contains(needle)),
                 "{src}: {errs:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_block_let_fails_its_readers_silently() {
+        // The failed `let` is the only error: a later `let` reading it,
+        // directly or through another, is not an unknown name.  A rebinding
+        // that types clears the failure.
+        let row = row_ctx();
+        for (src, count) in [
+            ("{ let a = r.ghost; let b = a + 1; let c = b; c }", 1),
+            ("{ let a = r.ghost; let b = r.alsoghost; a + b }", 2),
+            ("{ let a = r.ghost; let a = r.size; let b = a; b }", 1),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert_eq!(errs.len(), count, "{src}: {errs:?}");
         }
     }
 

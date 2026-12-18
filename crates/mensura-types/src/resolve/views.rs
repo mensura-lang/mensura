@@ -45,6 +45,7 @@ pub(super) fn check_views(
     let ValueEnv {
         modules,
         const_values,
+        failed_consts,
         ambient,
         subst,
     } = env;
@@ -96,9 +97,13 @@ pub(super) fn check_views(
             }
         }
         for v in order {
-            if table_references(&v.body)
+            let reads_failed_const = failed_consts
                 .iter()
-                .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
+                .any(|c| crate::blocks::read_later(&v.body.stmts, c));
+            if reads_failed_const
+                || table_references(&v.body)
+                    .iter()
+                    .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
             {
                 failed.insert(&v.name.name);
                 for p in pending.iter().filter(|p| p.source.name == v.name.name) {
