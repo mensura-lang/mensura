@@ -772,6 +772,16 @@ mod tests {
                 "readings |> flat_map |k, r| { let t = k.ts; (.ts = t) }",
                 "may not set the key column `ts`",
             ),
+            // A row value obeys the same rule: returning the key `k` set
+            // the key column, which was then stored twice.
+            (
+                "readings |> flat_map |k, r| if r.flag then k else ()",
+                "may not set the key column `ts`",
+            ),
+            (
+                "readings |> flat_map |k, r| { let x = k; (x, r) }",
+                "may not set the key column `ts`",
+            ),
             (
                 "readings |> lookup machines |_, r| { let m = r.machine; (.vendor = m) }",
                 "machine",
