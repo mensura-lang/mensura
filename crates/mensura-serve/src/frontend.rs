@@ -20,6 +20,23 @@ pub fn resolve_source(path: &Path, src: &str) -> Result<ResolvedProgram, Vec<Str
     let report = |message: &str, span: Span| diagnostic::render(path, src, message, span);
     let tokens = tokenize(src).map_err(|e| vec![report(&e.message, e.span)])?;
     let program = parse(&tokens).map_err(|e| vec![report(&e.message, e.span)])?;
-    mensura_types::resolve(&program)
-        .map_err(|errors| errors.iter().map(|e| report(&e.message, e.span)).collect())
+    // Each diagnostic is one string: the error, then its notes.
+    mensura_types::resolve(&program).map_err(|errors| {
+        errors
+            .iter()
+            .map(|e| {
+                let mut out = report(&e.message, e.span);
+                for note in &e.notes {
+                    out.push('\n');
+                    out.push_str(&diagnostic::render_note(
+                        path,
+                        src,
+                        &note.message,
+                        note.span,
+                    ));
+                }
+                out
+            })
+            .collect()
+    })
 }

@@ -11,7 +11,7 @@ use crate::table::{
     Reductions, TableType, Totality,
 };
 
-use super::rows::{elaborate_record, names_key_column};
+use super::rows::{KeyHit, elaborate_record, key_column_errors, names_key_column};
 use super::{PipeTy, Sources, column_of, error, expect_table, failing_column, lambda_params, te};
 
 /// `map_bags |k, b| record` (section 6.2, Tier A): transform each group. The
@@ -123,22 +123,20 @@ fn bag_record_content(
     // as its dotted columns.
     let mut leaves: Vec<(String, Ty, Span, Option<&Expr>)> = Vec::new();
     let mut errs = Vec::new();
+    let mut hits = Vec::new();
     for field in fields {
-        let (name, span) = match &field {
-            Elaborated::Field(f) => (f.name.name.clone(), f.name.span),
+        let (name, span, spread) = match &field {
+            Elaborated::Field(f) => (f.name.name.clone(), f.name.span, false),
             Elaborated::Spread {
                 name,
                 value: (_, span),
-            } => (name.clone(), *span),
+            } => (name.clone(), *span, true),
         };
         // The key is preserved, so the record may not set it: without this
         // an explicit `.machine = k.machine` (or a `...k`) duplicated the
         // key column.
         if names_key_column(key, &name) {
-            errs.push(te(
-                format!("a `map_bags` record may not set the key column `{name}`"),
-                span,
-            ));
+            hits.push(KeyHit { name, span, spread });
             continue;
         }
         match field {
@@ -151,6 +149,7 @@ fn bag_record_content(
             } => flatten_group(name, ty, span, &mut leaves),
         }
     }
+    errs.extend(key_column_errors("a `map_bags` record", hits, false));
     let mut columns = Vec::new();
     let mut totality = Totality::all_total();
     let mut reductions = Reductions::new();

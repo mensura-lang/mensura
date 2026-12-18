@@ -996,13 +996,24 @@ fn resolve_combiner(raw: &str, span: Span) -> Result<BinOp, Vec<TypeError>> {
 pub struct TypeError {
     pub message: String,
     pub span: Span,
+    /// Context for the error at other spans, such as the call whose body
+    /// it is in; not errors of their own.
+    pub notes: Vec<Note>,
+}
+
+/// A secondary location of a diagnostic, with what happens there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub message: String,
+    pub span: Span,
 }
 
 impl TypeError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
+    pub(crate) fn new(message: impl Into<String>, span: Span) -> Self {
         TypeError {
             message: message.into(),
             span,
+            notes: Vec::new(),
         }
     }
 }
@@ -1441,11 +1452,25 @@ fn bind_block<'e>(ctx: &Context, block: &'e Block) -> Result<(Context, &'e Expr)
     };
     let mut ctx = ctx.clone();
     let mut errs = Vec::new();
+    // A `let` that failed has been reported; one reading it is skipped,
+    // rather than calling the name unknown.
+    let mut failed: Vec<&str> = Vec::new();
     for stmt in lets {
         match stmt {
+            Stmt::Let { name, value, .. }
+                if failed.iter().any(|f| crate::blocks::mentions(value, f)) =>
+            {
+                failed.push(&name.name);
+            }
             Stmt::Let { name, ty, value } => match type_binding(&ctx, ty.as_ref(), value) {
-                Ok(t) => ctx = ctx.bind_local(&name.name, t, value),
-                Err(e) => errs.extend(e),
+                Ok(t) => {
+                    failed.retain(|f| *f != name.name);
+                    ctx = ctx.bind_local(&name.name, t, value);
+                }
+                Err(e) => {
+                    errs.extend(e);
+                    failed.push(&name.name);
+                }
             },
             Stmt::LetPair { span, .. } => errs.push(TypeError::new(
                 "`let (a, b)` destructures a `split`'s pair, which only a view body has",
@@ -2061,7 +2086,11 @@ fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>
         None if name == "format" => type_format(ctx, &[], span),
         None if name == "parse" => Err(vec![parse_needs_bracket(span)]),
         None => Err(vec![TypeError::new(
-            format!("unknown name `{name}`{}", import_hint(name)),
+            format!(
+                "unknown name `{name}`{}{}",
+                import_hint(name),
+                member_hint(ctx, name)
+            ),
             span,
         )]),
     }
@@ -2106,6 +2135,11 @@ pub(crate) fn import_hint(name: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// The hint for an unqualified name a bundled module exports.
+fn member_hint(ctx: &Context, name: &str) -> String {
+    crate::modules::member_hint(name, &|m| ctx.lookup(m).is_some())
 }
 
 fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<TypeError>> {
@@ -2333,7 +2367,7 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 fn not_applicable(ctx: &Context, head: &Expr) -> Vec<TypeError> {
     let message = match &head.kind {
         ExprKind::Name(name) if ctx.lookup(name).is_none() => {
-            format!("unknown function `{name}`")
+            format!("unknown function `{name}`{}", member_hint(ctx, name))
         }
         ExprKind::Name(name) => format!("`{name}` is not a function, so it cannot be applied"),
         _ => "only a function named by `let` or a module can be applied".to_string(),
@@ -2492,12 +2526,29 @@ fn apply_closure(
             Err(module_call_error(name, ctx, args, errs, step, &try_call))
         }
         Err(CallError::Body { mut errs, .. }) => {
-            errs.push(TypeError::new(
+            note_application(
+                &mut errs,
                 format!("while applying `{name}` here"),
                 head_span,
-            ));
+            );
             Err(errs)
         }
+    }
+}
+
+/// Mark each error of a function's body with the application it came
+/// through: a note, not an error of its own.  With no error to mark, the
+/// application itself is the error.
+fn note_application(errs: &mut Vec<TypeError>, message: String, span: Span) {
+    if errs.is_empty() {
+        errs.push(TypeError::new(message, span));
+        return;
+    }
+    for err in errs.iter_mut() {
+        err.notes.push(Note {
+            message: message.clone(),
+            span,
+        });
     }
 }
 
@@ -2660,7 +2711,22 @@ fn module_call_error(
     let marker = accepted
         .iter()
         .any(|(_, ty)| probe_domain(ty) == probe_domain(&actual));
+    // `??` and `!!` take one value, so a bag's values are discharged one
+    // by one inside `map`, or its rows dropped by an earlier stage; a bag
+    // column stays aligned with its rows, so nothing filters it alone.
+    let is_bag = matches!(actual, Ty::Bag { .. });
     let hint = match (marker, probe_opt(&actual)) {
+        (true, Optionality::Optional) if is_bag => {
+            "; give each missing value a meaning with `map (|v| v ?? d)`, \
+             or drop the rows where it is missing in a stage before this one"
+        }
+        (true, Optionality::Failing) if is_bag => {
+            "; give each failed value a meaning with `map (|v| v !! d)`"
+        }
+        (true, Optionality::OptionalFailing) if is_bag => {
+            "; give each missing or failed value a meaning inside `map (|v| ...)` \
+             with `??` and `!!`"
+        }
         (true, Optionality::Optional) => "; state what a missing value means with `??`",
         (true, Optionality::Failing) => "; state what a failed value means with `!!`",
         (true, Optionality::OptionalFailing) => {
@@ -3471,7 +3537,7 @@ fn apply_mapper(
                 err.span = span;
             }
         }
-        errs.push(TypeError::new(format!("while applying {what} here"), span));
+        note_application(&mut errs, format!("while applying {what} here"), span);
         errs
     })
 }
@@ -7443,16 +7509,6 @@ mod tests {
         ] {
             assert_eq!(markers(&ctx, src), (ColumnType::Real, want), "{src}");
         }
-        // Missing values are never skipped: the fold inside rejects an
-        // optional bag, and the diagnostic lands on the argument, not inside
-        // the module's source.
-        let src = "stats.std_samp b.peak";
-        let errs = ty_of(&ctx, src).expect_err("an optional bag");
-        assert!(errs.iter().any(|e| e.message.contains("`??`")), "{errs:?}");
-        assert!(
-            errs.iter().all(|e| e.span.slice(src) == "b.peak"),
-            "{errs:?}"
-        );
     }
 
     // ADR 0075 decision 6: a call to a module function fails at the
@@ -7492,6 +7548,20 @@ mod tests {
                 "stats.var_pop b.size",
                 &["`stats.var_pop` takes a bag of `real`", "cast[real]"],
                 "b.size",
+            ),
+            // Missing values are never skipped.  `??` takes one value, so
+            // an optional bag is discharged per value inside `map`, or its
+            // rows dropped upstream; a bag column stays aligned with its
+            // rows, so nothing filters it alone.
+            (
+                bag_ctx(),
+                "stats.mean b.peak",
+                &[
+                    "found a bag of `real?`",
+                    "`map (|v| v ?? d)`",
+                    "drop the rows",
+                ],
+                "b.peak",
             ),
             (
                 bag_ctx(),
@@ -9490,6 +9560,8 @@ mod tests {
         for (src, needle) in [
             ("row_count r.size", "unknown function `row_count`"),
             ("row_count 1 2", "unknown function `row_count`"),
+            // A bundled module's member written unqualified names its module.
+            ("abs r.temperature", "did you mean `math.abs`?"),
             ("r.size 1", "only a function named by `let` or a module"),
             ("(1, 2) == 1", "a tuple is not a single value"),
         ] {
@@ -9562,6 +9634,22 @@ mod tests {
                 errs.iter().any(|e| e.message.contains(needle)),
                 "{src}: {errs:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_block_let_fails_its_readers_silently() {
+        // The failed `let` is the only error: a later `let` reading it,
+        // directly or through another, is not an unknown name.  A rebinding
+        // that types clears the failure.
+        let row = row_ctx();
+        for (src, count) in [
+            ("{ let a = r.ghost; let b = a + 1; let c = b; c }", 1),
+            ("{ let a = r.ghost; let b = r.alsoghost; a + b }", 2),
+            ("{ let a = r.ghost; let a = r.size; let b = a; b }", 1),
+        ] {
+            let errs = ty_of(&row, src).expect_err(src);
+            assert_eq!(errs.len(), count, "{src}: {errs:?}");
         }
     }
 

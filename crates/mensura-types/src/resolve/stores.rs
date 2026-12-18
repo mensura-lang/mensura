@@ -810,7 +810,11 @@ pub(super) fn add_column(
     if is_key && !ct.is_key_eligible() {
         errors.push(ResolveError::new(
             format!(
-                "a key field must be a key-eligible type: `{}` cannot be a key",
+                "a key field must be a key-eligible type: `{}` cannot be a key; \
+                 a unit's fields identify a row, so a measurement belongs in \
+                 the store's `attr` block (a file with no identifying column \
+                 can number its rows with an `int` field bound with \
+                 `index = true`)",
                 type_name(&ct)
             ),
             field.ty.span(),

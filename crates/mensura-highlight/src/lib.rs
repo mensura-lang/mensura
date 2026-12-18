@@ -65,6 +65,8 @@ pub struct CheckError {
     pub start: usize,
     pub end: usize,
     pub message: String,
+    /// Context at other spans, as (start, end, message).
+    pub notes: Vec<(usize, usize, String)>,
 }
 
 /// Classified spans plus the errors found, for a single source string.
@@ -118,7 +120,13 @@ pub fn highlight(src: &str) -> Highlighted {
             highlight_literals(&mut builder, &lexed.tokens);
             if let Err(resolve_errors) = resolve(&parsed.program) {
                 for err in resolve_errors {
-                    errors.push(check_error(err.span, err.message));
+                    let mut e = check_error(err.span, err.message);
+                    e.notes = err
+                        .notes
+                        .into_iter()
+                        .map(|n| (n.span.start, n.span.end, n.message))
+                        .collect();
+                    errors.push(e);
                 }
             }
         }
@@ -141,6 +149,7 @@ fn check_error(span: Span, message: String) -> CheckError {
         start: span.start,
         end: span.end,
         message,
+        notes: Vec::new(),
     }
 }
 

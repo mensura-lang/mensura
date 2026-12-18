@@ -19,8 +19,18 @@ use crate::token::Span;
 ///
 /// Only the first line of a multi-line span is shown and underlined.
 pub fn render(path: &Path, src: &str, message: &str, span: Span) -> String {
+    render_as("error", path, src, message, span)
+}
+
+/// Render a note that adds context to the diagnostic before it, in the
+/// same form under `note:`.
+pub fn render_note(path: &Path, src: &str, message: &str, span: Span) -> String {
+    render_as("note", path, src, message, span)
+}
+
+fn render_as(kind: &str, path: &Path, src: &str, message: &str, span: Span) -> String {
     let (line, col) = line_col(src, span.start);
-    let mut out = format!("error: {message}\n  --> {}:{line}:{col}", path.display());
+    let mut out = format!("{kind}: {message}\n  --> {}:{line}:{col}", path.display());
     let start = floor_char_boundary(src, span.start);
     let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
@@ -99,6 +109,20 @@ mod tests {
                 .collect();
             assert_eq!(carets, format!("{pad}{}", "^".repeat(word.chars().count())));
         }
+    }
+
+    /// A note is told apart from an error by its kind, with the same
+    /// location and excerpt.
+    #[test]
+    fn a_note_renders_as_a_note() {
+        let (src, span) = ("a b", Span::new(2, 3));
+        let note = render_note(Path::new("f"), src, "msg", span);
+        let error = render(Path::new("f"), src, "msg", span);
+        assert!(note.starts_with("note:") && error.starts_with("error:"));
+        assert_eq!(
+            note.lines().skip(1).collect::<Vec<_>>(),
+            error.lines().skip(1).collect::<Vec<_>>()
+        );
     }
 
     /// A span at the end of the text, or one that runs onto later lines,
