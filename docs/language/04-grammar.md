@@ -350,7 +350,7 @@ as `x / s`.
   and records in the expression sublanguage.  No declaration form uses `( )`.
 - **`enum` is a top-level declaration.**  An enumerated type is declared once,
   `enum Name { "v1" "v2" }`, and referenced by name in a field's type.  Its
-  name is a type (PascalCase); its variants are **string literals**, so their
+  name is a type (PascalCase by convention); its variants are **string literals**, so their
   values are explicit and may contain characters that are not valid
   identifiers (`"in-progress"`, spaces, accents), which also matches how
   categorical values are stored and matched.  Variants are compared after

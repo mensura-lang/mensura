@@ -11,7 +11,7 @@ use mensura_syntax::{
 use crate::model::{ColumnType, RETIRED_STRING, Schema};
 use crate::table::{Cardinality, TableType};
 
-use super::naming::{Case, check_case};
+use super::naming::{Folded, case_collision};
 use super::stores::{FlatUnits, declared_cardinality};
 use super::type_level::{DimAliases, resolve_type};
 use super::{Declarations, ResolveError, type_name};
@@ -127,13 +127,6 @@ fn resolve_shape(
             }
         };
         if let Some(k) = kind {
-            // A `Unit` parameter is a type parameter (PascalCase); a `text`
-            // parameter is a value parameter (snake_case).
-            let case = match k {
-                ParamKind::Unit => Case::Pascal,
-                ParamKind::Text => Case::Snake,
-            };
-            check_case(&p.name.name, p.name.span, case, "parameter", &mut errors);
             params.push((p.name.name.clone(), k));
         }
     }
@@ -175,7 +168,10 @@ fn resolve_shape(
     // Attributes.  A name may interpolate `text` parameters; its type must
     // be a primitive or enum (compound types stay deferred via `resolve_type`).
     let mut attrs = Vec::new();
+    // A shape describes a table's columns, so its literal attribute names
+    // are distinct regardless of case as a store's are (ADR 0081).
     let mut seen_literals: HashSet<&str> = HashSet::new();
+    let mut folded = Folded::default();
     for a in &sh.attrs {
         let f = &a.field;
         for seg in &f.name.segments {
@@ -190,10 +186,19 @@ fn resolve_shape(
         // A literal attribute name is checked here; an interpolated one is
         // checked on the conforming store's resolved column instead.
         if let Some(lit) = f.name.as_literal() {
-            check_case(lit, f.name.span, Case::Snake, "attribute", &mut errors);
             if !seen_literals.insert(lit) {
                 errors.push(ResolveError::new(
                     format!("duplicate attribute `{lit}`"),
+                    f.name.span,
+                ));
+            } else if let Some(earlier) = folded.insert(lit) {
+                errors.push(ResolveError::new(
+                    case_collision(
+                        "attribute",
+                        lit,
+                        earlier,
+                        "a conforming table's columns do not tell case apart",
+                    ),
                     f.name.span,
                 ));
             }

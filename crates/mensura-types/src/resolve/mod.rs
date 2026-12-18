@@ -35,7 +35,6 @@ mod stores;
 mod type_level;
 mod views;
 
-use naming::{Case, check_case};
 use shapes::resolve_shapes;
 use stores::{flatten_units, resolve_schemas};
 pub(crate) use type_level::resolve_type_builtin;
@@ -72,6 +71,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
 
     let decls = collect_declarations(program, &mut errors);
     check_dim_aliases(&decls, &mut errors);
+    naming::check_type_names(program, &mut errors);
     check_value_names(program, &decls, &mut errors);
     let env = value_environment(&decls, &mut errors);
     let tables = check_table_names(&decls, &mut errors);
@@ -138,15 +138,6 @@ fn collect_declarations<'a>(
     for item in &program.items {
         match item {
             Item::Unit(u) => {
-                check_case(&u.name.name, u.name.span, Case::Pascal, "unit", errors);
-                // Index field names are checked here, once per unit, rather
-                // than in `add_column` (which runs once per store that uses
-                // the unit) to avoid duplicate diagnostics.
-                for f in &u.fields {
-                    if let Some(lit) = f.name.as_literal() {
-                        check_case(lit, f.name.span, Case::Snake, "attribute", errors);
-                    }
-                }
                 if units.insert(&u.name.name, u).is_some() {
                     errors.push(ResolveError::new(
                         format!("duplicate unit `{}`", u.name.name),
@@ -158,7 +149,6 @@ fn collect_declarations<'a>(
             // resolution; only its `kind` differs (ADR 0033).
             Item::Store(s) | Item::Registry(s) => {
                 let noun = s.kind.keyword();
-                check_case(&s.name.name, s.name.span, Case::Snake, noun, errors);
                 if !store_names.insert(&s.name.name) {
                     errors.push(ResolveError::new(
                         format!("duplicate {noun} `{}`", s.name.name),
@@ -168,7 +158,6 @@ fn collect_declarations<'a>(
                 stores.push(s);
             }
             Item::Shape(sh) => {
-                check_case(&sh.name.name, sh.name.span, Case::Pascal, "shape", errors);
                 if shapes.insert(&sh.name.name, sh).is_some() {
                     errors.push(ResolveError::new(
                         format!("duplicate shape `{}`", sh.name.name),
@@ -177,7 +166,6 @@ fn collect_declarations<'a>(
                 }
             }
             Item::Enum(e) => {
-                check_case(&e.name.name, e.name.span, Case::Pascal, "enum", errors);
                 let mut seen = HashSet::new();
                 for v in &e.variants {
                     if !seen.insert(v.value.as_str()) {
@@ -195,21 +183,15 @@ fn collect_declarations<'a>(
                 }
             }
             Item::View(v) => {
-                check_case(&v.name.name, v.name.span, Case::Snake, "view", errors);
                 for (message, span) in crate::blocks::binding_errors(&v.body, BlockItem::View) {
                     errors.push(ResolveError::new(message, span));
                 }
                 views.push(v);
             }
             Item::Partition(p) => {
-                check_case(&p.name.name, p.name.span, Case::Snake, "partition", errors);
-                for part in &p.parts {
-                    check_case(&part.name.name, part.name.span, Case::Snake, "part", errors);
-                }
                 partitions.push(p);
             }
             Item::Import(i) => {
-                check_case(&i.name.name, i.name.span, Case::Snake, "import", errors);
                 imports.push(i);
             }
             // Only a bundled module's source gives `export` a meaning
@@ -225,7 +207,6 @@ fn collect_declarations<'a>(
                     collect_dim_alias(&l.name, params, body, &mut dim_aliases, errors);
                 }
                 LetKind::Value { ty, value } => {
-                    check_case(&l.name.name, l.name.span, Case::Snake, "let", errors);
                     for (message, span) in crate::blocks::binding_errors(value, BlockItem::Const) {
                         errors.push(ResolveError::new(message, span));
                     }
@@ -578,6 +559,30 @@ fn check_table_names<'a>(
                      they share one table namespace"
                 ),
                 p.name.span,
+            ));
+        }
+    }
+    // Tables are distinct regardless of case (ADR 0081 decision 3): a
+    // table's name is its database name, which SQLite compares and Postgres
+    // folds without regard to case, and its file name, on file systems that
+    // may ignore case.  Checked in source order, so the later declaration
+    // is the one reported.
+    let mut tables: Vec<(&mensura_syntax::Ident, &str)> = Vec::new();
+    tables.extend(decls.stores.iter().map(|s| (&s.name, s.kind.keyword())));
+    tables.extend(views.iter().map(|v| (&v.name, "view")));
+    tables.extend(partitions.iter().map(|p| (&p.name, "partition")));
+    tables.sort_by_key(|(name, _)| name.span.start);
+    let mut folded = naming::Folded::default();
+    for (name, noun) in tables {
+        if let Some(earlier) = folded.insert(&name.name) {
+            errors.push(ResolveError::new(
+                naming::case_collision(
+                    noun,
+                    &name.name,
+                    earlier,
+                    "a table's database and file names do not tell case apart",
+                ),
+                name.span,
             ));
         }
     }
@@ -953,7 +958,7 @@ mod tests {
     #[test]
     fn a_reader_of_a_failed_store_adds_no_diagnostic() {
         let src = "unit Machine { id: text }
-            store readings { unit { Machine } attr { tempC: real } }
+            store readings { unit { Machine } attr { temp: real  Temp: real } }
             store sites { unit { Machine } attr { name: text } }
             view direct { readings |> flat_map |_, r| r }
             view looked { sites |> lookup readings |k, _| (.machine = k.machine) }
@@ -966,8 +971,7 @@ mod tests {
             view part { halves.a }";
         let errs = errors(src);
         assert!(
-            errs.iter()
-                .any(|e| e.message.contains("must be snake_case")),
+            errs.iter().any(|e| e.message.contains("only in case")),
             "the root error is kept: {errs:?}"
         );
         let first_view = src.find("view direct").unwrap();
@@ -1753,62 +1757,86 @@ mod tests {
         assert!(!by("id").optional);
     }
 
-    // --- Casing convention (docs/language/05-naming-and-casing.md) ---
+    // --- Naming rules (ADR 0081, docs/language/05-naming-and-casing.md) ---
 
+    // Casing is style: what the resolver checks is that tables and columns
+    // are distinct regardless of case, and that type names do not shadow.
     #[test]
-    fn casing_rejections_name_their_rule() {
+    fn naming_rejections_name_their_rule() {
         assert_rejections(&[
+            // Tables, across stores, registries, views, and partitions.
             (
-                "unit U { id: text } store TempReadings { unit { U } }",
-                &["store `TempReadings` must be snake_case"],
+                "unit U { id: text } store readings { unit { U } } \
+                 registry Readings { unit { U } }",
+                &["registry `Readings` differs from `readings` only in case"],
             ),
             (
-                "unit machine { id: text } store s { unit { machine } }",
-                &["unit `machine` must be PascalCase"],
+                "unit U { id: text } store readings { unit { U } } \
+                 view READINGS { readings }",
+                &["view `READINGS` differs from `readings` only in case"],
             ),
             (
-                "unit Person { id: text } shape person_record { unit { Person } }",
-                &["shape `person_record` must be PascalCase"],
+                "unit U { id: text } store readings { unit { U } } \
+                 partition Readings { source { readings } \
+                   parts { a { |k| k.id == \"x\" } b { otherwise } } flow { a -> b } }",
+                &["partition `Readings` differs from `readings` only in case"],
+            ),
+            // Folding, not lowering: `ß` and `SS` fold alike.
+            (
+                "unit U { id: text } store straße { unit { U } } store STRASSE { unit { U } }",
+                &["store `STRASSE` differs from `straße` only in case"],
+            ),
+            // Columns, across the key and the attributes.
+            (
+                "unit U { id: text } store s { unit { U } attr { Id: text } }",
+                &["column `Id` differs from `id` only in case"],
             ),
             (
-                "unit Person { id: text } store s { unit { Person } attr { birthDate: date } }",
-                &["attribute `birthDate` must be snake_case"],
-            ),
-            // A header-like field name is bound to its header instead.
-            (
-                "unit Person { id: text } store s { unit { Person } attr { birthDate: date } }",
-                &["`birth_date`", "header = \"birthDate\"", "`--load`"],
+                "unit U { id: text } store s { unit { U } attr { temp: real  Temp: real } }",
+                &["column `Temp` differs from `temp` only in case"],
             ),
             (
-                "unit Person { personId: text } store s { unit { Person } }",
-                &["`person_id`", "header = \"personId\""],
+                "unit U { id: text } shape S { attr { temp: real  TEMP: real } }",
+                &["attribute `TEMP` differs from `temp` only in case"],
+            ),
+            // The columns a view computes.
+            (
+                "unit U { id: text } store s { unit { U } attr { temp: real } } \
+                 view v { s |> flat_map |_, r| (.temp = r.temp, .Temp = r.temp) }",
+                &["view `v` computes columns `Temp` and `temp`, which differ only in case"],
+            ),
+            // Type names do not shadow a built-in or a base dimension.
+            (
+                "unit real { id: text } store s { unit { real } }",
+                &["`real` is a built-in type name"],
             ),
             (
-                "unit Person { id: text }
-                 shape Ageable[dateField: text] { attr { `{dateField}`: date } }",
-                &["parameter `dateField` must be snake_case"],
+                r#"enum time { "a" "b" }"#,
+                &["`time` is a built-in type name"],
+            ),
+            (
+                "unit U { id: text } shape string { unit { U } }",
+                &["`string` is a built-in type name"],
+            ),
+            (
+                "unit U { id: text } shape S[length: Unit] { unit { length } }",
+                &["`length` is a built-in type name"],
+            ),
+            (
+                "let speed[int] { (length / time)[int] }",
+                &["`int` is a built-in type name"],
+            ),
+            // Nor each other, across namespaces.
+            (
+                r#"unit Status { id: text } store s { unit { Status } }
+                   enum Status { "a" "b" }"#,
+                &["enum `Status` has the name of an earlier unit"],
+            ),
+            (
+                r#"enum Speed { "slow" "fast" } let Speed[T] { (length / time)[T] }"#,
+                &["dimension alias `Speed` has the name of an earlier enum"],
             ),
         ]);
-    }
-
-    #[test]
-    fn non_snake_index_attribute_is_rejected() {
-        // A key field is checked once, at the unit, and only once even when
-        // several stores tabulate that unit.
-        let src = r#"
-            unit Person { personId: text }
-            store a { unit { Person } }
-            store b { unit { Person } }
-        "#;
-        let errs = errors(src);
-        let casing: Vec<_> = errs
-            .iter()
-            .filter(|e| {
-                e.message
-                    .contains("attribute `personId` must be snake_case")
-            })
-            .collect();
-        assert_eq!(casing.len(), 1, "key field casing reported exactly once");
     }
 
     // --- Store cardinality (ADR 0022) ---
@@ -2030,12 +2058,6 @@ mod tests {
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("built-in type name"))
-        );
-        // Alias names are lowercase; parameters are PascalCase.
-        let errs = errors("let Speed[T] { (length / time)[T] }");
-        assert!(
-            errs.iter()
-                .any(|e| e.message.contains("must be snake_case"))
         );
     }
 

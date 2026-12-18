@@ -12,9 +12,13 @@ explain it.
 
 ## Declarations
 
-A program is a sequence of declarations.  Names are `snake_case`, except
-units, enums, and shapes, which are `PascalCase`.  A name may not start
-with `__`, which is reserved for the toolchain.  A comment runs from `//`
+A program is a sequence of declarations.  By convention names are
+`snake_case`, except units, enums, and shapes, which are `PascalCase`;
+the convention is a recommendation, and any case compiles.  Stores,
+registries, and views must have names that differ in more than case, as
+must the columns of one table, and a unit, shape, enum, or dimension
+alias may not take a built-in type's name or another one's.  A name may
+not start with `__`, which is reserved for the toolchain.  A comment runs from `//`
 to the end of the line.
 
 | Declaration | Form |
@@ -352,7 +356,8 @@ file  = "sensor_log.csv"
 temp = { header = "Temp", missing = ["n/a"] }
 ```
 
-A field keeps its `snake_case` name whatever the header says.  See
+A field keeps its name whatever the header says; a field named exactly
+like its header (`Temp`) needs no entry.  See
 [Loading and exporting files](../getting-started/loading-and-exporting.md)
 and its section
 [When the files do not match the names](../getting-started/loading-and-exporting.md#when-the-files-do-not-match-the-names).

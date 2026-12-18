@@ -14,7 +14,7 @@ use crate::modules::ModuleEnv;
 use crate::table::Cardinality;
 use crate::units::Dimension;
 
-use super::naming::{Case, check_case};
+use super::naming::{case_collision, fold};
 use super::shapes::{ResolvedShape, check_conformance};
 use super::type_level::{DimAliases, resolve_type};
 use super::{Declarations, ResolveError, ValueEnv, type_name};
@@ -218,7 +218,7 @@ fn resolve_store(
     // pending reference, which pass 3b resolves against the `domain` block
     // (ADR 0032).
     let mut columns = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
     let mut pending = Vec::new();
     for f in &unit.fields {
         add_column(
@@ -655,7 +655,7 @@ pub(super) fn declared_cardinality(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add_column(
     columns: &mut Vec<Column>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashMap<String, String>,
     errors: &mut Vec<ResolveError>,
     pending: &mut Vec<PendingRef>,
     field: &Field,
@@ -675,17 +675,32 @@ pub(super) fn add_column(
             return;
         }
     };
-    if !seen.insert(name.clone()) {
-        errors.push(ResolveError::new(
-            format!("duplicate column `{name}`"),
-            field.name.span,
-        ));
-        return;
-    }
-    // Index fields come from the unit and are checked at its declaration;
-    // here only the store's own attributes are checked.
-    if role != ColumnRole::Key {
-        check_case(&name, field.name.span, Case::Snake, "attribute", errors);
+    // Columns are distinct regardless of case (ADR 0081 decision 4): a
+    // column's name is a database column and a file header.  The map is
+    // keyed by the folded name and holds the spelling first declared.
+    match seen.get(&fold(&name)) {
+        Some(earlier) if *earlier == name => {
+            errors.push(ResolveError::new(
+                format!("duplicate column `{name}`"),
+                field.name.span,
+            ));
+            return;
+        }
+        Some(earlier) => {
+            errors.push(ResolveError::new(
+                case_collision(
+                    "column",
+                    &name,
+                    earlier,
+                    "a database column or a file header does not tell case apart",
+                ),
+                field.name.span,
+            ));
+            return;
+        }
+        None => {
+            seen.insert(fold(&name), name.clone());
+        }
     }
     let is_key = role == ColumnRole::Key;
 

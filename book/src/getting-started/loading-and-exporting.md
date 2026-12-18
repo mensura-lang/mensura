@@ -243,8 +243,13 @@ apart, give the unit an `int` field and number the rows with
 
 ## When the files do not match the names
 
-Real files rarely use the program's names.  A bindings file says which file
-feeds each store and which header feeds each field.  Here one export of a
+Real files rarely use the program's names.  A field may simply take its
+header's name, written exactly as the header is, capitals included:
+`Temp: real` reads the column headed `Temp` with no further setup.  Lowercase
+field names are only a convention.  When a header is not a valid name (it has
+a space or a `-`), or you would rather keep your own names, a bindings file
+says which file feeds each store and which header feeds each field.  Here one
+export of a
 maintenance log, `log.csv`, feeds both tables:
 
 ```csv

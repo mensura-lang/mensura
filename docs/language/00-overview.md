@@ -404,8 +404,8 @@ deferred to a later implementation slice.
 ### Enum
 
 An **enum** is a named finite set of string-valued variants:
-`enum Status { "active" "inactive" "suspended" }`.  Enum names follow
-PascalCase (they are types); variants are string literals and may contain
+`enum Status { "active" "inactive" "suspended" }`.  Enum names are
+written PascalCase by convention (they are types); variants are string literals and may contain
 characters that are not valid in identifiers.
 
 Enums have two important properties.  First, they are **equatable** (can be
@@ -437,21 +437,21 @@ available for a column's type.
 
 ### Naming conventions: PascalCase and snake_case
 
-Mensura enforces two naming conventions at the compiler level, not merely by
-convention.
+Mensura recommends two naming conventions as style; the compiler does not
+check them.
 
 **PascalCase** is for types: unit names (`Person`, `Course`), shape names
-(`PersonRecord`), and enum names (`Status`).  The first character must be an
-uppercase letter (or the name must be entirely caseless, see below).
+(`PersonRecord`), and enum names (`Status`).
 
 **snake_case** is for terms (runtime values and declarations): store names
 (`students`, `course_offerings`), view names, attribute names (`last_name`,
-`year_founded`), and `text` shape parameters.  All cased characters
-must be lowercase.
+`year_founded`), and `text` shape parameters.
 
-Identifiers whose characters have no case (CJK characters, digits, and
-similar) satisfy neither rule and are exempt from the check; they may appear
-in both type and term positions.
+Any identifier is a valid name in any position, so a field may carry its
+data file's header (`Temp`).  What the compiler checks instead is that
+tables, and the columns of one table, are distinct regardless of case, and
+that a type name does not shadow a built-in type or another type name
+(`05-naming-and-casing.md`).
 
 The case distinction is how a reader can tell, from the name alone, whether
 they are looking at a type or a term.  Violations are hard errors, not

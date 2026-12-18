@@ -9,9 +9,10 @@
 // together (ADR 0028, Decision 2 as revised).
 //
 // Casing: full lowercase names always; short symbols only where they are
-// snake_case-valid, so `A`, `K`, `N`, `Pa`, `Hz`, `W`, `J`, `V` are not
-// bound (`docs/language/05-naming-and-casing.md`).  Every binding below is
-// exported.
+// lowercase, so `A`, `K`, `N`, `Pa`, `Hz`, `W`, `J`, `V` are not bound.
+// Casing is style now, so binding them is an open follow-up on ADR 0028
+// (ADR 0081, `docs/language/05-naming-and-casing.md`).  Every binding below
+// is exported.
 //
 // The seven base-unit *names* (`second`, `meter`, ...) are language
 // intrinsics, defined nowhere here; the module re-exports them, so
@@ -43,8 +44,8 @@ export let hour { 3600.0 * second }
 export let day { 86400.0 * second }
 export let h { hour }
 
-// Named derived units, by full lowercase name (their SI symbols are not
-// snake_case-valid).
+// Named derived units, by full lowercase name (their SI symbols, which
+// are not lowercase, are not bound yet).
 export let hertz { second ^ -1 }
 export let newton { kilogram * meter / second ^ 2 }
 export let pascal { newton / meter ^ 2 }

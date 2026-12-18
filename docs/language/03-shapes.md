@@ -309,10 +309,10 @@ part of the deferred function-syntax design.
 ## Naming convention
 
 A shape is a type, so its name is **PascalCase**: `PersonRecord`, `Ageable`,
-`NumericCol`.  This case rule is enforced, like the unit and store rules;
-see `05-naming-and-casing.md`.
+`NumericCol`.  This case rule is a style convention, like the unit and
+store rules, not checked by the compiler; see `05-naming-and-casing.md`.
 
-A softer style convention sits on top of the enforced case rule, the
+A further style convention sits on top of the case convention, the
 counterpart of "units singular, stores plural" (`01-units.md`).  A shape
 name reads **singular**, as what one conforming table *is*, because it
 appears to the right of a `:` and the colon reads "has this type":

@@ -1,6 +1,6 @@
 // Accepted: a store conforms to a `Unit`-parameter shape instantiated at its
-// own unit.  The parameter `U` is a type parameter, so its PascalCase name
-// is not a casing error.
+// own unit.  The parameter `U` is a type parameter, written PascalCase by
+// convention.
 unit Person {
   id: text
 }

@@ -38,7 +38,8 @@ The group is mechanized in `formal/Mensura/Units/Dimension.lean`
 
 Dimension names are **lowercase built-in type names**, the same fixed
 vocabulary category as `int` and `real` (`05-naming-and-casing.md`).  They
-are not user-declared PascalCase types.
+are not user-declared types, and no user-declared type may take their
+names.
 
 ## Dimensioned types
 
@@ -107,8 +108,9 @@ let accel[T] { speed[T] / time[T] }
 Aliases are **transparent** (expanded to exponent vectors before
 equality, so decidability is untouched), **fully applied** (no partial
 application), and **non-recursive** (a cycle is a compile error).  An
-alias name is a lowercase type name, like the base dimensions it
-abbreviates.  `speed[real]` and `(length / time)[real]` are the same
+alias name is by convention a lowercase type name, like the base
+dimensions it abbreviates; it may not be a built-in type name or share
+a name with a unit, shape, or enum.  `speed[real]` and `(length / time)[real]` are the same
 type.
 
 ## Dimensioned values
