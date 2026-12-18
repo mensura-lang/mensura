@@ -2,7 +2,10 @@
 
 ## Status
 
-Proposed.  Amends `docs/language/05-naming-and-casing.md`: the
+Accepted, and implemented in the same pull request: the resolver's case
+check is gone, and the checks of decisions 3 to 5 replace it
+(`crates/mensura-types/src/resolve/naming.rs`).  Decision 6 has no
+transport to apply to yet.  Amends `docs/language/05-naming-and-casing.md`: the
 PascalCase and snake_case convention stays, but the compiler stops
 enforcing it.  Amends `0026-dimensional-physical-units.md` decision 8
 (a dimension alias is lowercase, its parameter PascalCase) and opens

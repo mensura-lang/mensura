@@ -36,11 +36,13 @@ pipeline":
 - **It is a resource, not a type.**  A view is materialized and queried over a
   wire, exactly as a store is (`docs/decisions/0006-transport-agnostic-surface.md`),
   so its name follows the term convention, **snake_case**, like `store` and
-  `registry` (`05-naming-and-casing.md`).
+  `registry` (`05-naming-and-casing.md`).  The convention is style; what
+  the compiler checks is that no two tables share a name regardless of
+  case.
 
 ## Surface form
 
-A view declaration is the word `view`, a snake_case name, an optional shape
+A view declaration is the word `view`, a name, an optional shape
 conformance clause, and a **block** that hosts the pipeline:
 
 ```mensura

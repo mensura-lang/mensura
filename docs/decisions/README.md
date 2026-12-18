@@ -37,9 +37,9 @@ both rows.
 | 0023 | The reducing `map_bags` consumes completeness | Accepted; amended by 0035 |
 | 0024 | `promote`/`demote` inverse; key gradings | Accepted |
 | 0025 | Nomenclature sweep; the translation reference | Accepted; `lookup_total` per 0065 |
-| 0026 | Dimensions as `D[real]` over the seven SI bases | Accepted; alias casing per 0081 (proposed) |
+| 0026 | Dimensions as `D[real]` over the seven SI bases | Accepted; alias casing per 0081 |
 | 0027 | Top-level `let`, `import`, bundled modules | Accepted; exports and module imports per 0075 |
-| 0028 | The bundled `si` standard library | Accepted; re-exports base units per 0075; uppercase symbols reopened by 0081 (proposed) |
+| 0028 | The bundled `si` standard library | Accepted; re-exports base units per 0075; uppercase symbols reopened by 0081 |
 | 0029 | Aggregates as a fold and scan family; two proof stages | Accepted, design-only; revised by 0031 |
 | 0030 | Lambdas as const values; explicit currying | Accepted; block bodies in views per 0072; module scope per 0075 |
 | 0031 | `fold`/`scan` primitives; `bag` and `series` modules | Accepted; amended by 0052; tuple keys per 0078 |
@@ -92,4 +92,4 @@ both rows.
 | 0078 | A lexicographic order key states the tie order, checked tie-free when it ends in the row's identity | Accepted; extends 0031, 0044; field at an extreme per 0080 |
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
 | 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |
-| 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Proposed; amends 0026 |
+| 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |

@@ -8,13 +8,14 @@ use mensura_syntax::{EnumDecl, Ident, Span, TypeExpr, TypeKind, UnitDecl};
 use crate::model::{ColumnType, RETIRED_STRING};
 use crate::units::Dimension;
 
-use super::naming::{Case, check_case};
+use super::naming::is_builtin_type;
 use super::{ResolveError, type_name};
 
 /// Collect one dimension alias declaration into the alias namespace
-/// (ADR 0026, Decision 8): a lowercase name that does not shadow the
-/// built-in type vocabulary, exactly one PascalCase backing parameter, and
-/// no duplicates.  The body is validated after pass 1, once every alias is
+/// (ADR 0026, Decision 8): a name that does not shadow the built-in type
+/// vocabulary, exactly one backing parameter, and no duplicates.  Casing is
+/// style, not checked (ADR 0081); the parameter's own shadowing rule is
+/// `naming::check_type_names`.  The body is validated after pass 1, once every alias is
 /// known.
 pub(super) fn collect_dim_alias<'a>(
     name: &'a Ident,
@@ -23,21 +24,7 @@ pub(super) fn collect_dim_alias<'a>(
     aliases: &mut DimAliases<'a>,
     errors: &mut Vec<ResolveError>,
 ) {
-    check_case(
-        &name.name,
-        name.span,
-        Case::Snake,
-        "dimension alias",
-        errors,
-    );
-    let builtin = Dimension::base(&name.name).is_some()
-        || matches!(
-            name.name.as_str(),
-            // `string` is retired but stays reserved, so its hint is
-            // never shadowed by an alias.
-            "text" | "string" | "int" | "real" | "bool" | "date" | "instant" | "datetime"
-        );
-    if builtin {
+    if is_builtin_type(&name.name) {
         errors.push(ResolveError::new(
             format!(
                 "`{}` is a built-in type name and cannot be redeclared",
@@ -54,13 +41,6 @@ pub(super) fn collect_dim_alias<'a>(
         ));
         return;
     };
-    check_case(
-        &param.name,
-        param.span,
-        Case::Pascal,
-        "alias parameter",
-        errors,
-    );
     // A duplicate alias name is reported by the value-namespace pass (all
     // `let`s and imports share it), so the insert may overwrite silently.
     aliases.insert(

@@ -830,8 +830,8 @@ sites; only this pair changes.
   through the lambda it is given.  A bare name resolves against this
   context, and member access (`principal.kind`, `r.machine`) is typed
   against the named value's type.  Names that classify values (units,
-  shapes, enums) are PascalCase; the value-level names in a context
-  (columns, principals, parameters) are snake_case, per
+  shapes, enums) are PascalCase by convention; the value-level names in
+  a context (columns, principals, parameters) are snake_case, per
   `05-naming-and-casing.md`.
 - The **result type** is what the site checks the expression against: a
   boolean for a predicate (`when:`, `where:`, a `split` predicate), a

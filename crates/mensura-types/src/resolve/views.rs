@@ -10,6 +10,7 @@ use crate::pipe_check::{Sources, type_view, view_demands};
 use crate::refs::{rename_part_refs, table_references};
 use crate::table::TableType;
 
+use super::naming::Folded;
 use super::shapes::{ResolvedShape, check_view_conformance};
 use super::stores::FlatUnits;
 use super::{Declarations, ResolveError, TableNames, ValueEnv};
@@ -121,6 +122,7 @@ pub(super) fn check_views(
                     // it presents the canonical one, to its readers and to
                     // storage alike (ADR 0043 decision 4).
                     output.content = output.content.canonical();
+                    check_column_case(v, &output, errors);
                     // Check the optional `: Shape` conformance clause against
                     // the view's computed output content (key + named
                     // columns by type/totality) and cardinality (10-views.md,
@@ -244,6 +246,30 @@ fn lower_parts(body: &Block, partitions: &[&PartitionDecl]) -> Block {
     lets.append(&mut out.stmts);
     out.stmts = lets;
     out
+}
+
+/// The columns a view computes are distinct regardless of case
+/// (ADR 0081 decision 4), as a store's declared ones are: the view
+/// materializes as a table whose columns are database columns and file
+/// headers.  Reported at the view's name, since the columns may come from
+/// anywhere in its body.
+fn check_column_case(v: &ViewDecl, output: &TableType, errors: &mut Vec<ResolveError>) {
+    let mut folded = Folded::default();
+    let content = &output.content;
+    let names = content.key.iter().map(|c| c.name.as_str());
+    for name in names.chain(content.columns.iter().map(|c| c.name.as_str())) {
+        if let Some(earlier) = folded.insert(name) {
+            errors.push(ResolveError::new(
+                format!(
+                    "view `{}` computes columns `{earlier}` and `{name}`, which differ \
+                     only in case: a database column or a file header does not tell \
+                     case apart, so rename one of them",
+                    v.name.name,
+                ),
+                v.name.span,
+            ));
+        }
+    }
 }
 
 /// Lower a checked view into its [`ViewPlan`]: the output columns in storage

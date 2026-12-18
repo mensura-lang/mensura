@@ -189,11 +189,10 @@ This is independent of the store dependency graph's acyclicity
 A unit is a type, so its name is **PascalCase**: `Person`, `Course`,
 `Enrollment`.  A store, which tabulates observations of a unit, is a
 term, so its name is **snake_case**: `students`, `courses`,
-`enrollments`.  This case distinction is enforced (a non-PascalCase
-unit name or a non-snake_case store name is a resolution error); see
-`05-naming-and-casing.md`.
+`enrollments`.  This case distinction is a style convention, not
+checked by the compiler; see `05-naming-and-casing.md`.
 
-A softer style convention sits on top of the enforced case rule: units
+A further style convention sits on top of the case convention: units
 read naturally as **singular** (`Person`) and stores as **plural**
 (`students`), since a store holds many observations.  This part is not
 enforced, but following it makes source code easier to scan.

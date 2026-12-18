@@ -71,9 +71,9 @@ Top-level bindings are **immutable, pure, and order-independent**: they
 name values, not effects, so a binding may reference another declared
 later in the file.  They are **non-recursive**: a reference cycle among
 bindings (or aliases) is a compile error.  Casing follows the term/type
-split (`05-naming-and-casing.md`): a value binding is a snake_case term
-at every scope, and an alias name is a lowercase type name like the
-built-in dimensions.
+split as a style convention (`05-naming-and-casing.md`): a value
+binding is written as a snake_case term at every scope, and an alias
+name as a lowercase type name like the built-in dimensions.
 
 A const binding is a value, not a table: using one at pipeline position
 is an error ("`km` is a constant, not a table").  Inside view bodies,
