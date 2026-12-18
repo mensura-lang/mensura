@@ -769,6 +769,16 @@ mod tests {
                 "readings |> flat_map |k, r| { let t = k.ts; (.ts = t) }",
                 "may not set the key column `ts`",
             ),
+            // Every row keeps its key: the fix is to leave it out, and a row
+            // of nothing but its key is a filter that returns the row.
+            (
+                "readings |> flat_map |k, r| (.ts = k.ts, .t = r.temperature)",
+                "leave the field out",
+            ),
+            (
+                "readings |> flat_map |k, r| if r.flag then (.ts = k.ts) else ()",
+                "return the row parameter itself",
+            ),
             (
                 "readings |> lookup machines |_, r| { let m = r.machine; (.vendor = m) }",
                 "machine",
@@ -780,6 +790,18 @@ mod tests {
             ),
         ] {
             assert_rejects(&s, src, needle);
+        }
+    }
+
+    #[test]
+    fn a_spread_of_the_key_is_one_error() {
+        // `...k` over a two-column key names both columns at the spread.
+        let s = sample_sources();
+        for op in ["flat_map |k, r|", "map_bags |k, b|"] {
+            let src = format!("readings |> promote machine |> {op} (...k, .n = 1)");
+            let errs = pipe_ty(&s, &src).expect_err(&src);
+            assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+            assert!(errs[0].message.contains("`machine`, `ts`"), "{errs:?}");
         }
     }
 
@@ -887,6 +909,10 @@ mod tests {
             // `promote` needs a total, key-eligible column (ADR 0014).
             ("readings |> promote note", "to be total"),
             ("readings |> promote temperature", "key-eligible"),
+            (
+                "readings |> promote temperature",
+                "cast[int, round] r.temperature",
+            ),
             ("readings |> promote bogus", "unknown column `bogus`"),
             // `peak` is `real?`: optionality lifts (ADR 0039), the domain
             // rule still rejects.

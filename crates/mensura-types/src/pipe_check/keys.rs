@@ -90,11 +90,22 @@ fn promote_to_key(table: &mut TableType, col: &str, span: Span) -> Result<(), Ty
         }
         return Err(te(format!("unknown column `{col}`"), span));
     };
-    if !table.content.columns[pos].domain.is_key_eligible() {
+    let domain = &table.content.columns[pos].domain;
+    if !domain.is_key_eligible() {
+        // A plain `real` casts to an `int` to group by; a quantity does not
+        // cast, since the cast would drop its dimension.
+        let fix = if matches!(domain, ColumnType::Real) {
+            format!(
+                "; to group by it, make an `int` from it in a `flat_map` first, \
+                 as `.bucket = cast[int, round] r.{col}`, and promote that"
+            )
+        } else {
+            String::new()
+        };
         return Err(te(
             format!(
                 "`promote` cannot promote `{col}`: its type is not key-eligible \
-                 (a continuous `real` measurement is not an identity)"
+                 (a continuous `real` measurement is not an identity){fix}"
             ),
             span,
         ));
