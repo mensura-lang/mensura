@@ -501,8 +501,9 @@ impl<'a> Evaluator<'a> {
             } else {
                 self.errors.push(ResolveError::new(
                     format!(
-                        "unknown name `{name}` in a const expression{}",
-                        crate::expr_check::import_hint(name)
+                        "unknown name `{name}` in a const expression{}{}",
+                        crate::expr_check::import_hint(name),
+                        crate::modules::member_hint(name, &|m| self.imports().contains_key(m))
                     ),
                     span,
                 ));

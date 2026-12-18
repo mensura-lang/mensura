@@ -1190,7 +1190,12 @@ mod tests {
             (
                 "unit Probe { depth: length[real] }
                  store probes { unit { Probe } attr { note: text } }",
-                &["a key field must be", "`length[real]` cannot be a key"],
+                &[
+                    "a key field must be",
+                    "`length[real]` cannot be a key",
+                    "belongs in the store's `attr` block",
+                    "`index = true`",
+                ],
             ),
             // A bundled module is in scope only after its `import`.
             (
@@ -1206,6 +1211,10 @@ mod tests {
             ("export let x { 1 }", &["not yet supported", "remove the word `export`"]),
             ("export second", &["not yet supported", "nothing to export"]),
             ("let x { 2.0 * unicode }", &["unknown name `unicode`", "add `import unicode`"]),
+            (
+                "let x { abs (-1.0) }",
+                &["unknown name `abs`", "`math.abs` after `import math`"],
+            ),
             // An `attr` column in a `bag` store is deferred (ADR 0022).
             (
                 "unit Machine { id: text }

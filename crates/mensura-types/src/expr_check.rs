@@ -2086,7 +2086,11 @@ fn type_name(ctx: &Context, name: &str, span: Span) -> Result<Ty, Vec<TypeError>
         None if name == "format" => type_format(ctx, &[], span),
         None if name == "parse" => Err(vec![parse_needs_bracket(span)]),
         None => Err(vec![TypeError::new(
-            format!("unknown name `{name}`{}", import_hint(name)),
+            format!(
+                "unknown name `{name}`{}{}",
+                import_hint(name),
+                member_hint(ctx, name)
+            ),
             span,
         )]),
     }
@@ -2131,6 +2135,11 @@ pub(crate) fn import_hint(name: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// The hint for an unqualified name a bundled module exports.
+fn member_hint(ctx: &Context, name: &str) -> String {
+    crate::modules::member_hint(name, &|m| ctx.lookup(m).is_some())
 }
 
 fn type_member(ctx: &Context, base: &Expr, field: &Ident) -> Result<Ty, Vec<TypeError>> {
@@ -2358,7 +2367,7 @@ fn apply_value(ctx: &Context, op_expr: &Expr, piped: Option<&Expr>) -> Result<Ty
 fn not_applicable(ctx: &Context, head: &Expr) -> Vec<TypeError> {
     let message = match &head.kind {
         ExprKind::Name(name) if ctx.lookup(name).is_none() => {
-            format!("unknown function `{name}`")
+            format!("unknown function `{name}`{}", member_hint(ctx, name))
         }
         ExprKind::Name(name) => format!("`{name}` is not a function, so it cannot be applied"),
         _ => "only a function named by `let` or a module can be applied".to_string(),
@@ -9551,6 +9560,8 @@ mod tests {
         for (src, needle) in [
             ("row_count r.size", "unknown function `row_count`"),
             ("row_count 1 2", "unknown function `row_count`"),
+            // A bundled module's member written unqualified names its module.
+            ("abs r.temperature", "did you mean `math.abs`?"),
             ("r.size 1", "only a function named by `let` or a module"),
             ("(1, 2) == 1", "a tuple is not a single value"),
         ] {
