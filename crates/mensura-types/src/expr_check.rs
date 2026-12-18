@@ -2660,7 +2660,22 @@ fn module_call_error(
     let marker = accepted
         .iter()
         .any(|(_, ty)| probe_domain(ty) == probe_domain(&actual));
+    // `??` and `!!` take one value, so a bag's values are discharged one
+    // by one inside `map`, or its rows dropped by an earlier stage; a bag
+    // column stays aligned with its rows, so nothing filters it alone.
+    let is_bag = matches!(actual, Ty::Bag { .. });
     let hint = match (marker, probe_opt(&actual)) {
+        (true, Optionality::Optional) if is_bag => {
+            "; give each missing value a meaning with `map (|v| v ?? d)`, \
+             or drop the rows where it is missing in a stage before this one"
+        }
+        (true, Optionality::Failing) if is_bag => {
+            "; give each failed value a meaning with `map (|v| v !! d)`"
+        }
+        (true, Optionality::OptionalFailing) if is_bag => {
+            "; give each missing or failed value a meaning inside `map (|v| ...)` \
+             with `??` and `!!`"
+        }
         (true, Optionality::Optional) => "; state what a missing value means with `??`",
         (true, Optionality::Failing) => "; state what a failed value means with `!!`",
         (true, Optionality::OptionalFailing) => {
@@ -7443,16 +7458,6 @@ mod tests {
         ] {
             assert_eq!(markers(&ctx, src), (ColumnType::Real, want), "{src}");
         }
-        // Missing values are never skipped: the fold inside rejects an
-        // optional bag, and the diagnostic lands on the argument, not inside
-        // the module's source.
-        let src = "stats.std_samp b.peak";
-        let errs = ty_of(&ctx, src).expect_err("an optional bag");
-        assert!(errs.iter().any(|e| e.message.contains("`??`")), "{errs:?}");
-        assert!(
-            errs.iter().all(|e| e.span.slice(src) == "b.peak"),
-            "{errs:?}"
-        );
     }
 
     // ADR 0075 decision 6: a call to a module function fails at the
@@ -7492,6 +7497,20 @@ mod tests {
                 "stats.var_pop b.size",
                 &["`stats.var_pop` takes a bag of `real`", "cast[real]"],
                 "b.size",
+            ),
+            // Missing values are never skipped.  `??` takes one value, so
+            // an optional bag is discharged per value inside `map`, or its
+            // rows dropped upstream; a bag column stays aligned with its
+            // rows, so nothing filters it alone.
+            (
+                bag_ctx(),
+                "stats.mean b.peak",
+                &[
+                    "found a bag of `real?`",
+                    "`map (|v| v ?? d)`",
+                    "drop the rows",
+                ],
+                "b.peak",
             ),
             (
                 bag_ctx(),
