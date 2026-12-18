@@ -223,10 +223,7 @@ impl Sources {
 }
 
 fn te(message: impl Into<String>, span: Span) -> TypeError {
-    TypeError {
-        message: message.into(),
-        span,
-    }
+    TypeError::new(message, span)
 }
 
 fn error(message: impl Into<String>, span: Span) -> Vec<TypeError> {

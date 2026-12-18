@@ -127,6 +127,13 @@ fn diagnostic(
 ) -> Diagnostic {
     let (sl, sc) = line_index.position(src, err.start, encoding);
     let (el, ec) = line_index.position(src, err.end, encoding);
+    // Notes read as further lines of the message, each with its line, since
+    // related information would need the document's URI here.
+    let mut message = err.message.clone();
+    for (start, _, note) in &err.notes {
+        let (line, _) = line_index.position(src, *start, encoding);
+        message.push_str(&format!("\nnote: {note} (line {})", line + 1));
+    }
     Diagnostic {
         range: Range {
             start: Position::new(sl, sc),
@@ -134,7 +141,7 @@ fn diagnostic(
         },
         severity: Some(DiagnosticSeverity::ERROR),
         source: Some("mensura".to_string()),
-        message: err.message.clone(),
+        message,
         ..Default::default()
     }
 }

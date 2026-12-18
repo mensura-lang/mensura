@@ -26,6 +26,7 @@ use mensura_syntax::{
 
 use crate::blocks::Item as BlockItem;
 use crate::consts::{ConstDecl, ConstValue, eval_const_bindings};
+use crate::expr_check::{Note, TypeError};
 use crate::model::{ColumnType, ResolvedProgram};
 use crate::modules::ModuleEnv;
 
@@ -52,6 +53,8 @@ use crate::units::Dimension;
 pub struct ResolveError {
     pub message: String,
     pub span: Span,
+    /// Context for the error at other spans; see [`TypeError::notes`].
+    pub notes: Vec<Note>,
 }
 
 impl ResolveError {
@@ -59,6 +62,17 @@ impl ResolveError {
         ResolveError {
             message: message.into(),
             span,
+            notes: Vec::new(),
+        }
+    }
+}
+
+impl From<TypeError> for ResolveError {
+    fn from(e: TypeError) -> Self {
+        ResolveError {
+            message: e.message,
+            span: e.span,
+            notes: e.notes,
         }
     }
 }
@@ -2707,14 +2721,18 @@ mod tests {
             }
         "#,
         );
-        // The body diagnostic (definition-site span) plus the call note.
+        // The body diagnostic (definition-site span), carrying the call as a
+        // note rather than as an error of its own.
         assert!(errs.iter().any(|e| {
             e.message
                 .contains("operands of the same type, found int and temperature[real]")
+                && e.notes
+                    .iter()
+                    .any(|n| n.message.contains("while applying `warmer` here"))
         }));
         assert!(
-            errs.iter()
-                .any(|e| e.message.contains("while applying `warmer` here"))
+            errs.iter().all(|e| !e.message.contains("while applying")),
+            "{errs:?}"
         );
     }
 

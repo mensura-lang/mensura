@@ -996,13 +996,24 @@ fn resolve_combiner(raw: &str, span: Span) -> Result<BinOp, Vec<TypeError>> {
 pub struct TypeError {
     pub message: String,
     pub span: Span,
+    /// Context for the error at other spans, such as the call whose body
+    /// it is in; not errors of their own.
+    pub notes: Vec<Note>,
+}
+
+/// A secondary location of a diagnostic, with what happens there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub message: String,
+    pub span: Span,
 }
 
 impl TypeError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
+    pub(crate) fn new(message: impl Into<String>, span: Span) -> Self {
         TypeError {
             message: message.into(),
             span,
+            notes: Vec::new(),
         }
     }
 }
@@ -2506,12 +2517,29 @@ fn apply_closure(
             Err(module_call_error(name, ctx, args, errs, step, &try_call))
         }
         Err(CallError::Body { mut errs, .. }) => {
-            errs.push(TypeError::new(
+            note_application(
+                &mut errs,
                 format!("while applying `{name}` here"),
                 head_span,
-            ));
+            );
             Err(errs)
         }
+    }
+}
+
+/// Mark each error of a function's body with the application it came
+/// through: a note, not an error of its own.  With no error to mark, the
+/// application itself is the error.
+fn note_application(errs: &mut Vec<TypeError>, message: String, span: Span) {
+    if errs.is_empty() {
+        errs.push(TypeError::new(message, span));
+        return;
+    }
+    for err in errs.iter_mut() {
+        err.notes.push(Note {
+            message: message.clone(),
+            span,
+        });
     }
 }
 
@@ -3500,7 +3528,7 @@ fn apply_mapper(
                 err.span = span;
             }
         }
-        errs.push(TypeError::new(format!("while applying {what} here"), span));
+        note_application(&mut errs, format!("while applying {what} here"), span);
         errs
     })
 }
