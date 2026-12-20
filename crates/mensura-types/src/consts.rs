@@ -883,9 +883,23 @@ impl<'a> Evaluator<'a> {
         self.depth += 1;
         // The body evaluates in its definition site's scope, and a closure
         // it makes has that provenance.
+        let foreign = match (&self.scope, &c.module) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        let reported = self.errors.len();
         let caller = std::mem::replace(&mut self.scope, c.module.clone());
         let result = self.eval_expr(&c.body, &mut env);
         self.scope = caller;
+        // A body from another module has spans into that module's source,
+        // so a failure there (`math.exp 1000.0`) is reported at the call.
+        if foreign {
+            let call = Span::new(head_span.start.min(arg.span.start), arg.span.end);
+            for err in &mut self.errors[reported..] {
+                err.span = call;
+            }
+        }
         self.depth -= 1;
         result
     }

@@ -2304,9 +2304,14 @@ mod tests {
                 "every exponent even",
             ),
         ] {
+            // The failure is inside the module's body, but it is reported
+            // at the call, in the program's own source.
+            let call = src.find("math.").expect("a call")..src.len() - 2;
             let errs = errors(src);
             assert!(
-                errs.iter().any(|e| e.message.contains(needle)),
+                errs.iter().any(|e| e.message.contains(needle)
+                    && call.contains(&e.span.start)
+                    && e.span.end <= call.end),
                 "{src}: {errs:?}"
             );
         }
