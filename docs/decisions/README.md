@@ -26,7 +26,7 @@ both rows.
 | 0012 | A `view` hosts a pipeline; its type is computed | Accepted |
 | 0013 | `C` is structure, `Qs` is every propagated fact | Accepted |
 | 0014 | `int`/`real` split; domain properties gate operations | Accepted; amended by 0074 |
-| 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025 |
+| 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025; `()` and `filter` per 0082 (proposed) |
 | 0016 | `unpivot`/`pivot` surface syntax | Accepted; amended by 0020 |
 | 0017 | `completeness_check` and `assume { complete }` | Accepted; consumer per 0023; `completeness_check` retired by 0063 |
 | 0018 | `x \|> g` means `g x`; juxtaposition is application | Accepted |
@@ -54,7 +54,7 @@ both rows.
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
-| 0043 | Record spread `...r` | Accepted; key copies in a row per 0082 (proposed) |
+| 0043 | Record spread `...r` | Accepted |
 | 0044 | `last p` names the point reduction | Accepted; sequence points per 0078 |
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted; unrepresentable outputs dropped per 0060 |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
@@ -93,4 +93,4 @@ both rows.
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
 | 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
-| 0082 | A key column copied into a row (`.f = k.f`, `...k`, `k`) is the key; a row may have no attributes | Proposed; amends 0043 |
+| 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Proposed; amends 0015 |
