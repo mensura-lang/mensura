@@ -399,6 +399,27 @@ fn single_row_schema(
             Ty::Record(fields) => {
                 let mut schema = Vec::new();
                 flatten_row_fields(String::new(), fields, &mut schema);
+                // A row value carries the same rule as a record literal: it
+                // may not set a key column.  Returning the key `k` did, and
+                // the key column was then stored twice.
+                let keys: Vec<String> = schema
+                    .iter()
+                    .filter(|c| names_key_column(&input.content.key, &c.name))
+                    .map(|c| format!("`{}`", c.name))
+                    .collect();
+                if !keys.is_empty() {
+                    let noun = if keys.len() == 1 { "column" } else { "columns" };
+                    return Err(error(
+                        format!(
+                            "a `flat_map` row may not set the key {noun} {}: every row \
+                             keeps its key, so a row is its attributes, as the row \
+                             parameter is; to keep the row as it is, return the row \
+                             parameter itself",
+                            keys.join(", ")
+                        ),
+                        expr.span,
+                    ));
+                }
                 Ok(schema)
             }
             _ => Err(error(
