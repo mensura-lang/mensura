@@ -54,7 +54,7 @@ both rows.
 | 0040 | Partial operator precedence | Accepted |
 | 0041 | Per-grain watermark and the closure floor | Accepted |
 | 0042 | Views read views, in dependency order | Accepted |
-| 0043 | Record spread `...r` | Accepted |
+| 0043 | Record spread `...r` | Accepted; key copies in a row per 0082 (proposed) |
 | 0044 | `last p` names the point reduction | Accepted; sequence points per 0078 |
 | 0045 | `mensura serve`: roles, write log, HTTP projection | Accepted; unrepresentable outputs dropped per 0060 |
 | 0046 | `mensura deploy`: the deploy configuration and the compose bundle | Accepted |
@@ -93,3 +93,4 @@ both rows.
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
 | 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
+| 0082 | A key column copied into a row (`.f = k.f`, `...k`, `k`) is the key; a row may have no attributes | Proposed; amends 0043 |
