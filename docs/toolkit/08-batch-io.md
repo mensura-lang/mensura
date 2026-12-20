@@ -48,6 +48,24 @@ the header of its own name, dotted for a flattened key component
 (`dept.code`).  A quantity field reads the header an export writes,
 `floor_area [meter]` ("The unit of a quantity" below).
 
+A field bound by its own name, with no bindings entry or with one that
+gives no `header` and no `position`, reads a header spelled otherwise
+when exactly one header normalizes to its name.  A header normalizes by
+lowercasing it and turning every run of characters that are not letters
+or digits into one `_`, with none at either end: `Happiness Rank` and
+`happiness-rank` both read as `happiness_rank`, `Floor Area [meter]` as
+`floor_area [meter]`, and `Dept Code` as the key component `dept.code`,
+which normalizes to `dept_code` too.
+
+- A header spelled exactly as the name wins over one that only
+  normalizes to it.
+- Two headers that both normalize to the name are an error naming both;
+  the bindings then name the one meant.
+- An explicit `header` is matched exactly, never normalized.
+- A quantity's unit is still never assumed: a normalized header that
+  states no unit, such as `Floor Area`, is an error unless the binding
+  gives a `unit`.
+
 A bindings file is TOML:
 
 ```toml
@@ -265,15 +283,63 @@ Every table exports the same way:
 
 A present empty text and a missing text both export as an empty cell.
 
+## Scaffolding a program
+
+`mensura scaffold` writes a starting point from files:
+
+```
+mensura scaffold <csv>... [--bindings <toml>]
+```
+
+It prints, for each file, a unit and a store, and with `--bindings`
+writes a bindings file with one `load` entry per file.  It reads the
+files under the default options and never overwrites a bindings file.
+It lives in `mensura_runtime::batch::scaffold`, a function of the files'
+names and bytes like `batch`.
+
+- **The store** is named by the file's name without its directories and
+  extension, normalized as a header is (`World Happiness.csv` is
+  `world_happiness`).
+- **The key** is the record's position: a unit with one `int` field,
+  `row`, bound with `index = true`.  Scaffolding never guesses which
+  column identifies a row.  It lists in a comment the columns that hold
+  a value on every row and repeat none (any type but `real` and
+  `bool`), which may be the key instead.
+- **A field** per column, named by the header's normalized form, so
+  that it binds with no entry.  A name that is not an identifier, such
+  as `2019`, gets the prefix `column_`, and a blank header the name
+  `column_<n>` by position; both are then bound by `header`.  A header
+  that repeats is bound by `header` and `position`, and two headers that
+  normalize alike are each bound by `header`.
+- **The type** of a field is the first of `bool`, `int`, `real`,
+  `date`, `datetime`, and `instant` whose grammar reads every present
+  cell, and `text` otherwise.  An integer written with a leading zero
+  (`007`) makes the column `text`, since the zero belongs to an
+  identifier an `int` would drop.  A column with a missing cell is
+  optional.
+- Nothing else is inferred: no enum, no quantity, no `domain`, no
+  `attr*`.  Those are claims about the data that the file cannot make.
+
+The bindings file names each file relative to its own directory when
+the file lies under it, and as given otherwise.
+
 ## The command line
 
 ```
-mensura run <file> --data <dir>   [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
-mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
+mensura run <file> --data <dir>   [--bind <store>=<file>]... [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
+mensura run <file> --load <toml>  [--bind <store>=<file>]... [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
+mensura run <file> --bind <store>=<file>... [--out <dir>] [--show <name>]... [--max-errors <n>] [--keep-going]
 ```
 
 - `--data` uses the default bindings over a directory.  `--load` reads
-  a bindings file, whose file names are relative to its own directory.
+  a bindings file, whose file names are relative to its own directory,
+  or, when no file of that name is there, to the working directory.  A
+  name that finds a file in both, and not the same one, is an error.
+- `--bind <store>=<file>` reads a store from a file relative to the
+  working directory, in place of the file `--data` or `--load` names
+  for it, or as a new `load` entry with default options under `--load`.
+  Alone, it runs under the default bindings with every other store read
+  from the working directory.
 - `--out` writes `<view>.csv` for every view.
 - `--show` prints a view, or a store as loaded, as an aligned table
   built from the export's own cells.  The layout is not a stable
@@ -291,4 +357,6 @@ mensura run <file> --load <toml>  [--out <dir>] [--show <name>]... [--max-errors
 (determinism, agreement with `decode_jsonl` and `apply`, and the round
 trip of an export under the default bindings) and holds the rejection
 table.  It also pins that a dropped output stops the run by default and
-is left out and reported under `KeepGoing`.
+is left out and reported under `KeepGoing`.  `batch/scaffold.rs` holds
+that every scaffold resolves and loads its own files with the bindings
+it wrote.

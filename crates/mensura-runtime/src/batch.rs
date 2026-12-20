@@ -8,11 +8,13 @@
 
 //!
 //! The bindings file is read in `file`, the stores are loaded in `load`,
-//! and a table is exported in `export`.
+//! a table is exported in `export`, and declarations for a file are
+//! written in `scaffold`.
 
 mod export;
 mod file;
 mod load;
+mod scaffold;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,6 +22,7 @@ use std::fmt;
 use mensura_types::{ResolvedProgram, Schema};
 
 pub use self::export::Export;
+pub use self::scaffold::{Scaffold, ScaffoldFile, header_name, scaffold};
 use crate::backend::{Delta, StorageBackend};
 use crate::eval::{DroppedOutput, materialize_views};
 use crate::sqlite::SqliteBackend;
@@ -635,6 +638,32 @@ delimiter = ","
         assert_eq!(run(Some(bindings), &[("wide.csv", wide)]), Ok(plain));
     }
 
+    #[test]
+    fn a_field_reads_the_header_that_normalizes_to_its_name() {
+        let plain = run(None, &[]).expect("should run");
+        // `Floor Area [meter]` reads as `floor_area [meter]`, and a
+        // dotted key component as its parts joined by `_`.
+        let depts = "Code,NAME,Floor Area [meter]\nmath,Mathematics,120.5\n\
+                     cs,\"Computing, applied\",\n";
+        let seats = "Dept Code,Row,level,Occupied?,since\n\
+                     math,1,senior,true,2026-01-05\ncs,2,junior,false,\n";
+        assert_eq!(
+            run(None, &[("depts.csv", depts), ("seats.csv", seats)]),
+            Ok(plain.clone())
+        );
+        // A header spelled exactly so wins over one that only normalizes
+        // to the name, and an explicit `header` is never normalized.
+        let both = "code,Code,name,floor_area [meter]\nmath,x,Mathematics,120.5\n\
+                    cs,y,\"Computing, applied\",\n";
+        assert_eq!(run(None, &[("depts.csv", both)]), Ok(plain));
+        let explicit = format!("{EXPLICIT}[load.columns]\nname = \"Name\"\n");
+        assert_rejected(
+            "an explicit header",
+            run(Some(&explicit), &[("depts.csv", depts)]),
+            &["no header `Name`"],
+        );
+    }
+
     /// A store for the header layout of ADR 0070.
     const MACHINES: &str = "unit Machine { id: text }\n\
         store machines { unit { Machine } attr { line: text  output: int } }\n";
@@ -836,6 +865,18 @@ delimiter = ","
                 "depts.csv",
                 "code,name,floor_area [kilometer]\nmath,M,\n",
                 &["no header", "`floor_area [meter]`"],
+            ),
+            (
+                "two headers that both read as a field",
+                "depts.csv",
+                "code,Name,NAME,floor_area [meter]\nmath,M,M,\n",
+                &["`depts.name`", "`Name`, `NAME`", "bind"],
+            ),
+            (
+                "a quantity whose normalized header states no unit",
+                "depts.csv",
+                "code,name,Floor Area\nmath,M,\n",
+                &["`Floor Area`", "unit", "`depts.floor_area`"],
             ),
             (
                 "a repeated header",

@@ -418,6 +418,33 @@ fn read_table(
             fail(beyond(at, &field));
             continue;
         }
+        // A field bound by its own name whose header is spelled otherwise
+        // (`Happiness Rank` for `happiness_rank`) reads the one header that
+        // normalizes to its name.
+        let normalized;
+        let name = if position.is_none() && name == column.name {
+            match normalized_header(headers, name, &column.ty) {
+                Ok(Some(found)) => {
+                    normalized = found;
+                    normalized.as_str()
+                }
+                Ok(None) => name,
+                Err(candidates) => {
+                    fail(format!(
+                        "`{file}` has no header `{name}` for {field}, and {} all \
+                         read as it; bind the one it is in the bindings",
+                        candidates
+                            .iter()
+                            .map(|h| format!("`{h}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            name
+        };
         // By name, any column with the header; by position, that column.
         let present = |text: &str| match position {
             Some(at) => headers[at - 1] == text,
@@ -609,6 +636,56 @@ fn skip_lines(text: &str, n: usize) -> Result<usize, usize> {
         }
     }
     Ok(at)
+}
+
+/// The name a field bound by its own name reads when no header is spelled
+/// exactly so: the one header that normalizes to it, by
+/// [`super::header_name`].  For a quantity the header may also state the
+/// base unit (`Floor Area [meter]`), and the name is then the header
+/// without it.  `Ok(None)` when a header is spelled exactly so, or none
+/// normalizes to it; the headers that do, when more than one does.
+fn normalized_header(
+    headers: &[String],
+    name: &str,
+    ty: &ColumnType,
+) -> Result<Option<String>, Vec<String>> {
+    let stated = quantity_header(name, ty);
+    if headers
+        .iter()
+        .any(|h| h == name || stated.as_deref() == Some(h.as_str()))
+    {
+        return Ok(None);
+    }
+    let bare = super::header_name(name);
+    let with_unit = stated.as_deref().map(super::header_name);
+    let mut found: Vec<(&String, String)> = Vec::new();
+    for header in headers {
+        let key = super::header_name(header);
+        let read_as = if key == bare {
+            header.clone()
+        } else if with_unit.as_deref() == Some(key.as_str()) {
+            // The name is the header before its bracketed unit, which must
+            // be the base unit exactly, as an export writes it.
+            match header.rsplit_once('[') {
+                Some((before, _))
+                    if quantity_header(before.trim_end(), ty).as_ref() == Some(header) =>
+                {
+                    before.trim_end().to_string()
+                }
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        if !found.iter().any(|(h, _)| *h == header) {
+            found.push((header, read_as));
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(Some(found.remove(0).1)),
+        _ => Err(found.into_iter().map(|(h, _)| h.clone()).collect()),
+    }
 }
 
 /// A header as a diagnostic shows it: a blank one is said to be blank.
