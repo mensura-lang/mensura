@@ -161,6 +161,37 @@ pub(crate) const BUNDLED_MODULES: [&str; 7] = [
     "si", "bag", "series", "stats", "math", "calendar", "unicode",
 ];
 
+/// The bundled modules that export `name`, for the hint on an unqualified
+/// use (`abs` for `math.abs`).
+pub(crate) fn exporting(name: &str) -> Vec<&'static str> {
+    BUNDLED_MODULES
+        .iter()
+        .copied()
+        .filter(|m| matches!(bundled(m), Some(Ok(env)) if env.values.contains_key(name)))
+        .collect()
+}
+
+/// The hint for an unqualified name a bundled module exports: write it
+/// qualified, after an `import` when `imported` says the module is not in
+/// scope.
+pub(crate) fn member_hint(name: &str, imported: &dyn Fn(&str) -> bool) -> String {
+    let forms: Vec<String> = exporting(name)
+        .into_iter()
+        .map(|m| {
+            if imported(m) {
+                format!("`{m}.{name}`")
+            } else {
+                format!("`{m}.{name}` after `import {m}`")
+            }
+        })
+        .collect();
+    if forms.is_empty() {
+        String::new()
+    } else {
+        format!("; did you mean {}?", forms.join(" or "))
+    }
+}
+
 /// A bundled module's source.
 fn source(name: &str) -> Option<&'static str> {
     Some(match name {

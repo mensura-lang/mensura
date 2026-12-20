@@ -118,7 +118,7 @@ fn check_expr(e: &Expr, locals: &mut Vec<String>, in_lambda: bool, out: &mut Vec
 }
 
 /// Whether any of `stmts` reads `name` before a later `let` rebinds it.
-fn read_later(stmts: &[Stmt], name: &str) -> bool {
+pub(crate) fn read_later(stmts: &[Stmt], name: &str) -> bool {
     for stmt in stmts {
         match stmt {
             Stmt::Let { name: n, value, .. } => {

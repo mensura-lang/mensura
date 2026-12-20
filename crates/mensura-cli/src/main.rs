@@ -850,6 +850,12 @@ fn frontend(path: &Path, src: &str) -> Result<mensura_types::ResolvedProgram, ()
     mensura_types::resolve(&program).map_err(|errors| {
         for err in &errors {
             report(path, src, &err.message, err.span);
+            for note in &err.notes {
+                eprintln!(
+                    "{}",
+                    diagnostic::render_note(path, src, &note.message, note.span)
+                );
+            }
         }
     })
 }

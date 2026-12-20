@@ -8,7 +8,7 @@
 //! magnitude plus its dimension, which is how units are ordinary constants
 //! (ADR 0026, Decision 7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mensura_syntax::{
@@ -161,6 +161,7 @@ pub(crate) fn eval_const_bindings(
             .collect::<BTreeMap<_, _>>(),
         modules,
         done: BTreeMap::new(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -217,6 +218,7 @@ pub(crate) fn eval_const_expr(
         decls: BTreeMap::new(),
         modules,
         done: consts.clone(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -256,6 +258,7 @@ pub(crate) fn fold_binary(
         decls: BTreeMap::new(),
         modules: &modules,
         done: BTreeMap::new(),
+        failed: BTreeSet::new(),
         in_progress: Vec::new(),
         depth: 0,
         errors: Vec::new(),
@@ -383,6 +386,9 @@ struct Evaluator<'a> {
     decls: BTreeMap<&'a str, &'a ConstDecl<'a>>,
     modules: &'a BTreeMap<String, &'static ModuleEnv>,
     done: BTreeMap<String, ConstValue>,
+    /// Bindings whose evaluation failed and was reported; a reader of one
+    /// fails silently rather than reporting the same error again.
+    failed: BTreeSet<String>,
     in_progress: Vec<String>,
     /// Current function-application nesting depth; see [`MAX_APPLY_DEPTH`].
     depth: u32,
@@ -472,6 +478,9 @@ impl<'a> Evaluator<'a> {
         if let Some(v) = self.done.get(name) {
             return Some(v.clone());
         }
+        if self.failed.contains(name) {
+            return None;
+        }
         // A program cannot redeclare a base unit (the resolver rejects
         // it), so a declaration of one is a bundled module's member, read
         // qualified: `calendar.second` (ADR 0073).
@@ -492,8 +501,9 @@ impl<'a> Evaluator<'a> {
             } else {
                 self.errors.push(ResolveError::new(
                     format!(
-                        "unknown name `{name}` in a const expression{}",
-                        crate::expr_check::import_hint(name)
+                        "unknown name `{name}` in a const expression{}{}",
+                        crate::expr_check::import_hint(name),
+                        crate::modules::member_hint(name, &|m| self.imports().contains_key(m))
                     ),
                     span,
                 ));
@@ -511,8 +521,13 @@ impl<'a> Evaluator<'a> {
         self.in_progress.push(name.to_string());
         let value = self.eval_block(decl.value, &mut Vec::new());
         self.in_progress.pop();
-        if let Some(v) = &value {
-            self.done.insert(name.to_string(), v.clone());
+        match &value {
+            Some(v) => {
+                self.done.insert(name.to_string(), v.clone());
+            }
+            None => {
+                self.failed.insert(name.to_string());
+            }
         }
         value
     }
@@ -868,9 +883,23 @@ impl<'a> Evaluator<'a> {
         self.depth += 1;
         // The body evaluates in its definition site's scope, and a closure
         // it makes has that provenance.
+        let foreign = match (&self.scope, &c.module) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        let reported = self.errors.len();
         let caller = std::mem::replace(&mut self.scope, c.module.clone());
         let result = self.eval_expr(&c.body, &mut env);
         self.scope = caller;
+        // A body from another module has spans into that module's source,
+        // so a failure there (`math.exp 1000.0`) is reported at the call.
+        if foreign {
+            let call = Span::new(head_span.start.min(arg.span.start), arg.span.end);
+            for err in &mut self.errors[reported..] {
+                err.span = call;
+            }
+        }
         self.depth -= 1;
         result
     }

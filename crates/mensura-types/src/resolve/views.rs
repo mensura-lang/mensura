@@ -45,6 +45,7 @@ pub(super) fn check_views(
     let ValueEnv {
         modules,
         const_values,
+        failed_consts,
         ambient,
         subst,
     } = env;
@@ -96,9 +97,13 @@ pub(super) fn check_views(
             }
         }
         for v in order {
-            if table_references(&v.body)
+            let reads_failed_const = failed_consts
                 .iter()
-                .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
+                .any(|c| crate::blocks::read_later(&v.body.stmts, c));
+            if reads_failed_const
+                || table_references(&v.body)
+                    .iter()
+                    .any(|(n, _)| failed.contains(n.as_str()) || failed_parts.contains(n.as_str()))
             {
                 failed.insert(&v.name.name);
                 for p in pending.iter().filter(|p| p.source.name == v.name.name) {
@@ -155,9 +160,7 @@ pub(super) fn check_views(
                     for p in pending.iter().filter(|p| p.source.name == v.name.name) {
                         fail_parts(p, &mut failed_parts);
                     }
-                    for e in errs {
-                        errors.push(ResolveError::new(e.message, e.span));
-                    }
+                    errors.extend(errs.into_iter().map(ResolveError::from));
                 }
             }
         }
@@ -176,9 +179,7 @@ fn bind_partition(
     match crate::pipe_check::type_partition(&sources, p) {
         Ok((info, parts)) => sources.with_partition(&p.name.name, info, parts),
         Err(errs) => {
-            for e in errs {
-                errors.push(ResolveError::new(e.message, e.span));
-            }
+            errors.extend(errs.into_iter().map(ResolveError::from));
             fail_parts(p, failed_parts);
             sources
         }

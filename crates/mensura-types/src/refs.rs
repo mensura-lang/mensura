@@ -53,6 +53,13 @@ pub fn table_references(block: &Block) -> Vec<(String, Span)> {
     found
 }
 
+/// The table names one pipeline reads, by the walk of [`table_references`].
+pub fn pipeline_references(expr: &Expr) -> Vec<(String, Span)> {
+    let mut found = Vec::new();
+    pipeline_refs(expr, &[], &mut found);
+    found
+}
+
 fn pipeline_refs(expr: &Expr, local: &[&str], found: &mut Vec<(String, Span)>) {
     match &expr.kind {
         ExprKind::Name(name) => {

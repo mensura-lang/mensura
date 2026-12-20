@@ -262,6 +262,67 @@ pub(super) fn names_key_column(key: &[Column], name: &str) -> bool {
     key.iter().any(|c| c.name == name) || is_group_prefix(key, name)
 }
 
+/// A record entry that sets a key column: its name, its span, and whether
+/// it came from a spread (`...k`), whose columns share the spread's span.
+pub(super) struct KeyHit {
+    pub name: String,
+    pub span: Span,
+    pub spread: bool,
+}
+
+/// The errors for record entries that set key columns, in `what` (a
+/// `flat_map` row, a `map_bags` record).  Every row keeps its key, so the
+/// fix is to leave the entry out: one error per field, and one per spread
+/// however many key columns it carries.  `only_keys`: the record sets
+/// nothing else, so leaving them out leaves `( )`, which drops the row.
+pub(super) fn key_column_errors(what: &str, hits: Vec<KeyHit>, only_keys: bool) -> Vec<TypeError> {
+    let keep = if only_keys {
+        "; to keep the row as it is, return the row parameter itself, since `( )` drops it"
+    } else {
+        ""
+    };
+    let mut errs = Vec::new();
+    let mut spreads: Vec<(Span, Vec<String>)> = Vec::new();
+    for hit in hits {
+        if hit.spread {
+            match spreads.iter_mut().find(|(s, _)| *s == hit.span) {
+                Some((_, names)) => names.push(hit.name),
+                None => spreads.push((hit.span, vec![hit.name])),
+            }
+        } else {
+            errs.push(te(
+                format!(
+                    "{what} may not set the key column `{}`: every row keeps its \
+                     key, so leave the field out (to change the key, use `demote` \
+                     and `promote`){keep}",
+                    hit.name
+                ),
+                hit.span,
+            ));
+        }
+    }
+    for (span, names) in spreads {
+        let list = names
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let noun = if names.len() == 1 {
+            "column"
+        } else {
+            "columns"
+        };
+        errs.push(te(
+            format!(
+                "{what} may not set the key {noun} {list}, which this spread \
+                 carries: every row keeps its key, so leave the key out{keep}"
+            ),
+            span,
+        ));
+    }
+    errs
+}
+
 /// Type one value row of a `flat_map` body: a record literal `(.a = ...)` or a value
 /// row (e.g. the parameter `r`). Anything else is not a row.  A record's
 /// spreads are elaborated first (ADR 0043), so what is typed below is an
@@ -280,19 +341,18 @@ fn single_row_schema(
             let fields = elaborate_record(ctx, items)?;
             let mut schema = Vec::new();
             let mut errs = Vec::new();
+            let mut hits = Vec::new();
+            let total = fields.len();
             for field in fields {
-                let (name, span) = match &field {
-                    Elaborated::Field(f) => (f.name.name.clone(), f.name.span),
+                let (name, span, spread) = match &field {
+                    Elaborated::Field(f) => (f.name.name.clone(), f.name.span, false),
                     Elaborated::Spread {
                         name,
                         value: (_, span),
-                    } => (name.clone(), *span),
+                    } => (name.clone(), *span, true),
                 };
                 if names_key_column(&input.content.key, &name) {
-                    errs.push(te(
-                        format!("a `flat_map` row may not set the key column `{name}`"),
-                        span,
-                    ));
+                    hits.push(KeyHit { name, span, spread });
                     continue;
                 }
                 let (ty, value_span, value) = match field {
@@ -327,6 +387,8 @@ fn single_row_schema(
                     )),
                 }
             }
+            let only_keys = hits.len() == total;
+            errs.extend(key_column_errors("a `flat_map` row", hits, only_keys));
             if errs.is_empty() {
                 Ok(schema)
             } else {
