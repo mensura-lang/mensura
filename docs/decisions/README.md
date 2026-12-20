@@ -69,7 +69,7 @@ both rows.
 | 0055 | `enum E ordered { ... }` orders an enum by declaration order | Accepted |
 | 0056 | Failure is a second marker: `T!`, `!!`, `is invalid`; never stored | Accepted; record `parse` per 0057; overflow per 0060; guards and dead discharges per 0077; reason required per 0079 |
 | 0057 | `format` and `parse` mirror over one template language; one scalar grammar | Accepted, both steps implemented; dot-edge reals and `parse`'s first set per 0068; `%y` and partial `format` patterns per 0073 |
-| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070 |
+| 0058 | Batch load and export: `mensura run` as a pure function of CSV files | Accepted; dropped outputs per 0060; repeated keys per 0064; header layout per 0070; paths and normalized headers per `08-batch-io.md` |
 | 0059 | A state test (`is missing`, `is invalid`) narrows the branch it guards | Accepted; a block binding narrows per 0072; sign facts, shared `or` facts, and `?? false` facts per 0077 |
 | 0060 | Undefined is `!`; unrepresentable is caught by `try` or drops the output | Accepted; amends 0045, 0056, 0058; `real` sums per 0062 |
 | 0061 | Scalar operations in bundled `math`, `calendar`, `unicode` under shared rules | Accepted; amended by 0073, 0075 |

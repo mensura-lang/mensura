@@ -104,6 +104,10 @@ column identifies a row; when one does, as `respondent` may here, make it the
 unit's field instead.  Scaffolding is a starting point: it never declares an
 enum, a quantity, or a reference to another store, which only you can know.
 
+A file separated by something other than commas says so with `--delimiter`,
+such as `--delimiter ';'`, or `--delimiter '\t'` for tabs.  The bindings then
+record it, so the run reads the file the same way.
+
 ## How a cell is read
 
 A cell holds a value the way a program writes it, without the quotes:

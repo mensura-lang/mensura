@@ -9,6 +9,11 @@ an error unless the entry sets `collapse`.
 Extended by `0070-loader-header-layout.md`: lines before the header,
 headerless files, and a repeated or blank header an error only where a
 field binds to it.
+Amended in `docs/toolkit/08-batch-io.md`, with no ADR of its own: a
+bindings file's names fall back to the working directory (a name that
+finds a different file in each is an error), `--bind` names a store's
+file, and a field bound by its own name reads the one header that
+normalizes to it.
 Implemented, except the column `template` of decision 2, which
 waits for the templates of `0057-format-and-parse.md`; a binding that
 carries one is rejected.  Specified in `docs/toolkit/08-batch-io.md`.

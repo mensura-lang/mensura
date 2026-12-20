@@ -342,7 +342,7 @@ mensura check program.mensura
 mensura run program.mensura --data <dir> --out <dir>
 mensura run program.mensura --load <bindings.toml> --out <dir>
 mensura run program.mensura --load <bindings.toml> --bind <store>=<file>
-mensura scaffold data.csv --bindings <bindings.toml>
+mensura scaffold data.csv --bindings <bindings.toml> [--delimiter ';']
 ```
 
 `--data` reads each store from `<store>.csv` in the directory, with one

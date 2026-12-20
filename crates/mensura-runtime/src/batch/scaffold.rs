@@ -67,6 +67,14 @@ const TYPES: [(ColumnType, &str); 6] = [
 pub fn scaffold(files: &[ScaffoldFile<'_>], options: &Options) -> Result<Scaffold, String> {
     let mut source = String::new();
     let mut bindings = String::new();
+    // The files were read with this delimiter, so the run must be too.
+    if options.delimiter != Options::default().delimiter {
+        let _ = writeln!(
+            bindings,
+            "[options]\ndelimiter = {}\n",
+            quoted(&char::from(options.delimiter).to_string())
+        );
+    }
     let mut stores = BTreeSet::new();
     for file in files {
         let table = read(file, options)?;
@@ -362,6 +370,13 @@ mod tests {
     /// Scaffold `files`, then resolve the program and load the files with
     /// the bindings it wrote: a scaffold is only as good as its run.
     fn scaffold_and_run(files: &[(&str, &str)]) -> (Scaffold, super::super::Outputs) {
+        scaffold_and_run_with(files, &Options::default())
+    }
+
+    fn scaffold_and_run_with(
+        files: &[(&str, &str)],
+        options: &Options,
+    ) -> (Scaffold, super::super::Outputs) {
         let inputs: Vec<ScaffoldFile<'_>> = files
             .iter()
             .map(|(file, text)| ScaffoldFile {
@@ -369,7 +384,7 @@ mod tests {
                 bytes: text.as_bytes(),
             })
             .collect();
-        let scaffold = scaffold(&inputs, &Options::default()).expect("scaffolds");
+        let scaffold = scaffold(&inputs, options).expect("scaffolds");
         let tokens = mensura_syntax::tokenize(&scaffold.source).expect("should lex");
         let ast =
             mensura_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e:?}\n{}", scaffold.source));
@@ -450,5 +465,31 @@ mod tests {
             );
         }
         assert_eq!(outputs.stores["wide"].rows.len(), 1);
+    }
+
+    #[test]
+    fn a_file_read_with_another_delimiter_is_bound_with_it() {
+        // A `,` inside a cell is a decimal comma here, not a delimiter: the
+        // column is text, and the bindings say how the file was read.
+        for delimiter in [b';', b'\t'] {
+            let d = char::from(delimiter);
+            let file = format!("site{d}price{d}level\nA{d}1,5{d}3\nB{d}2,0{d}4\n");
+            let options = Options {
+                delimiter,
+                ..Options::default()
+            };
+            let (scaffold, outputs) = scaffold_and_run_with(&[("prices.csv", &file)], &options);
+            assert!(scaffold.bindings.starts_with("[options]\ndelimiter = "));
+            for needle in ["price: text", "level: int"] {
+                assert!(
+                    scaffold.source.contains(needle),
+                    "{needle}\n{}",
+                    scaffold.source
+                );
+            }
+            assert_eq!(outputs.stores["prices"].rows.len(), 2);
+        }
+        let (plain, _) = scaffold_and_run(&[("a.csv", "x\n1\n")]);
+        assert!(!plain.bindings.contains("[options]"), "{}", plain.bindings);
     }
 }

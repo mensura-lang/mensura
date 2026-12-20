@@ -288,12 +288,14 @@ A present empty text and a missing text both export as an empty cell.
 `mensura scaffold` writes a starting point from files:
 
 ```
-mensura scaffold <csv>... [--bindings <toml>]
+mensura scaffold <csv>... [--bindings <toml>] [--delimiter <char>]
 ```
 
 It prints, for each file, a unit and a store, and with `--bindings`
 writes a bindings file with one `load` entry per file.  It reads the
-files under the default options and never overwrites a bindings file.
+files under the default options, except `--delimiter` (one ASCII
+character, or `\t` for a tab), which the bindings then record under
+`[options]`.  It never overwrites a bindings file.
 It lives in `mensura_runtime::batch::scaffold`, a function of the files'
 names and bytes like `batch`.
 

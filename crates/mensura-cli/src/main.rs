@@ -102,6 +102,10 @@ enum Command {
         /// Write the bindings the declarations need to this file.
         #[arg(long, value_name = "TOML")]
         bindings: Option<PathBuf>,
+        /// The character between cells: one ASCII character, or `\t` for
+        /// a tab.  The bindings record it.
+        #[arg(long, value_name = "CHAR", default_value = ",", value_parser = parse_delimiter)]
+        delimiter: u8,
     },
     /// Decode a batch of records and append it to a store or registry.
     Ingest {
@@ -219,7 +223,11 @@ fn main() -> ExitCode {
                 ),
             }
         }
-        Command::Scaffold { files, bindings } => cmd_scaffold(&files, bindings.as_deref()),
+        Command::Scaffold {
+            files,
+            bindings,
+            delimiter,
+        } => cmd_scaffold(&files, bindings.as_deref(), delimiter),
         Command::Ingest {
             file,
             target,
@@ -497,9 +505,19 @@ fn parse_bind(arg: &str) -> Result<(String, PathBuf), String> {
     }
 }
 
+/// A `--delimiter` argument: one ASCII character, or `\t` for a tab, which
+/// a shell makes awkward to type.
+fn parse_delimiter(arg: &str) -> Result<u8, String> {
+    match arg.as_bytes() {
+        b"\\t" => Ok(b'\t'),
+        [byte] if byte.is_ascii() => Ok(*byte),
+        _ => Err(format!("`{arg}` is not one ASCII character or `\\t`")),
+    }
+}
+
 /// Print a store declaration for each file, and write its bindings
 /// (`docs/toolkit/08-batch-io.md`, "Scaffolding a program").
-fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>) -> ExitCode {
+fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>, delimiter: u8) -> ExitCode {
     // Each file is named in the bindings relative to the bindings file's
     // directory when it lies under it, and as given otherwise, which the
     // working-directory fallback reads.
@@ -528,7 +546,11 @@ fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>) -> ExitCode {
         .iter()
         .map(|(file, bytes)| ScaffoldFile { file, bytes })
         .collect();
-    let scaffold = match scaffold(&files, &Default::default()) {
+    let options = mensura_runtime::batch::Options {
+        delimiter,
+        ..Default::default()
+    };
+    let scaffold = match scaffold(&files, &options) {
         Ok(scaffold) => scaffold,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1128,6 +1150,16 @@ mod tests {
         );
         for bad in ["passengers", "=a.csv", "passengers="] {
             assert!(parse_bind(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_delimiter_is_one_ascii_character_or_a_tab() {
+        assert_eq!(parse_delimiter(";"), Ok(b';'));
+        assert_eq!(parse_delimiter("\\t"), Ok(b'\t'));
+        assert_eq!(parse_delimiter("\t"), Ok(b'\t'));
+        for bad in ["", ";;", "§"] {
+            assert!(parse_delimiter(bad).is_err(), "{bad}");
         }
     }
 }
