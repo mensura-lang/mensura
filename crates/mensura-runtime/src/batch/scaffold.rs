@@ -471,7 +471,7 @@ mod tests {
     fn a_file_read_with_another_delimiter_is_bound_with_it() {
         // A `,` inside a cell is a decimal comma here, not a delimiter: the
         // column is text, and the bindings say how the file was read.
-        for delimiter in [b';', b'\t'] {
+        for delimiter in *b";\t" {
             let d = char::from(delimiter);
             let file = format!("site{d}price{d}level\nA{d}1,5{d}3\nB{d}2,0{d}4\n");
             let options = Options {
