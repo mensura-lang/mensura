@@ -100,18 +100,112 @@ pub enum Ties {
 /// decision is taken once, on the exact binary value, and the decimal
 /// result is then read as the nearest `real`.
 pub fn round(digits: i64, x: f64, ties: Ties) -> Outcome<f64> {
-    let frac = exact_fraction_digits(x);
-    if digits >= frac as i64 {
+    let (m, e) = binary_parts(x.abs());
+    // `|x| = m * 2^e` with `m` odd has `-e` decimal places, or none when
+    // `e` is not negative, so a count at least that leaves it as it is.
+    let places = (-e).max(0);
+    if m == 0 || digits >= places {
         return Outcome::Value(x + 0.0);
     }
-    // Every digit of `|x|`, exact: the expansion ends at `frac` places.
-    let text = format!("{:.frac$}", x.abs());
+    let y = round_by_integers(digits, m, e, ties)
+        .unwrap_or_else(|| round_by_digits(digits, x.abs(), places as usize, ties));
+    if !y.is_finite() {
+        let name = match ties {
+            Ties::AwayFromZero => "math.round",
+            Ties::ToEven => "math.round_even",
+        };
+        return Outcome::Unrepresentable(format!("real overflow in `{name}`"));
+    }
+    // A `real` has one zero.
+    Outcome::Value(if x < 0.0 { -y } else { y } + 0.0)
+}
+
+/// `|x|` as `m * 2^e` with `m` odd, or `m` zero for a zero.
+fn binary_parts(a: f64) -> (u64, i64) {
+    let bits = a.to_bits();
+    let field = ((bits >> 52) & 0x7ff) as i64;
+    let mut m = bits & ((1 << 52) - 1);
+    let e = if field == 0 {
+        -1074
+    } else {
+        m |= 1 << 52;
+        field - 1075
+    };
+    if m == 0 {
+        return (0, 0);
+    }
+    let tz = m.trailing_zeros();
+    (m >> tz, e + i64::from(tz))
+}
+
+/// The rounding in integer arithmetic, for counts in `-22..=22` and values
+/// whose scaled form fits in a `u128`; `None` sends the rest to
+/// [`round_by_digits`].
+///
+/// `m * 2^e * 10^digits` is split exactly into a quotient `q` and the
+/// remainder's comparison with one half, which decides the tie.  The result
+/// is then `q / 10^digits` (or `q * 10^-digits`), one IEEE operation on
+/// two exact operands while `q < 2^53` and `10^|digits| <= 10^22`, so it is
+/// correctly rounded.
+fn round_by_integers(digits: i64, m: u64, e: i64, ties: Ties) -> Option<f64> {
+    use std::cmp::Ordering;
+    const EXACT_POW10: i64 = 22;
+    if !(-EXACT_POW10..=EXACT_POW10).contains(&digits) {
+        return None;
+    }
+    let five = 5u128.pow(digits.unsigned_abs() as u32);
+    let m = u128::from(m);
+    // The value scaled to the rounding unit is `num / den`.
+    let (num, den) = if digits >= 0 {
+        // `e + digits < 0` here, else nothing would need rounding.
+        let k = -(e + digits);
+        if k >= 127 {
+            // Below one 2^126th of a unit: no tie, so it rounds to zero.
+            return Some(0.0);
+        }
+        (m * five, 1u128 << k)
+    } else {
+        // `m * 2^s / 5^|digits|`, with `m < 2^53` and `5^22 < 2^52`.
+        let s = e + digits;
+        match s {
+            0..=74 => (m << s, five),
+            75.. => return None,
+            -74..0 => (m, five << -s),
+            // Below `2^-21` of a unit: no tie, so it rounds to zero.
+            _ => return Some(0.0),
+        }
+    };
+    let (mut q, rem) = (num / den, num % den);
+    let up = match (2 * rem).cmp(&den) {
+        Ordering::Greater => true,
+        Ordering::Equal => ties == Ties::AwayFromZero || q % 2 == 1,
+        Ordering::Less => false,
+    };
+    q += u128::from(up);
+    if q >= 1 << 53 {
+        return None;
+    }
+    let pow10 = 10f64.powi(digits.unsigned_abs() as i32);
+    Some(if digits >= 0 {
+        q as f64 / pow10
+    } else {
+        q as f64 * pow10
+    })
+}
+
+/// The rounding on the exact decimal expansion, for what the integer path
+/// cannot hold: a count past `22` either way, or a value far from the
+/// rounding unit.  The standard library's formatting and parsing are its
+/// exact conversions between binary and decimal.  `frac` is the number of
+/// decimal places of `a`'s expansion.
+fn round_by_digits(digits: i64, a: f64, frac: usize, ties: Ties) -> f64 {
+    let text = format!("{a:.frac$}");
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let all: Vec<u8> = whole.bytes().chain(fraction.bytes()).collect();
     // How many leading digits the rounded value keeps.
     let keep = (whole.len() as i64).saturating_add(digits);
     if keep < 0 {
-        return Outcome::Value(0.0);
+        return 0.0;
     }
     let keep = keep as usize;
     let mut kept = all[..keep].to_vec();
@@ -142,39 +236,12 @@ pub fn round(digits: i64, x: f64, ties: Ties) -> Outcome<f64> {
         }
     }
     if kept.is_empty() {
-        return Outcome::Value(0.0);
+        return 0.0;
     }
     let mantissa = std::str::from_utf8(&kept).expect("ASCII digits");
-    let y: f64 = format!("{mantissa}e{}", -digits)
+    format!("{mantissa}e{}", -digits)
         .parse()
-        .expect("a decimal in scientific notation");
-    if !y.is_finite() {
-        let name = match ties {
-            Ties::AwayFromZero => "math.round",
-            Ties::ToEven => "math.round_even",
-        };
-        return Outcome::Unrepresentable(format!("real overflow in `{name}`"));
-    }
-    // A `real` has one zero.
-    Outcome::Value(if x < 0.0 { -y } else { y } + 0.0)
-}
-
-/// How many decimal places the exact expansion of `x` has: `m * 2^e` with
-/// `m` odd has `-e` of them when `e` is negative, and none otherwise.
-fn exact_fraction_digits(x: f64) -> usize {
-    let bits = x.to_bits();
-    let field = ((bits >> 52) & 0x7ff) as i64;
-    let mut mantissa = bits & ((1 << 52) - 1);
-    let exponent = if field == 0 {
-        -1074
-    } else {
-        mantissa |= 1 << 52;
-        field - 1075
-    };
-    if mantissa == 0 {
-        return 0;
-    }
-    (-(exponent + i64::from(mantissa.trailing_zeros()))).max(0) as usize
+        .expect("a decimal in scientific notation")
 }
 
 #[cfg(test)]
@@ -241,6 +308,71 @@ mod tests {
                 round(-308, f64::MAX, ties),
                 Outcome::Unrepresentable(_)
             ));
+        }
+    }
+
+    /// Values to round: arbitrary bits over a wide range of magnitudes,
+    /// short decimals, and binary halves, which are the exact ties.
+    fn samples() -> Vec<f64> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut xs = Vec::new();
+        for _ in 0..4000 {
+            // A finite value with an exponent between about 2^-80 and 2^80.
+            let exp = 1023 - 80 + next() % 161;
+            xs.push(f64::from_bits((exp << 52) | (next() & ((1 << 52) - 1))));
+            xs.push((next() % 2_000_000) as f64 / 1000.0);
+            xs.push((2 * (next() % 100_000) + 1) as f64 / 2f64.powi((next() % 12) as i32));
+        }
+        xs
+    }
+
+    #[test]
+    fn the_integer_path_agrees_with_the_digit_path() {
+        let (mut fast_hits, mut ties_hit) = (0, 0);
+        for x in samples() {
+            let (m, e) = binary_parts(x);
+            let places = (-e).max(0);
+            for digits in -22..=22 {
+                if digits >= places {
+                    continue;
+                }
+                for ties in [Ties::AwayFromZero, Ties::ToEven] {
+                    if let Some(fast) = round_by_integers(digits, m, e, ties) {
+                        let slow = round_by_digits(digits, x, places as usize, ties);
+                        assert_eq!(fast, slow, "{digits} {x:e} {ties:?}");
+                        fast_hits += 1;
+                        let other = round_by_integers(digits, m, e, Ties::ToEven);
+                        if ties == Ties::AwayFromZero && other != Some(fast) {
+                            ties_hit += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // The samples reach the integer path, exact ties included.
+        assert!(fast_hits > 100_000, "{fast_hits}");
+        assert!(ties_hit > 1_000, "{ties_hit}");
+    }
+
+    #[test]
+    fn round_even_agrees_with_the_formatter() {
+        // `format!` writes a value correctly rounded, ties to even, as
+        // `format "{:.Nf}"` does.
+        for x in samples() {
+            for digits in 0..=20_usize {
+                let printed: f64 = format!("{x:.digits$}").parse().expect("a number");
+                assert_eq!(
+                    round(digits as i64, x, Ties::ToEven),
+                    Outcome::Value(printed),
+                    "{digits} {x:e}"
+                );
+            }
         }
     }
 
