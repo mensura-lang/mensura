@@ -459,6 +459,12 @@ fn apply_math(name: &str, args: &[Value]) -> Result<Value, EvalError> {
         ("__ln", [Value::Real(x)]) => real(math::ln(*x)),
         ("__div", [Value::Int(a), Value::Int(b)]) => int(math::div(*a, *b)),
         ("__mod", [Value::Int(a), Value::Int(b)]) => int(math::modulo(*a, *b)),
+        ("__round", [Value::Int(n), Value::Real(x)]) => {
+            real(math::round(*n, *x, math::Ties::AwayFromZero))
+        }
+        ("__round_even", [Value::Int(n), Value::Real(x)]) => {
+            real(math::round(*n, *x, math::Ties::ToEven))
+        }
         ("__year" | "__month" | "__day", [Value::Date(d)]) => {
             let (y, m, dd) = calendar::parts(d).map_err(EvalError::from)?;
             Value::Int(match name {

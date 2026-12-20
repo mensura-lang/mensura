@@ -13,6 +13,7 @@ bundled `math` module, so a program that uses them says `import math`.
 | `math.sqrt x` | a `real` or a quantity | the root, in half the dimension |
 | `math.exp x`, `math.ln x` | a `real` with no dimension | a `real` |
 | `math.div a b`, `math.mod a b` | two `int`s | an `int` |
+| `math.round n x`, `math.round_even n x` | a digit count and a `real` with no dimension | a `real` |
 | `math.sign x` | a `real` or a quantity | `-1.0`, `0.0`, or `1.0` |
 | `math.close_abs tol a b` | a tolerance and two values | a `bool` |
 | `math.close_rel r a b` | a fraction and two values | a `bool` |
@@ -47,8 +48,27 @@ unit first, as in `math.ln (d / meter)`.
 `math.div a b` rounds down, toward negative infinity, and `math.mod a b` is
 what is left, with the sign of `b`: `math.div (-7) 12` is `-1` and
 `math.mod (-7) 12` is `5`.  For a positive `b`, `math.mod a b` is always
-between `0` and `b - 1`, which is what grouping into periods needs.  To round
-a `real`, use [`cast`](../modelling/scalar-types.md).
+between `0` and `b - 1`, which is what grouping into periods needs.  To turn
+a `real` into an `int`, use [`cast`](../modelling/scalar-types.md).
+
+## Rounding to digits
+
+`math.round n x` rounds `x` to `n` digits after the decimal point and keeps
+it a `real`: `math.round 2 3.14159` is `3.14`.  A negative `n` rounds to
+tens, hundreds, and so on: `math.round (-2) 1250.0` is `1300.0`.  The digit
+count comes first, so `x |> math.round 2` reads left to right.
+
+The two functions differ only at a tie.  `math.round` sends a half away from
+zero, as `cast[int, round]` does, so `math.round 1 0.25` is `0.3`.
+`math.round_even` sends it to the even digit, as `cast[int, round_even]`
+does and as Python, NumPy, and R do by default, so `math.round_even 1 0.25`
+is `0.2`.  A tie is judged on the exact value the `real` holds.  `2.675` is
+held as a binary number just below it, so it is not a tie, and both give
+`2.67` at two digits.
+
+Decimal places depend on the unit: two digits of metres are not two digits
+of millimetres.  So a quantity is an error; divide by a unit first, as in
+`math.round 1 (r.area / (meter * meter))`.
 
 ## Close, not equal
 

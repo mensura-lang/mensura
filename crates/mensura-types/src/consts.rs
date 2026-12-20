@@ -1140,6 +1140,17 @@ impl<'a> Evaluator<'a> {
             }
             (Builtin::Div, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::div(*a, *b)),
             (Builtin::Mod, [ConstValue::Int(a), ConstValue::Int(b)]) => int(math::modulo(*a, *b)),
+            (
+                Builtin::Round | Builtin::RoundEven,
+                [ConstValue::Int(n), ConstValue::Real { magnitude, dim }],
+            ) if dim.is_dimensionless() => {
+                let ties = if builtin == Builtin::Round {
+                    math::Ties::AwayFromZero
+                } else {
+                    math::Ties::ToEven
+                };
+                real(math::round(*n, *magnitude, ties), *dim)
+            }
             // `unicode` (ADR 0061 decision 9) on constant text.
             (Builtin::Lower, [ConstValue::Str(x)]) => {
                 Outcome::Value(ConstValue::Str(text::lower(x)))

@@ -2264,6 +2264,10 @@ mod tests {
                 "real overflow in `math.exp`",
             ),
             (
+                "import math\nlet bad { math.round_even (-308) 1.7976931348623157e308 }",
+                "real overflow in `math.round_even`",
+            ),
+            (
                 "import math\nlet bad { math.div 1 0 }",
                 "`math.div` by zero",
             ),

@@ -366,13 +366,25 @@ windows slice moves their check to compile time (ADR 0030).
 Functions on numbers live in the bundled `math` module, imported like
 any other: `math.abs`, `math.sqrt`, `math.exp`, `math.ln`, `math.div`
 and `math.mod` (floor division and its remainder, which has the
-divisor's sign), `math.sign`, and the closeness predicates
+divisor's sign), `math.round n x` and `math.round_even n x` (below),
+`math.sign`, and the closeness predicates
 `math.close_abs tol a b` and `math.close_rel r a b`.  They lift `?` and
 `!` like operators.  An undefined case is `!` unless a sign fact rules
 it out (`math.sqrt (x * x)` and `math.ln 2.0` are plain), and a result
 too large keeps the plain type, as `*` does.  Dimensions follow the
 function: the root of an area is a length.  `int / int` stays undefined,
-and rounding a `real` stays `cast[int, mode]`.  Closeness is never an
+and rounding a `real` to an `int` stays `cast[int, mode]`.
+
+`math.round n x` rounds a dimensionless `real` to `n` decimal digits
+after the point, a negative `n` to tens, hundreds, and so on, and gives a
+`real`.  Ties go away from zero, as in `cast[int, round]`;
+`math.round_even` sends them to even, as `cast[int, round_even]` does.
+The tie is decided once, on the exact binary value, and the decimal
+result is then read as the nearest `real`: `2.675` is held as
+`2.67499...`, so both give `2.67` at two digits, as `format "{:.2f}"`
+writes it.  A quantity is rejected, since decimal places depend on the
+unit; it is divided by a unit first.  Both are defined on every value,
+and a result past the `real` range is unrepresentable.  Closeness is never an
 equality: it is not transitive, so it is no key and no `lookup`
 criterion, and it has no default tolerance.  `09-typing-reference.md`
 section 5.6 tabulates the rules.

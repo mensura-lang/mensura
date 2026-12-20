@@ -370,6 +370,11 @@ pub enum Builtin {
     Ln,
     Div,
     Mod,
+    /// `math.round digits x` and `math.round_even digits x`: `x` to
+    /// `digits` decimal digits, ties away from zero or to even, decided on
+    /// the exact binary value.
+    Round,
+    RoundEven,
     /// The `calendar` module's primitives (ADR 0061 decision 8), named
     /// like `math`'s.
     Year,
@@ -412,7 +417,7 @@ struct Signature {
 
 impl Builtin {
     /// Every primitive, as the initial environment holds them.
-    pub const ALL: [Builtin; 35] = [
+    pub const ALL: [Builtin; 37] = [
         Builtin::Fold,
         Builtin::Scan,
         Builtin::Prescan,
@@ -426,6 +431,8 @@ impl Builtin {
         Builtin::Ln,
         Builtin::Div,
         Builtin::Mod,
+        Builtin::Round,
+        Builtin::RoundEven,
         Builtin::Year,
         Builtin::Month,
         Builtin::Day,
@@ -453,7 +460,7 @@ impl Builtin {
     /// The signature of a primitive whose arguments and result have fixed
     /// domains, which is every `calendar` and `unicode` primitive.
     fn signature(self) -> Option<Signature> {
-        use ColumnType::{Bool, Date, DateTime, Instant, Int, Text};
+        use ColumnType::{Bool, Date, DateTime, Instant, Int, Real, Text};
         const NONNEG: Facts = Facts {
             nonzero: false,
             nonneg: true,
@@ -469,6 +476,8 @@ impl Builtin {
             })
         };
         match self {
+            // Defined everywhere; past the `real` range is unrepresentable.
+            Builtin::Round | Builtin::RoundEven => sig(&[Int, Real], Real, false, Facts::NONE),
             // A year, a month, and a day of the month are each at least 1.
             Builtin::Year | Builtin::Month | Builtin::Day => {
                 sig(&[Date], Int, false, Facts::POSITIVE)
@@ -526,6 +535,8 @@ impl Builtin {
             Builtin::Ln => "math.ln",
             Builtin::Div => "math.div",
             Builtin::Mod => "math.mod",
+            Builtin::Round => "math.round",
+            Builtin::RoundEven => "math.round_even",
             Builtin::Year => "calendar.year",
             Builtin::Month => "calendar.month",
             Builtin::Day => "calendar.day",
@@ -568,6 +579,8 @@ impl Builtin {
             Builtin::Ln => "__ln",
             Builtin::Div => "__div",
             Builtin::Mod => "__mod",
+            Builtin::Round => "__round",
+            Builtin::RoundEven => "__round_even",
             Builtin::Year => "__year",
             Builtin::Month => "__month",
             Builtin::Day => "__day",
@@ -3151,7 +3164,7 @@ fn zone_settles(which: Builtin, zone: Option<&str>) -> bool {
 }
 
 /// What to write instead, when a `calendar` function gets a temporal
-/// domain it does not take (ADR 0073).
+/// domain it does not take (ADR 0073), or `math.round` a quantity.
 fn calendar_hint(which: Builtin, found: &ColumnType) -> String {
     use ColumnType::{Date, DateTime, Instant};
     let name = which.surface();
@@ -3181,11 +3194,15 @@ fn calendar_hint(which: Builtin, found: &ColumnType) -> String {
             | Builtin::DaysBetween,
             Instant,
         ) => "; the date of an instant needs a zone: `calendar.date_in`".into(),
+        // Decimal places depend on the unit.
+        (Builtin::Round | Builtin::RoundEven, ColumnType::Quantity(_)) => {
+            format!("; divide by a unit first, as in `{name} 2 (d / si.km)`")
+        }
         _ => String::new(),
     }
 }
 
-/// A `calendar` or `unicode` primitive (ADR 0061): each argument a single
+/// `math.round` or a `calendar` or `unicode` primitive (ADR 0061): each argument a single
 /// value of its slot's domain, the markers lifting as for an operator
 /// (decision 3), and `!` added where the data can make it undefined.
 fn type_fixed(
@@ -8691,6 +8708,10 @@ mod tests {
                 (Bool, ""),
             ),
             ("math.close_rel 0.01 r.temperature 1.0", (Bool, "")),
+            // Defined everywhere, so it adds nothing; markers lift.
+            ("math.round 2 r.temperature", (Real, "")),
+            ("math.round r.size r.peak", (Real, "?")),
+            ("math.round_even (-1) r.temperature", (Real, "")),
             // The result facts: a root of a non-zero square is non-zero, an
             // `exp` may underflow to zero, and `mod` by a positive divisor
             // is non-negative.
@@ -8711,6 +8732,13 @@ mod tests {
             ("math.exp (r.temperature * meter)", "dimensionless"),
             ("math.div r.temperature 2.0", "takes two `int`s"),
             ("math.abs r.note", "`math.abs` takes"),
+            ("math.round 2 (r.temperature * meter)", "divide by a unit"),
+            ("math.round 2 r.size", "`math.round` takes"),
+            ("math.round 2.0 r.temperature", "`math.round` takes"),
+            (
+                "math.round_even 2 (r.temperature * meter)",
+                "divide by a unit",
+            ),
         ] {
             let errs = ty_of(&row, src).expect_err(src);
             assert!(

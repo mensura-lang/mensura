@@ -3533,6 +3533,26 @@ mod tests {
     }
 
     #[test]
+    fn rounding_to_digits_breaks_ties_by_its_name() {
+        let rows = eval_over(
+            ENTRIES,
+            r#"view v {
+                 entries |> flat_map |_, r| (
+                   .away = math.round 1 (cast[real] r.n / 4.0),
+                   .even = math.round_even 1 (cast[real] r.n / 4.0),
+                   .hundreds = math.round (-2) (cast[real] r.n)
+                 )
+               }"#,
+            &entries(&[("a", "1", 1), ("a", "2", -1), ("a", "3", 1250)]),
+        );
+        let r = Value::Real;
+        // Columns: team, id, away, even, hundreds.
+        assert_eq!(rows[0][2..], [r(0.3), r(0.2), r(0.0)]);
+        assert_eq!(rows[1][2..], [r(-0.3), r(-0.2), r(0.0)]);
+        assert_eq!(rows[2][2..], [r(312.5), r(312.5), r(1300.0)]);
+    }
+
+    #[test]
     fn calendar_and_unicode_functions_evaluate_and_fail_as_typed() {
         // ADR 0061.  A zone the bundled database lacks is invalid, a date
         // past year 9999 unrepresentable.

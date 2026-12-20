@@ -1,0 +1,34 @@
+// Accepted: `math.round` and `math.round_even` round a dimensionless
+// `real` to a count of decimal digits, a negative count to tens and
+// hundreds.  A quantity is divided by a unit first.  In a constant the
+// rounding is folded when the program is checked.
+import math
+
+unit Plot {
+  id: text
+}
+
+store plots {
+  unit { Plot }
+  attr {
+    area: (length^2)[real]
+    rate: real
+    peak: real?
+    digits: int
+  }
+}
+
+let tenth { math.round_even 1 0.25 }
+
+view reported {
+  plots
+    |> flat_map |_, r| (
+         .rate = math.round 2 r.rate,
+         .even = math.round_even 2 r.rate,
+         .hundreds = math.round (-2) r.rate,
+         .area_m2 = math.round 1 (r.area / (meter * meter)),
+         .peak = math.round r.digits r.peak ?? 0.0,
+         .piped = r.rate |> math.round 3,
+         .tenth = tenth
+       )
+}

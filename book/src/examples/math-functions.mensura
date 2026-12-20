@@ -26,6 +26,9 @@ view features {
        .dozens = math.div r.count 12,
        .rest = math.mod r.count 12,
        .on_target = math.close_rel 0.05 r.rate r.target,
+       // Two digits after the point; an area is divided by its unit first.
+       .rate_2dp = math.round 2 r.rate,
+       .area_m2 = math.round_even 1 (r.area / (meter * meter)),
        .big_plot = math.abs r.area > 100.0 * meter * meter
      )
 }

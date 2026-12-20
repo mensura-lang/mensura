@@ -833,6 +833,8 @@ mod tests {
             ("ln", 1),
             ("div", 2),
             ("mod", 2),
+            ("round", 2),
+            ("round_even", 2),
             ("sign", 1),
             ("close_abs", 3),
             ("close_rel", 3),
