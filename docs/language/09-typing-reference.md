@@ -970,12 +970,14 @@ domain, its dimension, when it adds `!`, and the facts of its result:
 | `math.exp` | `real` | `real` | never | non-negative |
 | `math.ln` | `real` | `real` | the argument is positive | none |
 | `math.div`, `math.mod` | `int`, `int` | `int` | the divisor is non-zero | `mod` by a positive divisor is non-negative |
+| `math.round`, `math.round_even` | `int`, `real` | `real` | never | none |
 
 `D^2` means every base exponent is even, and the root halves each: the
-root of an area is a length, of a length an error.  `exp` and `ln` take
-dimensionless values only.  An unrepresentable result (`exp` past the
-range, `abs` or `div` of the least `int`) keeps the plain type, as `*`
-does.  The facts are proved in `formal/Mensura/Expr/Sign.lean`.
+root of an area is a length, of a length an error.  `exp`, `ln`, and
+the two roundings take dimensionless values only.  An unrepresentable
+result (`exp` or a rounding past the range, `abs` or `div` of the least
+`int`) keeps the plain type, as `*` does.  The facts are proved in
+`formal/Mensura/Expr/Sign.lean`.
 
 The **`calendar` and `unicode` functions** follow the same rules, over
 fixed domains and with no dimension:

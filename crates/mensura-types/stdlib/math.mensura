@@ -1,6 +1,6 @@
 // The `math` standard library: scalar functions on numbers (ADR 0061).
 //
-// Six bindings are the toolchain's primitives, in scope here and only here:
+// Eight bindings are the toolchain's primitives, in scope here and only here:
 // a program cannot write `__sqrt`, and reaches each as `math.sqrt`, as does
 // a module that imports `math` (ADR 0075 decision 4).  The rest are
 // definitions over them, readable below.  Every binding is exported.
@@ -22,7 +22,7 @@
 //   (ADR 0060).
 // - **Dimensions follow the function**: `abs` keeps one, `sqrt` halves one
 //   whose exponents are all even (the root of an area is a length), and
-//   `exp` and `ln` take dimensionless values only.
+//   `exp`, `ln`, `round`, and `round_even` take dimensionless values only.
 
 // The absolute value of an `int`, a `real`, or a quantity.
 export let abs { __abs }
@@ -37,9 +37,20 @@ export let ln { __ln }
 // Floor division of `int`s and its remainder: `div a b` rounds toward
 // negative infinity, and `mod a b` has the divisor's sign, so
 // `div a b * b + mod a b == a` and `mod a b` is in `[0, b)` for a positive
-// `b`.  `int / int` stays undefined; round a `real` with `cast[int, mode]`.
+// `b`.  `int / int` stays undefined; round a `real` to an `int` with
+// `cast[int, mode]`.
 export let div { __div }
 export let mod { __mod }
+
+// `round n x`: `x` to `n` decimal digits after the point, or to tens,
+// hundreds, and so on for a negative `n`.  Ties go away from zero, as in
+// `cast[int, round]`; `round_even` sends them to even, as in
+// `cast[int, round_even]` (`round 1 0.25` is `0.3`, `round_even 1 0.25` is
+// `0.2`).  The tie is decided on the exact binary value: `2.675` is held as
+// `2.67499...`, so both give `2.67` at two digits.  A quantity is divided by
+// a unit first, since decimal places depend on the unit.
+export let round { __round }
+export let round_even { __round_even }
 
 // `-1.0`, `0.0`, or `1.0`, of any quantity: comparing `x` with `-x` needs no
 // zero of `x`'s dimension.

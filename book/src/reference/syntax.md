@@ -162,7 +162,8 @@ The expressions:
   its result may stand.
 
 The rounding modes of `cast` are `floor`, `ceil`, `trunc`, `round`, and
-`round_even`.
+`round_even`.  To round a `real` to decimal digits and keep it a `real`,
+use `math.round n x` or `math.round_even n x`.
 
 A block names a value once.  It may stand anywhere its last expression
 may, so a lambda body that returns a record or rows can be a block:
@@ -267,6 +268,7 @@ The two-column functions read each column with a function:
 |---|---|
 | `abs`, `sqrt`, `exp`, `ln`, `sign` | |
 | `div`, `mod` | floor division of `int`s and its remainder |
+| `round n`, `round_even n` | to `n` decimal digits, ties away from zero or to even |
 | `close_abs tol`, `close_rel r` | closeness of two values |
 
 **`calendar`** is functions on dates and clocks: `calendar.year d`.
