@@ -34,7 +34,7 @@ registry readings {
 // silence is not counted.  Whether that is right is a question about the
 // operation rather than about the data, which is why the program answers it.
 view live_sensor_health {
-  let live = machines |> flat_map |_, r| if r.status == "operational" then r else ();
+  let live = machines |> filter |_, r| r.status == "operational";
   readings |> window w taken_at (1.0 * si.day) (1.0 * si.day)
            |> demote taken_at
            |> closed

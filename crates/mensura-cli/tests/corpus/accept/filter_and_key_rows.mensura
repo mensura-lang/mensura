@@ -1,0 +1,44 @@
+// `filter` keeps the rows that meet a predicate, and `()` is the row with
+// no attributes, so a table of keys is a `flat_map` or a `map_bags` away
+// (ADR 0082).  A `filter` narrows the columns its predicate guards.
+import stats
+
+unit Passenger {
+  id: int
+}
+
+store passengers {
+  unit { Passenger }
+  attr {
+    survived: bool
+    port: text
+    fare: real?
+  }
+}
+
+view survivors {
+  passengers |> filter |_, r| r.survived |> flat_map |_, r| ()
+}
+
+view ports {
+  passengers
+    |> flat_map |_, r| (.port = r.port)
+    |> promote port
+    |> demote id
+    |> assume { complete }
+    |> map_bags |_, b| ()
+}
+
+view mean_fare_by_port {
+  passengers
+    |> filter |_, r| not (r.fare is missing)
+    |> flat_map |_, r| (.port = r.port, .fare = r.fare)
+    |> promote port
+    |> demote id
+    |> assume { complete }
+    |> map_bags |_, b| (.mean = stats.mean b.fare)
+}
+
+view dear {
+  passengers |> filter |_, r| (r.fare > 50.0) ?? false
+}

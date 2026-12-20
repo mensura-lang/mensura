@@ -38,7 +38,7 @@ use join::{JoinKind, op_join};
 use keys::{op_demote, op_pivot, op_promote, op_unpivot};
 pub use partition::{CheckedPartition, type_partition, view_demands};
 use propagate::propagate_reach;
-use rows::op_flat_map;
+use rows::{op_filter, op_flat_map};
 use split::{op_split, op_union};
 pub use view::{type_view, type_view_body};
 use windows::{op_closed, op_last, op_window};
@@ -338,6 +338,7 @@ fn dispatch_op(
         "promote" => op_promote(input, args, span),
         "demote" => op_demote(input, args, span),
         "flat_map" => op_flat_map(sources, input, args, span),
+        "filter" => op_filter(sources, input, args, span),
         "map_bags" => op_map_bags(sources, input, args, span),
         "split" => op_split(sources, input, args, span),
         "union" => op_union(input, args, span),
@@ -355,10 +356,11 @@ fn dispatch_op(
             // pointed diagnostic ("no `map` in Mensura: `flat_map` receives a
             // row, `map_bags` receives the bag") instead of the generic
             // edit-distance suggestion below.
-            const OPS: [&str; 15] = [
+            const OPS: [&str; 16] = [
                 "promote",
                 "demote",
                 "flat_map",
+                "filter",
                 "map_bags",
                 "split",
                 "union",
@@ -440,9 +442,10 @@ fn clear_grid_facts(output: PipeTy) -> PipeTy {
     }
 }
 
-/// Require an expression to be a *total* boolean (an `if` condition): the
-/// branching boundary of ADR 0039 decision 3.
-fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
+/// Require an expression to be a *total* boolean (an `if` condition or a
+/// `filter` predicate, named by `what`): the branching boundary of ADR 0039
+/// decision 3, so a missing value never decides a row (ADR 0082).
+fn require_known_bool(ctx: &Context, cond: &Expr, what: &str) -> Vec<TypeError> {
     match type_expr(ctx, cond) {
         Err(e) => e,
         Ok(Ty::Value {
@@ -456,8 +459,10 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
             opt,
             ..
         }) if opt.may_fail() => error(
-            "an `if` condition may be invalid; state what a failure decides \
-             with `!! true` or `!! false`",
+            format!(
+                "{what} may be invalid; state what a failure decides \
+                 with `!! true` or `!! false`"
+            ),
             cond.span,
         ),
         Ok(Ty::Value {
@@ -466,11 +471,13 @@ fn require_known_bool(ctx: &Context, cond: &Expr) -> Vec<TypeError> {
             ..
         }) => error(
             // ADR 0039.
-            "an `if` condition may be missing; state the absent-row policy \
-             with `?? true` or `?? false`",
+            format!(
+                "{what} may be missing; state the absent-row policy \
+                 with `?? true` or `?? false`"
+            ),
             cond.span,
         ),
-        Ok(_) => error("an `if` condition must be a known boolean", cond.span),
+        Ok(_) => error(format!("{what} must be a known boolean"), cond.span),
     }
 }
 
@@ -748,7 +755,7 @@ mod tests {
         for src in [
             "readings |> flat_map |k, r| { let t = r.temperature; (.t = t, .u = t * 2.0) }",
             "readings |> flat_map |k, r| { let t = r.temperature; \
-             if t > 1.0 then { let u = t * 2.0; (.u = u) } else () }",
+             if t > 1.0 then { let u = t * 2.0; (.u = u) } else (.u = 0.0) }",
             "readings |> flat_map |k, r| { let t = r.temperature; ((.u = t), (.u = t + 1.0)) }",
             "readings |> map_bags |k, b| { let n = #b; (.n = n, .m = n + 1) }",
             "readings |> lookup machines |_, r| { let m = r.machine; (.machine = m) }",
@@ -770,21 +777,19 @@ mod tests {
                 "may not set the key column `ts`",
             ),
             // Every row keeps its key: the fix is to leave it out, and a row
-            // of nothing but its key is a filter that returns the row.
+            // of nothing but its key is `()` (ADR 0082).
             (
                 "readings |> flat_map |k, r| (.ts = k.ts, .t = r.temperature)",
                 "leave the field out",
             ),
-            (
-                "readings |> flat_map |k, r| if r.flag then (.ts = k.ts) else ()",
-                "return the row parameter itself",
-            ),
+            ("readings |> flat_map |k, r| (.ts = k.ts)", "return `()`"),
             // A row value obeys the same rule: returning the key `k` set
             // the key column, which was then stored twice.
             (
-                "readings |> flat_map |k, r| if r.flag then k else ()",
+                "readings |> flat_map |k, r| k",
                 "may not set the key column `ts`",
             ),
+            ("readings |> flat_map |k, r| k", "return `()`"),
             (
                 "readings |> flat_map |k, r| { let x = k; (x, r) }",
                 "may not set the key column `ts`",
@@ -855,7 +860,7 @@ mod tests {
                 "`n` may be invalid",
             ),
             (
-                format!("readings |> flat_map |k, r| if {failing} > 2 then r else ()"),
+                format!("readings |> filter |k, r| {failing} > 2"),
                 "`!! true` or `!! false`",
             ),
             (
@@ -870,7 +875,7 @@ mod tests {
         for src in [
             format!("readings |> flat_map |k, r| (.n = {failing} !! 0)"),
             format!("readings |> flat_map |k, r| (.n = {failing} !! missing)"),
-            format!("readings |> flat_map |k, r| if ({failing}) is invalid then () else r"),
+            format!("readings |> filter |k, r| not (({failing}) is invalid)"),
         ] {
             assert!(pipe_ty(&s, &src).is_ok(), "{src}");
         }
@@ -930,7 +935,6 @@ mod tests {
                 "readings |> flat_map |k, r| (.x = r.peak + k.ts)",
                 "same type",
             ),
-            ("readings |> flat_map |k, r| ()", "infer the output"),
             ("readings |> flat_map |k, r| (.ts = 1)", "key column `ts`"),
             (
                 "readings |> map_bags |k, b| (.ts = k.ts, .n = #b)",
@@ -1181,16 +1185,58 @@ mod tests {
         );
     }
 
+    // ADR 0082: `filter` keeps the rows and their content, and `()` is the
+    // row with only its key.
     #[test]
-    fn map_filters_by_dropping_a_branch() {
+    fn filter_keeps_rows_and_unit_keeps_the_key() {
         let s = sample_sources();
-        // `if r.flag then r else ()` keeps or drops a row: a filter, still
-        // `Singletons` (max collection size is 1).
-        let t = table_of(
-            pipe_ty(&s, "readings |> flat_map |_, r| if r.flag then r else ()").expect("ok"),
-        );
+        let t = table_of(pipe_ty(&s, "readings |> filter |_, r| r.flag").expect("ok"));
         assert!(t.content.columns.iter().any(|c| c.name == "temperature"));
         assert_eq!(t.qualifiers.cardinality, Cardinality::Singletons);
+        assert!(t.qualifiers.totality.is_optional("peak"));
+        // A column the predicate guards is total on the kept rows.
+        let kept =
+            table_of(pipe_ty(&s, "readings |> filter |_, r| not (r.peak is missing)").expect("ok"));
+        assert!(!kept.qualifiers.totality.is_optional("peak"));
+        assert!(kept.qualifiers.totality.is_optional("note"));
+        let keys = table_of(pipe_ty(&s, "readings |> flat_map |_, r| ()").expect("ok"));
+        assert!(keys.content.columns.is_empty());
+        assert!(!keys.content.key.is_empty());
+        let distinct = table_of(
+            pipe_ty(
+                &s,
+                "readings |> demote ts |> assume { complete } |> map_bags |_, b| ()",
+            )
+            .expect("ok"),
+        );
+        assert!(distinct.content.columns.is_empty());
+        assert_eq!(distinct.qualifiers.cardinality, Cardinality::Singletons);
+    }
+
+    #[test]
+    fn a_filter_predicate_is_a_known_boolean() {
+        let s = sample_sources();
+        for (src, needle) in [
+            (
+                "readings |> filter |_, r| r.temperature",
+                "a `filter` predicate must be",
+            ),
+            (
+                "readings |> filter |_, r| r.peak > 1.0",
+                "`?? true` or `?? false`",
+            ),
+            ("readings |> filter |r| r.flag", "takes 2 parameter"),
+            (
+                "readings |> flat_map |_, r| if r.flag then r else ()",
+                "use `filter",
+            ),
+            (
+                "readings |> flat_map |_, r| if r.flag then () else ()",
+                "keeps every row",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
     }
 
     #[test]
@@ -1982,7 +2028,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "paired |> unpivot sensor reading \
-                 |> flat_map |k, r| if k.sensor == \"internal\" then r else () \
+                 |> filter |k, r| k.sensor == \"internal\" \
                  |> demote sensor",
             )
             .expect("ok"),
@@ -2435,7 +2481,7 @@ mod tests {
             pipe_ty(
                 &s,
                 "wide |> unpivot metric reading \
-                 |> flat_map |_, r| if r.reading > 0.0 then r else ()",
+                 |> filter |_, r| r.reading > 0.0",
             )
             .expect("ok"),
         );

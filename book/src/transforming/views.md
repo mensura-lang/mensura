@@ -419,6 +419,7 @@ re-running an unchanged program leaves the same rows.  When one view reads
 another, the one it reads is computed first, and once per run however many
 views read it.
 
-The chapters that follow look at the two reshaping operations most worth seeing
-on their own: [`flat_map`](flat-map.md), which rewrites, drops, and expands
-rows, and [`pivot`/`unpivot`](pivot.md), which move between long and wide form.
+The chapters that follow look at the row operations most worth seeing on
+their own: [`flat_map`](flat-map.md), which rewrites and expands rows,
+[`filter`](filter.md), which keeps the rows that meet a condition, and
+[`pivot`/`unpivot`](pivot.md), which move between long and wide form.

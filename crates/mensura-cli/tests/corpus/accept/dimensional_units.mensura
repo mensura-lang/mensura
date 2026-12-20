@@ -20,6 +20,6 @@ store readings {
 }
 
 view worrying {
-  readings |> flat_map |_, r|
-    if r.temperature > overheat and r.distance > 2.0 * si.km then r else ()
+  readings |> filter |_, r|
+    r.temperature > overheat and r.distance > 2.0 * si.km
 }

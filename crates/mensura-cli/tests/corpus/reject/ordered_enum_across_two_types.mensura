@@ -18,5 +18,5 @@ store reports {
 }
 
 view bad {
-  reports |> flat_map |_, r| if r.severity < r.priority then r else ()
+  reports |> filter |_, r| r.severity < r.priority
 }

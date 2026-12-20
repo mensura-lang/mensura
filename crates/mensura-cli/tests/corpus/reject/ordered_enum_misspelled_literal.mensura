@@ -13,5 +13,5 @@ store reports {
 }
 
 view bad {
-  reports |> flat_map |_, r| if r.severity >= "meduim" then r else ()
+  reports |> filter |_, r| r.severity >= "meduim"
 }

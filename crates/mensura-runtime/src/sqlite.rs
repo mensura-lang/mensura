@@ -2125,7 +2125,7 @@ mod tests {
               attr { birthdate: date  mood: Mood }
             }
             view cheerful {
-              persons |> flat_map |_, r| if r.mood == "x" then r else ()
+              persons |> filter |_, r| r.mood == "x"
             }
         "#;
         let mut db = SqliteBackend::open_in_memory().unwrap();

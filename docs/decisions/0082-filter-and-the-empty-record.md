@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed.  Amends `0015-map-row-multiset-and-key-first-lambdas.md`: the
+Accepted and implemented.  Amends
+`0015-map-row-multiset-and-key-first-lambdas.md`: the
 empty collection `()` becomes the empty record, so a `flat_map` body
 yields at least one row, and dropping rows moves to a `filter` stage,
 which 0015 left as possible sugar.  The formal `flatMap` is unchanged.
@@ -65,9 +66,12 @@ passengers |> filter |k, r| r.survived
 The key-first lambda returns `bool`.  A row is kept when the predicate
 is `true`.  A predicate that may be missing is an error until it is
 resolved, as with `?? false`, so a missing value never decides a row.
-Content, key, and cardinality are the input's; completeness is cleared
-as for any stage that can empty a fiber.  It is the formal `filter`, a
-`flatMap`, so it is split-safe and every `flatMap` law applies.
+Content, key, and cardinality are the input's, and a column the
+predicate guards is total on the kept rows.  Completeness carries: a
+complete fiber filtered is the whole of what is kept.  The rectangle of
+ADR 0020 does not, since a filter can empty one name of a fiber.  It is
+the formal `filter`, a `flatMap`, so it is split-safe and every
+`flatMap` law applies.
 
 A predicate sees one row, so it works on a `bag` as on `singletons`.  A
 condition on a whole group reduces first: `map_bags` computes the
@@ -89,18 +93,24 @@ the sides of `split`, `closed`, `last`, and `lookup_total`.
 ## Consequences
 
 - A `flat_map` keeps every key present, and the rectangle of ADR 0020,
-  by `flatMap_present_iff` and `flatMap_exhaustive`; the checker's
-  model carries the non-empty body so the pipeline proofs can use them.
+  by `flatMap_present_iff` and `flatMap_exhaustive`.  The checker
+  already carried the rectangle through a body that could not drop;
+  now every body is one.
 - Filtering and rewriting in one stage becomes `filter` then
   `flat_map`, the same computation by `flatMap_flatMap`.  A value both
-  need is computed in each.
+  need is computed first and filtered on after.
+- A guard's facts stay in its branch, so a computation that needs one
+  (a division by a value tested positive) guards in place, yielding
+  `missing` elsewhere, and a `filter` on presence drops those rows.
 - The rejection of a body that always drops goes, and the hints for
-  `then k` and `(.id = k.id)` point to `()` or `filter`.
+  `then k` and `(.id = k.id)` point to `()`.
 - `if c then r else ()` mixes a row with attributes and one without, a
   type error whose hint names `filter`.  Over a key-only table `r` is
   `()` itself, so the old form keeps every row; an `if` whose branches
-  are the same expression is reported.
-- `map_bags` is unchanged: it never dropped a key.
+  both yield the row with no attributes is reported.
+- `map_bags |k, b| ()` reduces like any single-record return, so it
+  demands completeness, although it reads nothing of the fiber.
+  Relaxing that waits for a lemma.
 - The formal `filter` and `filterRows` merge into one definition.  The
   expression formalization does not model collections and is
   unaffected.

@@ -58,7 +58,7 @@ view corrected {
   readings
   |> flat_map |_, r| {
        let off = r.offset;
-       if off is missing then () else (.celsius = r.celsius + off)
+       (.celsius = if off is missing then r.celsius else r.celsius + off)
      }
 }
 

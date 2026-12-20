@@ -12,8 +12,8 @@ This document specifies those operations.  Each one is a pure function over
 `Table<Qs, C>` (a table's qualifiers and content, see
 `docs/decisions/0004-qualifier-mechanism.md`), and each is backed by a theorem
 in the Lean formalization (`formal/Mensura/`), cited inline.  This round
-specifies the **primitives** only; the familiar named forms (`filter`,
-`mutate`, `select`, `aggregate`, `group_by`-style forms, window functions,
+specifies the **primitives** only; the familiar named forms (`mutate`,
+`select`, `aggregate`, `group_by`-style forms, window functions,
 `tagged_union`/`tagged_split`) are sugar over these and are deferred to a
 follow-up, as are the streaming operations and the hosting of pipelines in
 `transform`/`view` declarations.
@@ -105,17 +105,14 @@ data |> flat_map |k, r| (.bmi = r.mass / r.height ^ 2.0)
 
 The key-first lambda receives the key and one value row and returns a
 **collection of value rows** (ADR 0015): a bare row or record keeps one,
-`()` drops the row, and `(a, b, ...)` expands to several.  Content: the
-output columns are those of the returned rows; the key is preserved.
-Cardinality: the maximum collection size, so a body that returns at most one
-row preserves per-key cardinality and a body that may return two or more
-yields `bag`.  Completeness: preserved.  Tier A (`flatMap_splitSafe`).
-
-Because the body is a collection, dropping a row (a filter) and emitting
-several rows (an expansion) are the same primitive: a filter is
-`flat_map |k, r| if c then r else ()`, using the conditionals and collection
-literals of `06-expressions.md`.  There is no `filter` primitive; a named
-`filter` may later be sugar for this form (ADR 0015).
+and `(a, b, ...)` expands to several.  `()` is the row with no attributes,
+the key alone, so a body never yields zero rows: a `flat_map` rewrites rows
+and never removes one (ADR 0082).  Content: the output columns are those of
+the returned rows; the key is preserved.  Cardinality: the maximum
+collection size, so a body that returns one row preserves per-key
+cardinality and a body that may return two or more yields `bag`.
+Completeness: preserved.  Every key stays present, so the rectangle of
+`unpivot` carries (`flatMap_exhaustive`).  Tier A (`flatMap_splitSafe`).
 
 A returned record may spread the row to keep the columns it does not
 rewrite: `flat_map |k, r| (.celsius = r.kelvin - 273.15, ...r)` adds one
@@ -123,6 +120,28 @@ column and keeps every other, and `(.value = r.value * 2.0, ...r)` replaces
 `value` in place.  The spread elaborates to an ordinary record body before
 the rule above applies, so it adds nothing to the algebra
 (`docs/decisions/0043-record-spread.md`).
+
+### `filter` - keep the rows that meet a predicate
+
+```
+data |> filter |k, r| r.status == "degraded"
+```
+
+The key-first lambda receives the key and one value row and returns a
+known `bool`; a row is kept when it is `true` (ADR 0082).  A predicate that
+may be missing or invalid is an error until it states what that decides
+(`?? false`, `!! false`), so a missing value never decides a row.  Content,
+key, and cardinality: the input's, with every column the predicate guards
+total on the kept rows (`filter |_, r| not (r.x is missing)` makes `x`
+total).  Completeness: preserved, since a complete fiber filtered is the
+whole of what is kept.  The rectangle does not carry, since a filter can
+empty one name of a fiber.  It is the formal `filter`, a `flatMap` whose
+body yields the row or nothing.  Tier A (`filter_splitSafe`).
+
+A predicate reads one row, so it applies to a `bag` row by row.  A
+condition on a whole group reduces first: `map_bags` computes the group's
+value, and a `filter` over that result, or over the rows a `lookup` gave
+it, keeps what meets it.
 
 ### `map_bags` - per-key whole-bag transform
 
@@ -271,7 +290,7 @@ requires every left row to match: an unmatched row is an evaluation error
 naming the right table and the key, which drops the view's whole output
 (`docs/decisions/0065-lookup-total-requires-a-match.md`).  A lookup meant
 to keep only the matching rows is `lookup` followed by a narrowing
-`flat_map` (`if r.c is missing then () else r`).  The checker keeps
+`filter` (`filter |_, r| not (r.c is missing)`).  The checker keeps
 `lookup_total`'s facts conservative: it does not carry `exhaustive`.
 Completeness: preserved on the left when the right table is
 `singletons`; against a `bag`, the result is complete only when both sides'
@@ -921,17 +940,18 @@ cost of dropping disjointness.  It type-checks.
   freeze), which makes the four tracked properties (cardinality, totality,
   completeness, and disjointness via a lineage hierarchy) explicit in
   `Table<Qs, C>`.
-- **Named sugar.**  `filter`, `mutate`, `select`, `reduce`,
+- **Named sugar.**  `mutate`, `select`, `reduce`,
   and `tagged_union`/`tagged_split` are sugar over the primitives above and get
-  their own round.  The record spread (`docs/decisions/0043-record-spread.md`)
+  their own round.  `filter` has landed as a stage of its own (ADR 0082).  The record spread (`docs/decisions/0043-record-spread.md`)
   is the construct underneath `mutate` and `select`: a mutate is already
   `flat_map |k, r| (.x = e, ...r)`.  The named forms, `rename`, and dropping
   a column from a spread remain deferred.  The window functions have **landed** instead: `rank` and
   `cumsum` are bindings in the bundled `series` module over the `scan`
   primitive (ADR 0031 Decision 8).
-- **Expression features the fuller surfaces need.**  Row-dropping and
-  row-expanding `flat_map` are covered by the conditionals and collection literals
-  of `06-expressions.md` (ADR 0015); bag-returning `map_bags` (windows) now
+- **Expression features the fuller surfaces need.**  Row-expanding
+  `flat_map` is covered by the conditionals and collection literals of
+  `06-expressions.md` (ADR 0015), and row-dropping by `filter` (ADR 0082);
+  bag-returning `map_bags` (windows) now
   has its ordering, named at the operator by a `scan`'s key argument rather
   than drawn from the dependency qualifier, since a fiber's order is
   established locally.

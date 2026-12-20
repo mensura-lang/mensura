@@ -16,13 +16,11 @@ use super::{
 };
 
 /// `flat_map |k, r| collection` (ADR 0015): evaluate the body once per input row;
-/// each yielded value row becomes one output row under the same key, and
-/// `( )` yields none.
+/// each yielded value row becomes one output row under the same key.  A body
+/// yields at least one row (ADR 0082).
 pub(super) fn eval_flat_map(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
     let (params, body) = lambda_parts(args, 2)?;
-    let Some(schema) = flat_map_row_schema(&input, params[0], params[1], body)? else {
-        return internal("a `flat_map` body that always drops (the checker rejects this)");
-    };
+    let schema = flat_map_row_schema(&input, params[0], params[1], body)?;
     let mut rows = Vec::new();
     for row in &input.rows {
         let scope = row_scope(&input, params[0], params[1], row);
@@ -49,6 +47,28 @@ pub(super) fn eval_flat_map(input: SourceTable, args: &[&Expr]) -> Result<Source
     })
 }
 
+/// `filter |k, r| predicate` (ADR 0082): keep the rows whose predicate is
+/// `true`, unchanged.  The checker resets the facts a `flat_map` resets, and
+/// so does this.
+pub(super) fn eval_filter(input: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
+    let (params, pred) = lambda_parts(args, 2)?;
+    let mut rows = Vec::new();
+    for row in &input.rows {
+        let scope = row_scope(&input, params[0], params[1], row);
+        if eval_bool(&scope, pred)? {
+            rows.push(row.clone());
+        }
+    }
+    Ok(SourceTable {
+        key: input.key,
+        attrs: input.attrs,
+        rows,
+        origin: None,
+        windows: BTreeMap::new(),
+        reductions: BTreeMap::new(),
+    })
+}
+
 /// The output columns of a `flat_map` body, derived statically so they are known
 /// even when the input holds no rows.  Mirrors the checker's
 /// `row_collection` on names; domains are carried where a field copies a
@@ -58,7 +78,7 @@ fn flat_map_row_schema(
     kname: &str,
     rname: &str,
     body: &Expr,
-) -> Result<Option<Vec<Col>>, EvalError> {
+) -> Result<Vec<Col>, EvalError> {
     match &body.kind {
         ExprKind::Block(_) => flat_map_row_schema(input, kname, rname, block_result(body)?),
         ExprKind::Tuple(items) => {
@@ -70,17 +90,17 @@ fn flat_map_row_schema(
                     Some(prev) => unify_cols(prev, s)?,
                 });
             }
-            Ok(schema)
+            match schema {
+                Some(schema) => Ok(schema),
+                None => internal("a tuple with no elements"),
+            }
         }
         ExprKind::If { then, els, .. } => {
             let a = flat_map_row_schema(input, kname, rname, then)?;
             let b = flat_map_row_schema(input, kname, rname, els)?;
-            Ok(match (a, b) {
-                (Some(a), Some(b)) => Some(unify_cols(a, b)?),
-                (a, b) => a.or(b),
-            })
+            unify_cols(a, b)
         }
-        _ => Ok(Some(flat_map_single_row(input, kname, rname, body)?)),
+        _ => flat_map_single_row(input, kname, rname, body),
     }
 }
 

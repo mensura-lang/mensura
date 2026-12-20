@@ -213,7 +213,7 @@ fn a_single_row_store_takes_one_row_and_feeds_its_lookups() {
         store readings { unit { Reading } attr { temperature: real } }
         view over {
           readings |> lookup_total settings
-                   |> flat_map |_, r| if r.temperature > r.cap then r else ()
+                   |> filter |_, r| r.temperature > r.cap
         }
         view hottest {
           readings |> demote ts |> assume { complete }

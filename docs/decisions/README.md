@@ -26,7 +26,7 @@ both rows.
 | 0012 | A `view` hosts a pipeline; its type is computed | Accepted |
 | 0013 | `C` is structure, `Qs` is every propagated fact | Accepted |
 | 0014 | `int`/`real` split; domain properties gate operations | Accepted; amended by 0074 |
-| 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025; `()` and `filter` per 0082 (proposed) |
+| 0015 | `flat_map` returns a row multiset; key-first lambdas | Accepted; names per 0025; `()` and `filter` per 0082 |
 | 0016 | `unpivot`/`pivot` surface syntax | Accepted; amended by 0020 |
 | 0017 | `completeness_check` and `assume { complete }` | Accepted; consumer per 0023; `completeness_check` retired by 0063 |
 | 0018 | `x \|> g` means `g x`; juxtaposition is application | Accepted |
@@ -93,4 +93,4 @@ both rows.
 | 0079 | `invalid "msg"`: every failure has a reason; a call that folds to one is an error at the argument | Accepted; amends 0056, 0077 |
 | 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
-| 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Proposed; amends 0015 |
+| 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Accepted; amends 0015 |

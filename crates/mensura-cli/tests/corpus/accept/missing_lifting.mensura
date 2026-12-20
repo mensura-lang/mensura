@@ -36,5 +36,5 @@ view warming {
          .temp     = b.temperature,
          .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b
        )
-    |> flat_map |_, r| if (r.temp > r.previous) ?? false then r else ()
+    |> filter |_, r| (r.temp > r.previous) ?? false
 }

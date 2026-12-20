@@ -7,5 +7,5 @@ store machines {
   attr { status: Status }
 }
 view attention_needed {
-  machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+  machines |> filter |_, r| r.status == "degraded"
 }

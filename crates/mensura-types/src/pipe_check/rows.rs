@@ -19,13 +19,13 @@ use super::{
 };
 
 /// `flat_map |k, r| collection` (section 6.1, Tier A, ADR 0015): the formal row
-/// multiset. The body yields a collection of value rows (`( )` empty drops, a
-/// bare row keeps, `(a, b)` expands, an `if` filters or branches). The non-key
-/// columns are the collection's row schema; the key is preserved; cardinality
-/// is the maximum collection size (`<= 1` keeps the input bound, `>= 2` is a
-/// `Bag`). A body that can drop (some branch yields fewer rows than it was
-/// given) may leave holes in a fiber, so it forfeits `exhaustive`; a provably
-/// non-dropping body carries it (`map_exhaustive`, ADR 0020 section 2).
+/// multiset. The body yields a collection of value rows (a bare row keeps,
+/// `(a, b)` expands, an `if` branches). The non-key columns are the
+/// collection's row schema; the key is preserved; cardinality is the maximum
+/// collection size (`1` keeps the input bound, `>= 2` is a `Bag`). No body
+/// yields zero rows, since `()` is the empty record (ADR 0082 decision 3), so
+/// every key stays present and `exhaustive` carries (`flatMap_exhaustive`,
+/// ADR 0020 section 2).
 pub(super) fn op_flat_map(
     sources: &Sources,
     input: PipeTy,
@@ -35,25 +35,14 @@ pub(super) fn op_flat_map(
     let table = expect_table(input, span)?;
     let (params, body) = lambda_params(args, "flat_map", 2, span)?;
     let ctx = Context::row(&sources.ambient, params[0], params[1], &table);
-    let (schema, sizes) = row_collection(&ctx, body, &table)?;
-    let Some(schema) = schema else {
-        return Err(error(
-            "a `flat_map` body that always drops the row cannot infer the output \
-             columns; keep at least one row in some branch",
-            body.span,
-        ));
-    };
+    let (schema, max) = row_collection(&ctx, body, &table)?;
     let (columns, totality) = schema_to_content(schema);
-    let cardinality = if sizes.max <= 1 {
+    let cardinality = if max <= 1 {
         table.qualifiers.cardinality
     } else {
         Cardinality::Bag
     };
-    let exhaustive = if sizes.min >= 1 {
-        table.qualifiers.exhaustive
-    } else {
-        Exhaustive::new()
-    };
+    let exhaustive = table.qualifiers.exhaustive;
     Ok(PipeTy::Table(TableType {
         content: Content {
             key: table.content.key,
@@ -78,12 +67,62 @@ pub(super) fn op_flat_map(
     }))
 }
 
-/// The collection-size bounds of a `flat_map` body: how few and how many output
-/// rows one input row can yield.
-#[derive(Clone, Copy)]
-struct SizeBounds {
-    min: usize,
-    max: usize,
+/// `filter |k, r| predicate` (ADR 0082 decision 2): keep the rows whose
+/// predicate is `true`.  The formal `filter`, a `flatMap` whose body yields
+/// the row or nothing, so it is typed as that body would be: content and
+/// cardinality carry, a column the predicate guards comes out total (ADR
+/// 0059 decision 4), completeness carries (a complete fiber filtered is
+/// still the whole of what is kept), and the rectangle does not, since a
+/// filter can empty one name of a fiber.  The other facts reset as they
+/// do for a `flat_map`.
+pub(super) fn op_filter(
+    sources: &Sources,
+    input: PipeTy,
+    args: &[&Expr],
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
+    let table = expect_table(input, span)?;
+    let (params, pred) = lambda_params(args, "filter", 2, span)?;
+    let ctx = Context::row(&sources.ambient, params[0], params[1], &table);
+    let errs = require_known_bool(&ctx, pred, "a `filter` predicate");
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    // The kept rows are the input's, read where the predicate holds.
+    let mut totality = table.qualifiers.totality.clone();
+    if params[1] != "_"
+        && let Some(kept) = ctx.narrowed(pred, true)
+    {
+        let row = Expr {
+            kind: ExprKind::Name(params[1].to_string()),
+            span: pred.span,
+        };
+        if let Ok(Ty::Record(fields)) = type_expr(&kept, &row) {
+            let mut schema = Vec::new();
+            flatten_row_fields(String::new(), fields, &mut schema);
+            totality = Totality::all_total();
+            for c in schema.into_iter().filter(|c| c.opt.may_be_missing()) {
+                totality.mark_optional(c.name);
+            }
+        }
+    }
+    Ok(PipeTy::Table(TableType {
+        content: table.content,
+        qualifiers: Qualifiers {
+            cardinality: table.qualifiers.cardinality,
+            totality,
+            completeness: table.qualifiers.completeness,
+            exhaustive: Exhaustive::new(),
+            functional: Functional::new(),
+            arranged: Arranged::Unclaimed,
+            windows: Windows::none(),
+            rectangles: Rectangles::new(),
+            reductions: Reductions::new(),
+            contracts: Vec::new(),
+            lineage: table.qualifiers.lineage,
+            reach: table.qualifiers.reach,
+        },
+    }))
 }
 
 /// One column of a `flat_map` output row, before it becomes table content.
@@ -97,14 +136,14 @@ struct RowColumn {
 type RowSchema = Vec<RowColumn>;
 
 /// Type a `flat_map` body as a collection of value rows (ADR 0015), returning the
-/// shared row schema (or `None` if the body always drops) and the collection's
-/// size bounds. `( )` is empty (0), `(a, b, ...)` expands (n), an `if`
-/// branches (the bounds join), and any other body is a single row (1).
+/// shared row schema and the most rows one input row yields.  `(a, b, ...)`
+/// expands (n), an `if` branches (the larger), and any other body is a single
+/// row (1), `()` included: it is the row with no attributes (ADR 0082).
 fn row_collection(
     ctx: &Context,
     body: &Expr,
     input: &TableType,
-) -> Result<(Option<RowSchema>, SizeBounds), Vec<TypeError>> {
+) -> Result<(RowSchema, usize), Vec<TypeError>> {
     match &body.kind {
         // Read through to the result, with the bindings in scope (ADR 0072).
         ExprKind::Block(_) => {
@@ -112,9 +151,6 @@ fn row_collection(
             row_collection(inner.as_ref().unwrap_or(ctx), tail, input)
         }
         ExprKind::Tuple(items) => {
-            if items.is_empty() {
-                return Ok((None, SizeBounds { min: 0, max: 0 }));
-            }
             let mut errs = Vec::new();
             let mut schema: Option<RowSchema> = None;
             for item in items {
@@ -137,16 +173,11 @@ fn row_collection(
             if !errs.is_empty() {
                 return Err(errs);
             }
-            Ok((
-                schema,
-                SizeBounds {
-                    min: items.len(),
-                    max: items.len(),
-                },
-            ))
+            let schema = schema.expect("a tuple has two or more elements");
+            Ok((schema, items.len()))
         }
         ExprKind::If { cond, then, els } => {
-            let mut errs = require_known_bool(ctx, cond);
+            let mut errs = require_known_bool(ctx, cond, "an `if` condition");
             // A forwarded row carries the narrowed fields, so a guarded
             // column comes out total (ADR 0059 decision 4).
             let then_ctx = ctx.narrowed(cond, true);
@@ -167,32 +198,36 @@ fn row_collection(
                     None
                 }
             };
-            let (Some((then_schema, then_size)), Some((els_schema, els_size))) = (then_rc, els_rc)
+            let (Some((then_schema, then_max)), Some((els_schema, els_max))) = (then_rc, els_rc)
             else {
                 return Err(errs);
             };
             if !errs.is_empty() {
                 return Err(errs);
             }
-            // A `( )` branch adopts the other branch's schema.
-            let schema = match (then_schema, els_schema) {
-                (Some(a), Some(b)) => Some(unify_row_schema(&a, &b, body.span)?),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-            Ok((
-                schema,
-                SizeBounds {
-                    min: then_size.min.min(els_size.min),
-                    max: then_size.max.max(els_size.max),
-                },
-            ))
+            if then_schema.is_empty() && els_schema.is_empty() && then_max == 1 && els_max == 1 {
+                // The old filter idiom over a key-only table, where the row
+                // `r` is `()` itself: it keeps every row (ADR 0082).
+                return Err(error(
+                    "both branches yield the row with no attributes, so this `if` \
+                     keeps every row whatever its condition; to keep only the rows \
+                     that meet it, use `filter |k, r| condition`",
+                    body.span,
+                ));
+            }
+            if then_schema.is_empty() != els_schema.is_empty() {
+                return Err(error(
+                    "one branch yields a row with no attributes and the other a row \
+                     with some, and a `flat_map` collection's rows must share one \
+                     schema: `()` is the row with no attributes, not a dropped row; \
+                     to drop rows, use `filter |k, r| condition` before the `flat_map`",
+                    body.span,
+                ));
+            }
+            let schema = unify_row_schema(&then_schema, &els_schema, body.span)?;
+            Ok((schema, then_max.max(els_max)))
         }
-        _ => Ok((
-            Some(single_row_schema(ctx, body, input)?),
-            SizeBounds { min: 1, max: 1 },
-        )),
+        _ => Ok((single_row_schema(ctx, body, input)?, 1)),
     }
 }
 
@@ -274,10 +309,11 @@ pub(super) struct KeyHit {
 /// `flat_map` row, a `map_bags` record).  Every row keeps its key, so the
 /// fix is to leave the entry out: one error per field, and one per spread
 /// however many key columns it carries.  `only_keys`: the record sets
-/// nothing else, so leaving them out leaves `( )`, which drops the row.
+/// nothing else, so leaving them out leaves `()`, the row with only its key
+/// (ADR 0082).
 pub(super) fn key_column_errors(what: &str, hits: Vec<KeyHit>, only_keys: bool) -> Vec<TypeError> {
     let keep = if only_keys {
-        "; to keep the row as it is, return the row parameter itself, since `( )` drops it"
+        "; to keep only the key, return `()`, the row with no attributes"
     } else {
         ""
     };
@@ -413,8 +449,8 @@ fn single_row_schema(
                         format!(
                             "a `flat_map` row may not set the key {noun} {}: every row \
                              keeps its key, so a row is its attributes, as the row \
-                             parameter is; to keep the row as it is, return the row \
-                             parameter itself",
+                             parameter is; to keep only the key, return `()`, the row \
+                             with no attributes",
                             keys.join(", ")
                         ),
                         expr.span,
@@ -424,7 +460,8 @@ fn single_row_schema(
             }
             _ => Err(error(
                 "a `flat_map` body must yield rows: a record `(.a = ...)`, the value \
-                 row `r`, `( )` to drop, or `(a, b)` to expand",
+                 row `r`, `()` for the key alone, or `(a, b)` to expand; to drop \
+                 rows, use `filter`",
                 expr.span,
             )),
         },

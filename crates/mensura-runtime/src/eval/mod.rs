@@ -38,7 +38,7 @@ use dense::eval_dense;
 use join::{JoinKind, eval_join};
 use keys::{eval_demote, eval_pivot, eval_promote, eval_unpivot};
 pub use materialize::{DroppedOutput, Materialized, RunError, materialize_views};
-use rows::eval_flat_map;
+use rows::{eval_filter, eval_flat_map};
 use split::{eval_bind, eval_split};
 use windows::{eval_closed, eval_last, eval_window};
 
@@ -494,6 +494,7 @@ fn apply_op(
     };
     match op.as_str() {
         "flat_map" => Ok(TableVal::Table(eval_flat_map(expect_table(input)?, args)?)),
+        "filter" => Ok(TableVal::Table(eval_filter(expect_table(input)?, args)?)),
         "map_bags" => Ok(TableVal::Table(eval_map_bags(expect_table(input)?, args)?)),
         "promote" => Ok(TableVal::Table(eval_promote(expect_table(input)?, args)?)),
         "split" => eval_split(expect_table(input)?, args),
@@ -760,7 +761,7 @@ mod tests {
     fn map_filters_by_returning_the_empty_collection() {
         let rows = eval(
             r#"view attention_needed {
-                 machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+                 machines |> filter |_, r| r.status == "degraded"
                }"#,
             vec![
                 machine("m1", "operational", 10, Some("2026-01-01")),
@@ -1201,7 +1202,7 @@ mod tests {
     fn let_bindings_chain_stages() {
         let rows = eval(
             r#"view chained {
-                 let flagged = machines |> flat_map |_, r| if r.last_service is missing then r else ();
+                 let flagged = machines |> filter |_, r| r.last_service is missing;
                  flagged |> flat_map |_, r| (.hours = r.hours)
                }"#,
             vec![
@@ -1816,7 +1817,7 @@ mod tests {
             r#"view crewed {
               visits
                 |> lookup slots |k, _| (.day = k.day, .code = k.site.code)
-                |> flat_map |_, r| if r.crew is missing then () else r
+                |> filter |_, r| not (r.crew is missing)
             }"#,
             &data,
         );
@@ -3796,6 +3797,32 @@ mod tests {
         counted(&rows)
     }
 
+    // ADR 0082: `filter` keeps whole rows, `()` keeps only the key, and a
+    // `map_bags` returning `()` gives each present key once.
+    #[test]
+    fn filter_keeps_rows_and_unit_keeps_keys() {
+        let rows = counted(&[("a", 1.0, 1), ("a", 5.0, 2), ("b", 6.0, 1)]);
+        let kept = eval_over(
+            COUNTED,
+            "view v { readings |> filter |_, r| r.temperature > 2.0 }",
+            &rows,
+        );
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().all(|row| row.len() == 5));
+        let keys = eval_over(COUNTED, "view v { readings |> flat_map |_, r| () }", &rows);
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(|row| row.len() == 2));
+        let sensors = eval_over(
+            COUNTED,
+            "view v { readings |> demote seq |> assume { complete } |> map_bags |_, b| () }",
+            &rows,
+        );
+        assert_eq!(
+            sensors,
+            vec![vec![Value::Text("a".into())], vec![Value::Text("b".into())]]
+        );
+    }
+
     #[test]
     fn a_block_evaluates_as_its_substituted_form() {
         let rows = counted_rows(4);
@@ -3803,18 +3830,19 @@ mod tests {
             COUNTED,
             "view v { readings |> flat_map |_, r| { \
                let t = r.temperature * 2.0; let u = t + 1.0; \
-               if u > 4.0 then (.a = t, .b = u) else () } }",
+               if u > 4.0 then (.a = t, .b = u) else (.a = 0.0, .b = 0.0) } }",
             &rows,
         );
         let substituted = eval_over(
             COUNTED,
             "view v { readings |> flat_map |_, r| \
                if r.temperature * 2.0 + 1.0 > 4.0 \
-               then (.a = r.temperature * 2.0, .b = r.temperature * 2.0 + 1.0) else () }",
+               then (.a = r.temperature * 2.0, .b = r.temperature * 2.0 + 1.0) \
+               else (.a = 0.0, .b = 0.0) }",
             &rows,
         );
         assert_eq!(with_block, substituted);
-        assert_eq!(with_block.len(), 2);
+        assert_eq!(with_block.len(), 4);
     }
 
     #[test]

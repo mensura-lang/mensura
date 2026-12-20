@@ -33,6 +33,7 @@
 - [Writing values as text](transforming/format.md)
 - [Reading values from text](transforming/parse.md)
 - [Reshaping rows with flat_map](transforming/flat-map.md)
+- [Keeping rows with filter](transforming/filter.md)
 - [Pivoting and unpivoting](transforming/pivot.md)
 
 # Windows and time

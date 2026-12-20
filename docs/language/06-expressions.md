@@ -53,10 +53,11 @@ parenthesized group and means the same as `f x`.
 Each bracket has exactly one role:
 
 - **`( )`** is for grouping, the homogeneous collection, and records.  `(e)`
-  is `e`; `()` is the empty collection and `(a, b, ...)` a collection of like
-  values (the form a `flat_map` body uses to drop or expand rows, and the form a
-  merge consumes, for example `(train, test)`); and `(.a = x, .b = y)` is a
-  labeled **record**, where the leading `.` marks a field.  A record item
+  is `e`; `(a, b, ...)` is a collection of like values (the form a
+  `flat_map` body uses to expand rows, and the form a merge consumes, for
+  example `(train, test)`); and `(.a = x, .b = y)` is a labeled **record**,
+  where the leading `.` marks a field.  `()` is the record with no fields
+  (ADR 0082), so there is no empty collection.  A record item
   may also be a **spread** `...e`, which expands to the fields of the
   record `e`: `(.celsius = r.kelvin - 273.15, ...r)` computes one column
   and keeps the rest.  An explicit field overrides a spread field of the
@@ -123,11 +124,11 @@ The atomic values are:
   result rounds.
 - **Strings**: `"text"`.
 - **Booleans**: `true`, `false`.
-- **Collections**: `(a, b, ...)`, a homogeneous sequence of like values; `()`
-  is the empty collection.  A `flat_map` body uses this to drop (`()`) or expand
-  (`(a, b)`) rows (ADR 0015).
+- **Collections**: `(a, b, ...)`, a homogeneous sequence of two or more like
+  values.  A `flat_map` body uses this to expand (`(a, b)`) rows (ADR 0015).
 - **Records**: `(.a = x, .b = y)`, labeled products; a field may carry an
-  explicit type, `(.a : T = x)`.  `:` is typing, `=` is the value, matching
+  explicit type, `(.a : T = x)`.  `()` is the record with no fields, which as
+  a row is its key alone (ADR 0082).  `:` is typing, `=` is the value, matching
   the other expression-level binder, the statement `let`
   (`name [: Type] = value`); item-level bindings are brace-closed instead
   (`12-modules-and-imports.md`).  A record field carries no
@@ -184,7 +185,7 @@ unchanged.
 readings
 |> flat_map |_, r| {
      let gross = r.price * cast[real] r.quantity;
-     if gross <= 0.0 then () else (.gross = gross, .net = gross - r.discount)
+     (.gross = gross, .net = gross - r.discount, .large = gross > 1000.0)
    }
 ```
 
@@ -212,8 +213,8 @@ a known boolean, and the two branches must have the same type, which is the
 type of the whole expression.  Both branches are always present; there is no
 `else`-less form.  It is an ordinary value, so it nests anywhere an expression
 is expected, including a field value, `(.flag = if r.hot then 1 else 0)`, and
-a `flat_map` body, where `if c then r else ()` keeps or drops the row.  Each
-branch is typed under the facts the condition establishes for it (below).
+a `flat_map` body, where its branches are rows of one schema.  Each branch is
+typed under the facts the condition establishes for it (below).
 
 ## Operators and precedence
 
@@ -649,7 +650,7 @@ The rules mirror the missing axis, one for one:
 - **A failure is never a column.**  No store, registry, or view column
   has a `!` type, and no stage of a pipeline yields one: every `!` is
   discharged inside the expression that produced it, with `!!` or by
-  routing the row away (`if e is invalid then () else r`).  A declared
+  dropping the row (`filter |_, r| not (e is invalid)`).  A declared
   type (a field, a const ascription) takes no `!`, and a const expression
   has none.
 
@@ -936,11 +937,10 @@ A membership test over such a bag:
 |_, b| "staff" in b.roles
 ```
 
-A `flat_map` body that filters, keeping only the rows that need attention (the
-empty collection `()` drops a row, the value row `r` keeps it; ADR 0015):
+A `filter` predicate, keeping only the rows that need attention (ADR 0082):
 
 ```
-|_, r| if r.status == "degraded" then r else ()
+|_, r| r.status == "degraded"
 ```
 
 ## Forward references and open questions
@@ -957,8 +957,8 @@ empty collection `()` drops a row, the value row `r` keeps it; ADR 0015):
 - **The pipeline level.**  The `|>` pipe, the operation catalogue
   (`promote`, `flat_map`, `map_bags`, the joins, `split`, `union`) and their
   split-safety obligations are the same sublanguage applied at table type,
-  catalogued in the pipeline document.  Filtering is not a primitive: it is
-  `flat_map |k, r| if c then r else ()` (ADR 0015).  `|>` appears in the precedence table here because it is one
+  catalogued in the pipeline document.  Filtering is its own stage,
+  `filter |k, r| c`, a `flatMap` in the formalism (ADR 0082).  `|>` appears in the precedence table here because it is one
   language, but its consumers live there.
 - **The builtin catalogue per context.**  Exactly which ambient names each
   site admits (`now`, `env`, `lookup`, `prev`, `next`, ...) is fixed per site

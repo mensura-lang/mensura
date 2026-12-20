@@ -188,7 +188,7 @@ mod tests {
           attr { temperature: temperature[real] }
           lateness { taken_at: 10.0 * si.minute }
         }
-        view hot { readings |> flat_map |_, r| if r.temperature > 350.0 * kelvin then r else () }
+        view hot { readings |> filter |_, r| r.temperature > 350.0 * kelvin }
     "#;
 
     /// Every edit to what storage depends on changes the fingerprint; an

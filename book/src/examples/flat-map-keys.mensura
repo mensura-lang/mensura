@@ -1,0 +1,23 @@
+unit Passenger {
+  id: int
+}
+store passengers {
+  unit { Passenger }
+  attr {
+    survived: bool
+    port: text
+  }
+}
+view survivors {
+  passengers
+    |> filter |_, r| r.survived
+    |> flat_map |_, r| ()
+}
+view ports {
+  passengers
+    |> flat_map |_, r| (.port = r.port)
+    |> promote port
+    |> demote id
+    |> assume { complete }
+    |> map_bags |_, b| ()
+}

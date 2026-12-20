@@ -671,7 +671,7 @@ mod tests {
           }
         }
         view attention_needed {
-          machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+          machines |> filter |_, r| r.status == "degraded"
         }
     "#;
 
@@ -2200,13 +2200,9 @@ mod tests {
         body
     }
 
-    /// The rendered condition of a `flat_map |_, r| if COND then r else ()`
-    /// body in view `i`.
+    /// The rendered condition of a `filter |_, r| COND` in view `i`.
     fn filter_condition(program: &ResolvedProgram, i: usize) -> String {
-        match &last_stage_body(program, i).kind {
-            mensura_syntax::ExprKind::If { cond, .. } => render(cond),
-            other => panic!("expected an `if` body, found {other:?}"),
-        }
+        render(last_stage_body(program, i))
     }
 
     #[test]
@@ -2224,8 +2220,8 @@ mod tests {
               }
             }
             view hot {
-              readings |> flat_map |_, r|
-                if r.temperature > limit and r.distance > 2.0 * si.km then r else ()
+              readings |> filter |_, r|
+                r.temperature > limit and r.distance > 2.0 * si.km
             }
         "#,
         )
@@ -2250,7 +2246,7 @@ mod tests {
             unit Machine { id: text }
             store readings { unit { Machine } attr* { site: text  n: int } }
             view near {
-              readings |> flat_map |_, r| if r.site == tag and r.n < width then r else ()
+              readings |> filter |_, r| r.site == tag and r.n < width
             }
         "#,
         )
@@ -2275,8 +2271,8 @@ mod tests {
               attr* { distance: length[real]  n: int }
             }
             view near {
-              readings |> flat_map |_, r|
-                if r.distance < side and r.n > half then r else ()
+              readings |> filter |_, r|
+                r.distance < side and r.n > half
             }
         "#,
         )
@@ -2404,7 +2400,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > three then r else ()
+              readings |> filter |_, r| r.size > three
             }
         "#,
         )
@@ -2586,7 +2582,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > v then r else ()
+              readings |> filter |_, r| r.size > v
             }
         "#,
         )
@@ -2681,7 +2677,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > add 1 2 then r else ()
+              readings |> filter |_, r| r.size > add 1 2
             }
         "#,
         )
@@ -2696,7 +2692,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > add then r else ()
+              readings |> filter |_, r| r.size > add
             }
         "#,
         );
@@ -2720,8 +2716,8 @@ mod tests {
               attr* { temperature: temperature[real] }
             }
             view hot {
-              readings |> flat_map |_, r|
-                if warmer r.temperature > 300.0 * kelvin then r else ()
+              readings |> filter |_, r|
+                warmer r.temperature > 300.0 * kelvin
             }
         "#,
         )
@@ -2735,7 +2731,7 @@ mod tests {
               attr* { size: int }
             }
             view hot {
-              readings |> flat_map |_, r| if warmer r.size > 2 then r else ()
+              readings |> filter |_, r| warmer r.size > 2
             }
         "#,
         );
@@ -2769,7 +2765,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > add1 r.size then r else ()
+              readings |> filter |_, r| r.size > add1 r.size
             }
         "#,
         )
@@ -2785,7 +2781,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if (r.size |> add1) > 0 then r else ()
+              readings |> filter |_, r| (r.size |> add1) > 0
             }
         "#,
         )
@@ -2844,7 +2840,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if (pick r.size 2) > 0 then r else ()
+              readings |> filter |_, r| (pick r.size 2) > 0
             }
         "#,
         )
@@ -2869,7 +2865,7 @@ mod tests {
               attr* { size: int }
             }
             view sized {
-              readings |> flat_map |_, r| if r.size > f 1 then r else ()
+              readings |> filter |_, r| r.size > f 1
             }
         "#,
         );

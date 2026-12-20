@@ -72,13 +72,10 @@ variable {K H : Type _} {σ : H → Type}
 variable {U G : Type _} {τ : G → Type}
 variable {V : Type}
 
-/-- `filter` (dplyr `filter`, relational selection): keep the rows satisfying a
-predicate.  A `flatMap`, hence split-safe. -/
-def filterRows (p : K → Row H σ → Bool) : Table K H σ → Table K H σ :=
-  flatMap (fun k f => if p k f then {f} else 0)
-
-theorem filterRows_splitSafe (p : K → Row H σ → Bool) :
-    SplitSafe (filterRows (σ := σ) p) := flatMap_splitSafe _
+/-- `filter` (dplyr `filter`, relational selection; `Mensura.filter`) is a
+`flatMap`, hence split-safe. -/
+theorem filter_splitSafe (p : K → Row H σ → Bool) :
+    SplitSafe (filter (σ := σ) p) := flatMap_splitSafe _
 
 /-- `mutate` (dplyr `mutate`, relational extension): add a derived column.  A
 `flatMap`, hence split-safe. -/

@@ -308,7 +308,7 @@ impl Reach {
         // the intact key: a strict per-key map keeps the key, `demote`
         // restricts it, and `promote` grows it by an intact field.
         let gathered = match op {
-            "flat_map" | "map_bags" | "assume" | "promote" => self.gather.is_some(),
+            "flat_map" | "filter" | "map_bags" | "assume" | "promote" => self.gather.is_some(),
             // A root read only for values is read at keys the gather does
             // not follow, so it establishes none.
             "demote" => {

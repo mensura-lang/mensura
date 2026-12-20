@@ -20,5 +20,5 @@ registry readings {
 }
 
 view completed {
-  readings |> flat_map |_, r| if r.started < r.ended then r else ()
+  readings |> filter |_, r| r.started < r.ended
 }

@@ -23,7 +23,8 @@ store shifts {
 
 view shift_hours {
   shifts
-    |> flat_map |k, r| if k.starts < r.ends then (
+    |> filter |k, r| k.starts < r.ends
+    |> flat_map |k, r| (
          .hour = calendar.hour k.starts,
          .minute = calendar.minute k.starts,
          .day = calendar.date_of k.starts,
@@ -35,5 +36,5 @@ view shift_hours {
          .theirs = calendar.datetime_in r.zone r.logged !! missing,
          .read = parse[datetime!] "{:%d/%m/%y %H:%M}" r.note !! missing,
          .shown = format "{:%Y-%m}" (calendar.date_of r.ends)
-       ) else ()
+       )
 }

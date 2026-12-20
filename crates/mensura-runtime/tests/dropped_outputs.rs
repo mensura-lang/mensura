@@ -30,7 +30,7 @@ view per_site {
 }
 
 view large {
-  readings |> flat_map |_, r| if r.n * r.n > 10 then r else ()
+  readings |> filter |_, r| r.n * r.n > 10
 }
 
 view large_count {

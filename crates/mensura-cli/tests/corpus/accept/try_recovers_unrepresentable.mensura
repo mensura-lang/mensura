@@ -22,5 +22,5 @@ view energy {
 
 view in_range {
   meters
-    |> flat_map |_, r| if try (r.pulses * r.scale) is invalid then () else r
+    |> filter |_, r| not (try (r.pulses * r.scale) is invalid)
 }

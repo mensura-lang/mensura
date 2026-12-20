@@ -42,7 +42,8 @@ Each is a pure function from a table to a table.
 
 | operation | what it does |
 | --- | --- |
-| `flat_map` | per-row transform returning a row multiset: rewrite, drop, or expand each row (so filtering is `flat_map` with `if c then r else ()`) |
+| `flat_map` | per-row transform returning a row multiset: rewrite or expand each row, never removing one |
+| `filter` | keep the rows that meet a predicate ([Keeping rows with filter](../transforming/filter.md)) |
 | `map_bags` | per-key transform over the whole bag (an aggregate, or a window) |
 | `promote` | move a non-key column *into* the key (refine the key) |
 | `demote` | move a column *out* of the key (coarsen the key) |

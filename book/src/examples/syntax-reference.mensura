@@ -58,9 +58,9 @@ view rated {
          .unrated = r.capacity is missing)
 }
 
-// A stage that returns `()` drops the row.
+// `filter` keeps the rows whose predicate is true.
 view graded_high {
-  machines |> flat_map |_, r| if r.grade >= "mid" then r else ()
+  machines |> filter |_, r| r.grade >= "mid"
 }
 
 // `map_bags` receives the key and the bag of rows that share it.

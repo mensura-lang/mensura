@@ -120,7 +120,7 @@ view sensor_health {
 // too, which answers "when was there no temperature" and not "when was
 // the sensor offline"; the second question reads `faults` as well.
 view silent_windows {
-  sensor_health |> flat_map |_, r| if r.n == 0 then (.n = r.n) else ()
+  sensor_health |> filter |_, r| r.n == 0 |> flat_map |_, r| (.n = r.n)
 }
 
 // The heating rate between consecutive recorded readings, over the true

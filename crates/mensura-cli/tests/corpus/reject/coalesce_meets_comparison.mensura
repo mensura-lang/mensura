@@ -14,5 +14,5 @@ store readings {
 }
 
 view bad {
-  readings |> flat_map |k, r| if r.peak ?? 0.0 < 1.0 then r else ()
+  readings |> filter |k, r| r.peak ?? 0.0 < 1.0
 }

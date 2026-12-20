@@ -85,15 +85,16 @@ sees `r.previous` as present, so it can compare it without a default.
 the `then` branch, and `or` does the same in the `else` branch:
 `if x is missing or y is missing then a else b` sees both present in `b`.
 
-A row forwarded past the test keeps the narrowed field, so the output
-column is not optional: `rising` in the example drops the rows without a
-`previous` and its `previous` column is total.
+A `filter` narrows the rows it keeps the same way, so a column it tests is
+not optional after it: `rising` in the example keeps the rows where
+`(r.level > r.previous) ?? false` holds, which have a `previous`, so its
+`previous` column is total.
 
 A test on a computed value removes nothing, since there is no name to
-narrow.  Name the value in a block first, as `whole_only` does in the
-example: `let whole = cast[int!, exact] r.level;` and then
-`if whole is invalid then () else (.level = whole)`.  The kept rows need no
-default.
+narrow.  Compute the value into a column first, as `whole_only` does in the
+example: a failed cast becomes missing with `!! missing`, and then
+`filter |_, r| not (r.level is missing)` keeps the rows that have one.  The
+kept rows need no default.
 
 ## A guard that rules out a failure
 
@@ -158,7 +159,7 @@ r.previous) ?? false`.
 
 An invalid value has one more rule: **it is never a column**.  No store,
 registry, or view holds one, at any step of a pipeline.  Discharge it in
-the same expression, with `!!`, or drop the row with an `if` around it.  A
+the same expression, with `!!`, or drop the row with a `filter`.  A
 missing value, in contrast, is stored as it is.
 
 ## What can be invalid

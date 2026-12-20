@@ -23,7 +23,7 @@ registry reports {
 }
 
 view serious {
-  reports |> flat_map |_, r| if r.severity >= "medium" then r else ()
+  reports |> filter |_, r| r.severity >= "medium"
 }
 
 view capped {

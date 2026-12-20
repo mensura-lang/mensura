@@ -167,7 +167,7 @@ view daily_counts {
 }
 
 view busy_days {
-  daily_counts |> flat_map |_, r| if r.n > 100 then r else ()
+  daily_counts |> filter |_, r| r.n > 100
 }
 ```
 
@@ -233,18 +233,17 @@ discards the other.  The view materializes one side, with its lineage tag,
 so a reader of `training_rows` sees a table disjoint from the other side of
 this split (ADR 0047).
 
-**Keep only the rows that matter (filter via `flat_map`).**
+**Keep only the rows that matter (`filter`).**
 
 ```mensura
 view attention_needed {
-  machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+  machines |> filter |_, r| r.status == "degraded"
 }
 ```
 
-The key-first `flat_map` body returns the value row `r` when the machine is degraded
-and the empty collection `()` otherwise, so it drops the other rows.  The maximum
-collection size is 1, so the result stays `singletons`; there is no `filter`
-primitive (`09-typing-reference.md`, section 6.1, ADR 0015).
+The key-first predicate is `true` for the degraded machines, so `filter`
+keeps those rows and drops the others.  The rows are kept unchanged, so the
+result stays `singletons` (`09-typing-reference.md`, section 6.1, ADR 0082).
 
 ## Scope of this round
 

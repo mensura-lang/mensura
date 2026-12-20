@@ -16,5 +16,5 @@ store machines {
 }
 
 view bad {
-  machines |> flat_map |_, r| if r.activated < r.commissioned then r else ()
+  machines |> filter |_, r| r.activated < r.commissioned
 }
