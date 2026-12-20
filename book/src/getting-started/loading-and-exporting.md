@@ -69,6 +69,45 @@ A run depends only on the program and the files.  The same inputs always give
 the same bytes: rows are sorted by key, and each value is written the one way
 the language writes it.
 
+## Starting from a file
+
+`mensura scaffold` reads a CSV file and prints a store for it, one field per
+column, typed by what its cells hold:
+
+```console
+$ mensura scaffold data/survey.csv --bindings load.toml
+// From `data/survey.csv`: 3 rows.  Each row is an entity, keyed by its position in the file.
+// A value on every row and none repeated, so one may be the key instead: respondent.
+unit SurveyRow {
+  row: int
+}
+
+store survey {
+  unit { SurveyRow }
+  attr {
+    respondent: text
+    age: int
+    weekly_hours: real
+    commute_mode: text?
+  }
+}
+note: wrote load.toml; save the declarations and run them with `mensura run <file> --load load.toml`
+```
+
+The headers were `Respondent`, `Age`, `Weekly Hours`, and `Commute Mode`.
+Each field takes its header's name in lowercase, with `_` for spaces and
+punctuation, and a field named so finds its column with no bindings
+([When the files do not match the names](#when-the-files-do-not-match-the-names)).
+A column with an empty cell is optional.  Each row is keyed by its
+position, which `load.toml` declares, since nothing in a file says which
+column identifies a row; when one does, as `respondent` may here, make it the
+unit's field instead.  Scaffolding is a starting point: it never declares an
+enum, a quantity, or a reference to another store, which only you can know.
+
+A file separated by something other than commas says so with `--delimiter`,
+such as `--delimiter ';'`, or `--delimiter '\t'` for tabs.  The bindings then
+record it, so the run reads the file the same way.
+
 ## How a cell is read
 
 A cell holds a value the way a program writes it, without the quotes:
@@ -243,13 +282,14 @@ apart, give the unit an `int` field and number the rows with
 
 ## When the files do not match the names
 
-Real files rarely use the program's names.  A field may simply take its
-header's name, written exactly as the header is, capitals included:
-`Temp: real` reads the column headed `Temp` with no further setup.  Lowercase
-field names are only a convention.  When a header is not a valid name (it has
-a space or a `-`), or you would rather keep your own names, a bindings file
-says which file feeds each store and which header feeds each field.  Here one
-export of a
+Real files rarely use the program's names.  A field still finds a header that
+is spelled differently, as long as exactly one header reads as its name once
+lowercased, with each run of spaces and punctuation as one `_`: `weekly_hours`
+reads the column headed `Weekly Hours`, and `machine.id` the one headed
+`Machine ID`.  A header spelled exactly as the field wins, and two headers that
+both read as it are an error that names them.  When the names differ more than
+that, or you would rather keep your own, a bindings file says which file feeds
+each store and which header feeds each field.  Here one export of a
 maintenance log, `log.csv`, feeds both tables:
 
 ```csv
@@ -283,8 +323,15 @@ visit        = { index = true }
 score        = { header = "Score", missing = ["n/a"] }
 ```
 
-Pass it with `--load` in place of `--data`; the file names in it are relative
-to the bindings file itself.
+Pass it with `--load` in place of `--data`.  A file name in it is looked up
+beside the bindings file first and then in the directory you run from; a name
+that finds a different file in each is an error, rather than a guess.
+`--bind` names a store's file on the command line instead, from the directory
+you run from, and may be repeated:
+
+```console
+$ mensura run inspections.mensura --load load.toml --bind inspections=exports/march.csv
+```
 
 ```console
 $ mensura run inspections.mensura --load load.toml --show inspections

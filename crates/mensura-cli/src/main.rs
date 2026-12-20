@@ -8,6 +8,8 @@
 //!   materialize its views (`docs/toolkit/04-processing-layer.md`); with
 //!   `--data` or `--load`, run it over CSV files instead
 //!   (`docs/toolkit/08-batch-io.md`).
+//! - `scaffold` -- print store declarations for CSV files, and write the
+//!   bindings they need (`docs/toolkit/08-batch-io.md`).
 //! - `ingest` -- decode a batch of records and append it to a store or
 //!   registry (`docs/toolkit/05-ingestion.md`).
 //! - `floor` -- advance a registry's closure floor (ADR 0041).
@@ -23,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use mensura_runtime::batch::{BatchError, Bindings, Export, OnDrop, batch};
+use mensura_runtime::batch::{BatchError, Bindings, Export, OnDrop, ScaffoldFile, batch, scaffold};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
@@ -66,10 +68,14 @@ enum Command {
         /// header of its name.
         #[arg(long, value_name = "DIR", conflicts_with_all = ["load", "db"])]
         data: Option<PathBuf>,
-        /// Load the stores as a bindings file says; its file names are
-        /// relative to its own directory.
+        /// Load the stores as a bindings file says.  Its file names are
+        /// relative to its own directory, or else to the working directory.
         #[arg(long, value_name = "TOML", conflicts_with = "db")]
         load: Option<PathBuf>,
+        /// Load a store from this file, relative to the working directory,
+        /// in place of the one `--data` or `--load` names.  Repeatable.
+        #[arg(long, value_name = "STORE=FILE", conflicts_with = "db", value_parser = parse_bind)]
+        bind: Vec<(String, PathBuf)>,
         /// Write `<view>.csv` for every view into this directory.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -86,6 +92,20 @@ enum Command {
         // ADR 0060 decision 3.
         #[arg(long)]
         keep_going: bool,
+    },
+    /// Print a store declaration for each CSV file, from its header and
+    /// cells, for `mensura run --load`.
+    Scaffold {
+        /// The CSV files, one store each.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Write the bindings the declarations need to this file.
+        #[arg(long, value_name = "TOML")]
+        bindings: Option<PathBuf>,
+        /// The character between cells: one ASCII character, or `\t` for
+        /// a tab.  The bindings record it.
+        #[arg(long, value_name = "CHAR", default_value = ",", value_parser = parse_delimiter)]
+        delimiter: u8,
     },
     /// Decode a batch of records and append it to a store or registry.
     Ingest {
@@ -163,6 +183,7 @@ fn main() -> ExitCode {
             db,
             data,
             load,
+            bind,
             out,
             show,
             max_errors,
@@ -176,12 +197,23 @@ fn main() -> ExitCode {
             let files = match (data, load) {
                 (Some(dir), _) => Some(BatchFiles::Data(dir)),
                 (None, Some(toml)) => Some(BatchFiles::Load(toml)),
+                // `--bind` alone reads every other store from the working
+                // directory under the default bindings.
+                (None, None) if !bind.is_empty() => Some(BatchFiles::Data(PathBuf::new())),
                 (None, None) => None,
             };
             match files {
-                Some(files) => cmd_batch(&file, &files, out.as_deref(), &show, max_errors, on_drop),
+                Some(files) => cmd_batch(
+                    &file,
+                    &files,
+                    &bind,
+                    out.as_deref(),
+                    &show,
+                    max_errors,
+                    on_drop,
+                ),
                 None if out.is_some() || !show.is_empty() => {
-                    eprintln!("error: `--out` and `--show` need `--data` or `--load`");
+                    eprintln!("error: `--out` and `--show` need `--data`, `--load`, or `--bind`");
                     ExitCode::FAILURE
                 }
                 None => cmd_run(
@@ -191,6 +223,11 @@ fn main() -> ExitCode {
                 ),
             }
         }
+        Command::Scaffold {
+            files,
+            bindings,
+            delimiter,
+        } => cmd_scaffold(&files, bindings.as_deref(), delimiter),
         Command::Ingest {
             file,
             target,
@@ -429,6 +466,126 @@ fn unreadable_file_hint(source: &BatchFiles, nearby: Option<&str>) -> String {
     }
 }
 
+/// The file a binding names.  Under `--data` it is in the directory.  A
+/// bindings file names it relative to its own directory or, when no such
+/// file is there, to the working directory; a file in both that is not
+/// the same file is an error, since either might be meant.
+/// `cwd` is the working directory, empty for the process's own.
+fn data_file(source: &BatchFiles, dir: &Path, name: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let beside = dir.join(name);
+    let BatchFiles::Load(toml) = source else {
+        return Ok(beside);
+    };
+    let here = cwd.join(name);
+    match (beside.is_file(), here.is_file()) {
+        (true, true) if !same_file(&beside, &here) => Err(format!(
+            "`{name}` names two files: `{}` beside {} and `{}` in the working \
+             directory; give it a path that names one, or bind it with \
+             `--bind <store>={name}`",
+            beside.display(),
+            toml.display(),
+            here.display()
+        )),
+        (false, true) => Ok(here),
+        _ => Ok(beside),
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// A `--bind` argument, `store=file`.
+fn parse_bind(arg: &str) -> Result<(String, PathBuf), String> {
+    match arg.split_once('=') {
+        Some((store, file)) if !store.is_empty() && !file.is_empty() => {
+            Ok((store.to_string(), PathBuf::from(file)))
+        }
+        _ => Err(format!("`{arg}` is not `<store>=<file>`")),
+    }
+}
+
+/// A `--delimiter` argument: one ASCII character, or `\t` for a tab, which
+/// a shell makes awkward to type.
+fn parse_delimiter(arg: &str) -> Result<u8, String> {
+    match arg.as_bytes() {
+        b"\\t" => Ok(b'\t'),
+        [byte] if byte.is_ascii() => Ok(*byte),
+        _ => Err(format!("`{arg}` is not one ASCII character or `\\t`")),
+    }
+}
+
+/// Print a store declaration for each file, and write its bindings
+/// (`docs/toolkit/08-batch-io.md`, "Scaffolding a program").
+fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>, delimiter: u8) -> ExitCode {
+    // Each file is named in the bindings relative to the bindings file's
+    // directory when it lies under it, and as given otherwise, which the
+    // working-directory fallback reads.
+    let dir = bindings_path
+        .and_then(Path::parent)
+        .filter(|d| !d.as_os_str().is_empty());
+    let mut contents = Vec::new();
+    for path in paths {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!("error: cannot read {}: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let name = dir
+            .and_then(|d| {
+                let d = d.canonicalize().ok()?;
+                let p = path.canonicalize().ok()?;
+                Some(p.strip_prefix(d).ok()?.display().to_string())
+            })
+            .unwrap_or_else(|| path.display().to_string());
+        contents.push((name, bytes));
+    }
+    let files: Vec<ScaffoldFile<'_>> = contents
+        .iter()
+        .map(|(file, bytes)| ScaffoldFile { file, bytes })
+        .collect();
+    let options = mensura_runtime::batch::Options {
+        delimiter,
+        ..Default::default()
+    };
+    let scaffold = match scaffold(&files, &options) {
+        Ok(scaffold) => scaffold,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", scaffold.source);
+    match bindings_path {
+        Some(path) => {
+            if path.exists() {
+                eprintln!(
+                    "error: {} exists; scaffold does not overwrite a bindings file",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            if let Err(e) = std::fs::write(path, &scaffold.bindings) {
+                eprintln!("error: cannot write {}: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
+            eprintln!(
+                "note: wrote {}; save the declarations and run them with \
+                 `mensura run <file> --load {}`",
+                path.display(),
+                path.display()
+            );
+        }
+        None => eprintln!(
+            "note: each store is keyed by the record's position, which the \
+             bindings declare; pass `--bindings <toml>` to write them"
+        ),
+    }
+    ExitCode::SUCCESS
+}
+
 /// The name, relative to `dir`, of a file called `name` one directory
 /// below `dir`, if there is exactly one.
 fn nearby_file(dir: &Path, name: &str) -> Option<String> {
@@ -457,6 +614,7 @@ fn nearby_file(dir: &Path, name: &str) -> Option<String> {
 fn cmd_batch(
     path: &Path,
     source: &BatchFiles,
+    bind: &[(String, PathBuf)],
     out: Option<&Path>,
     show: &[String],
     max_errors: usize,
@@ -478,7 +636,7 @@ fn cmd_batch(
         return ExitCode::FAILURE;
     }
 
-    let (bindings, dir) = match source {
+    let (mut bindings, dir) = match source {
         BatchFiles::Data(dir) => (Bindings::default_for(&program), dir.clone()),
         BatchFiles::Load(toml) => {
             let Some(text) = read_source(toml) else {
@@ -496,9 +654,42 @@ fn cmd_batch(
             }
         }
     };
+    // A `--bind` names a store's file from the working directory, in place
+    // of the one the bindings name, or as a new entry under `--load`.
+    let mut bound = std::collections::BTreeSet::new();
+    for (store, file) in bind {
+        if !program.schemas.iter().any(|s| &s.store == store) {
+            eprintln!(
+                "error: `--bind {store}=...`: the program declares no such store or registry"
+            );
+            return ExitCode::FAILURE;
+        }
+        let name = file.display().to_string();
+        match bindings.loads.iter_mut().find(|l| &l.store == store) {
+            Some(load) => load.file = name.clone(),
+            None => bindings.loads.push(mensura_runtime::batch::Load {
+                store: store.clone(),
+                file: name.clone(),
+                options: Default::default(),
+                collapse: false,
+                columns: BTreeMap::new(),
+            }),
+        }
+        bound.insert(name);
+    }
     let mut files = BTreeMap::new();
     for name in bindings.files() {
-        let file = dir.join(name);
+        let file = if bound.contains(name) {
+            PathBuf::from(name)
+        } else {
+            match data_file(source, &dir, name, Path::new("")) {
+                Ok(file) => file,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        };
         match std::fs::read(&file) {
             Ok(bytes) => {
                 files.insert(name.to_string(), bytes);
@@ -915,5 +1106,60 @@ mod tests {
         assert_eq!(nearby_file(&root, "a.csv").as_deref(), Some("data/a.csv"));
         assert_eq!(nearby_file(&root, "b.csv"), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bindings_file_names_a_file_beside_it_or_in_the_working_directory() {
+        let root = std::env::temp_dir().join(format!("mensura-paths-{}", std::process::id()));
+        let (job, cwd) = (root.join("job"), root.join("cwd"));
+        for dir in [&job, &cwd] {
+            std::fs::create_dir_all(dir.join("data")).unwrap();
+        }
+        std::fs::write(job.join("data/beside.csv"), "x\n").unwrap();
+        std::fs::write(cwd.join("data/here.csv"), "x\n").unwrap();
+        std::fs::write(job.join("data/both.csv"), "x\n").unwrap();
+        std::fs::write(cwd.join("data/both.csv"), "x\n").unwrap();
+        let load = BatchFiles::Load(job.join("load.toml"));
+        let file = |name: &str| data_file(&load, &job, name, &cwd);
+        assert_eq!(file("data/beside.csv"), Ok(job.join("data/beside.csv")));
+        assert_eq!(file("data/here.csv"), Ok(cwd.join("data/here.csv")));
+        // Neither: the file beside the bindings, which the error then names.
+        assert_eq!(file("data/none.csv"), Ok(job.join("data/none.csv")));
+        let both = file("data/both.csv").expect_err("two files");
+        assert!(both.contains("names two files"), "{both}");
+        // Under `--data`, only the directory.
+        let data = BatchFiles::Data(job.clone());
+        assert_eq!(
+            data_file(&data, &job, "data/here.csv", &cwd),
+            Ok(job.join("data/here.csv"))
+        );
+        // The same file reached both ways is not two files.
+        let same = BatchFiles::Load(cwd.join("load.toml"));
+        assert_eq!(
+            data_file(&same, &cwd, "data/here.csv", &cwd),
+            Ok(cwd.join("data/here.csv"))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bind_names_a_store_and_a_file() {
+        assert_eq!(
+            parse_bind("passengers=data/train.csv"),
+            Ok(("passengers".into(), PathBuf::from("data/train.csv")))
+        );
+        for bad in ["passengers", "=a.csv", "passengers="] {
+            assert!(parse_bind(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_delimiter_is_one_ascii_character_or_a_tab() {
+        assert_eq!(parse_delimiter(";"), Ok(b';'));
+        assert_eq!(parse_delimiter("\\t"), Ok(b'\t'));
+        assert_eq!(parse_delimiter("\t"), Ok(b'\t'));
+        for bad in ["", ";;", "§"] {
+            assert!(parse_delimiter(bad).is_err(), "{bad}");
+        }
     }
 }

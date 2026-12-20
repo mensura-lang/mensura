@@ -341,13 +341,18 @@ See [Descriptive statistics](../transforming/statistics.md),
 mensura check program.mensura
 mensura run program.mensura --data <dir> --out <dir>
 mensura run program.mensura --load <bindings.toml> --out <dir>
+mensura run program.mensura --load <bindings.toml> --bind <store>=<file>
+mensura scaffold data.csv --bindings <bindings.toml> [--delimiter ';']
 ```
 
 `--data` reads each store from `<store>.csv` in the directory, with one
-column per field, and `--out` writes each view to `<view>.csv`.  A
-bindings file, passed with `--load`, names the file of a store, the
-header of a field, and the cell texts read as missing; its file names
-are relative to itself:
+column per field, and `--out` writes each view to `<view>.csv`.  A field
+reads the header of its name, or else the one header that reads as its
+name in lowercase with `_` for spaces and punctuation (`Weekly Hours` for
+`weekly_hours`).  A bindings file, passed with `--load`, names the file
+of a store, the header of a field, and the cell texts read as missing;
+its file names are relative to itself, or else to the directory you run
+from:
 
 ```toml
 [[load]]
@@ -355,11 +360,13 @@ store = "readings"
 file  = "sensor_log.csv"
 
 [load.columns]
-temp = { header = "Temp", missing = ["n/a"] }
+reading = { header = "Value (raw)", missing = ["n/a"] }
 ```
 
-A field keeps its name whatever the header says; a field named exactly
-like its header (`Temp`) needs no entry.  See
+A field keeps its name whatever the header says; a field whose header
+reads as its name (`temp` under `Temp`) needs no entry.  `--bind` names a
+store's file from the directory you run from, and `mensura scaffold`
+prints a store for each CSV file and writes the bindings it needs.  See
 [Loading and exporting files](../getting-started/loading-and-exporting.md)
 and its section
 [When the files do not match the names](../getting-started/loading-and-exporting.md#when-the-files-do-not-match-the-names).
