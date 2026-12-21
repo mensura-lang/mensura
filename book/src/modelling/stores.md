@@ -76,6 +76,21 @@ A unit with no fields is for stores of it.  An attribute or a key field
 of that type would name the one thing and carry nothing, so it is not
 yet supported and is rejected.
 
+## What the key gives up
+
+A store's key is a claim about meaning: the columns that identify what a
+row is about, all of them and only them.  The data cannot confirm it, and
+each way of getting it wrong loses a check:
+
+- A key by position, or a unit with no fields under `attr*`, makes every
+  row its own entity or puts every row in one bag.  A duplicated or
+  conflicting row can never be caught.
+- A key missing a column rejects rows that are fine: two rows about one
+  entity in different periods look like a repeated key.
+- A key with a column that does not identify, such as a measured
+  attribute, splits a conflict into two entities, so it is never caught
+  either.
+
 ## Enumerations
 
 A named `enum` is a fixed set of string values, referenced by name as an

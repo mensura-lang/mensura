@@ -12,6 +12,8 @@ intake** for these observations, and the intake only ever appends.
 That is a promise about the world, not about the columns, and it is the kind of
 promise only the person writing the program can make.  Nothing in the data
 distinguishes a table someone appends to from a table several systems edit.
+Its key is chosen as a store's is, and a wrong one gives up the same checks
+(see [What the key gives up](stores.md#what-the-key-gives-up)).
 
 ## What the promise buys
 
