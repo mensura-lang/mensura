@@ -21,6 +21,100 @@ use crate::token::{Span, Token, TokenKind};
 pub struct ParseError {
     pub message: String,
     pub span: Span,
+    /// Set on an operator meeting, the one error the parser recovers from
+    /// (`docs/toolkit/10-diagnostics.md`).  Show it with
+    /// [`ParseError::message_in`].
+    pub meeting: Option<Box<Meeting>>,
+}
+
+/// Two operators with no relative rank met without parentheses
+/// (`docs/decisions/0040-partial-operator-precedence.md`).  The parser
+/// sees only tokens, so the fix is recorded as byte offsets and rendered
+/// against the source by [`ParseError::message_in`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meeting {
+    /// The expression holding the meeting, as written.  The recovered
+    /// program groups it one way only to keep checking, so diagnostics
+    /// inside it are not to be shown ([`in_meeting`]).
+    pub region: Span,
+    /// The two parenthesizations offered as the fix.
+    pub readings: [Reading; 2],
+}
+
+/// One parenthesization: where `(` and `)` go, as byte offsets into the
+/// source.  A `)` goes before a `(` at the same offset.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub open: Vec<usize>,
+    pub close: Vec<usize>,
+}
+
+impl Reading {
+    /// The text of `region` in `src` with this reading's parentheses in.
+    pub fn apply(&self, src: &str, region: Span) -> String {
+        let mut out = String::new();
+        let put = |at: usize, out: &mut String| {
+            for _ in self.close.iter().filter(|&&c| c == at) {
+                out.push(')');
+            }
+            for _ in self.open.iter().filter(|&&o| o == at) {
+                out.push('(');
+            }
+        };
+        for (i, c) in src[region.start..region.end].char_indices() {
+            put(region.start + i, &mut out);
+            out.push(c);
+        }
+        put(region.end, &mut out);
+        out
+    }
+}
+
+impl ParseError {
+    /// The message as shown to a reader of `src`: for an operator meeting,
+    /// followed by the two readings in the author's own text (a line break
+    /// shows as one space).
+    pub fn message_in(&self, src: &str) -> String {
+        let Some(meeting) = &self.meeting else {
+            return self.message.clone();
+        };
+        let show = |r: &Reading| {
+            let text = r.apply(src, meeting.region);
+            let mut out = String::new();
+            for (i, line) in text.lines().enumerate() {
+                if i > 0 {
+                    out = out.trim_end().to_string();
+                    out.push(' ');
+                    out.push_str(line.trim_start());
+                } else {
+                    out.push_str(line);
+                }
+            }
+            out
+        };
+        let [a, b] = &meeting.readings;
+        format!("{}: write `{}` or `{}`", self.message, show(a), show(b))
+    }
+}
+
+/// Whether `span` lies inside the expression of a recovered operator
+/// meeting in `errors`.  A later diagnostic there is about the grouping
+/// the parser chose, not about the program, and is dropped.
+pub fn in_meeting(errors: &[ParseError], span: Span) -> bool {
+    errors.iter().any(|e| {
+        e.meeting
+            .as_ref()
+            .is_some_and(|m| m.region.start <= span.start && span.end <= m.region.end)
+    })
+}
+
+/// A program parsed past its operator meetings: the program, grouped one
+/// way at each meeting only so that checking can go on, and the meeting
+/// errors.  A program with any error here is rejected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovered {
+    pub parsed: Parsed,
+    pub errors: Vec<ParseError>,
 }
 
 /// A parsed program together with the side information later passes want but
@@ -51,20 +145,41 @@ pub fn parse(tokens: &[Token]) -> Result<Program, ParseError> {
 }
 
 /// Parse a token slice into a [`Parsed`]: the [`Program`] plus the
-/// classified-span table (keyword spans).  Used by the language server.
+/// classified-span table (keyword spans).  Strict: an operator meeting is
+/// an error here, as every other parse error is.
 pub fn parse_with_meta(tokens: &[Token]) -> Result<Parsed, ParseError> {
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        keyword_spans: Vec::new(),
-        op_spans: Vec::new(),
-    };
-    let program = parser.parse_program()?;
-    Ok(Parsed {
-        program,
-        keyword_spans: parser.keyword_spans,
-        op_spans: parser.op_spans,
-    })
+    match parse_recovering(tokens) {
+        Ok(recovered) => match recovered.errors.into_iter().next() {
+            Some(first) => Err(first),
+            None => Ok(recovered.parsed),
+        },
+        Err(errors) => Err(errors
+            .into_iter()
+            .next()
+            .expect("a failed parse has an error")),
+    }
+}
+
+/// Parse a token slice, going on past operator meetings
+/// (`docs/toolkit/10-diagnostics.md`).  Any other error stops the parse:
+/// it comes back after the meetings found before it.
+pub fn parse_recovering(tokens: &[Token]) -> Result<Recovered, Vec<ParseError>> {
+    let mut parser = Parser::new(tokens);
+    match parser.parse_program() {
+        Ok(program) => Ok(Recovered {
+            parsed: Parsed {
+                program,
+                keyword_spans: parser.keyword_spans,
+                op_spans: parser.op_spans,
+            },
+            errors: parser.recovered,
+        }),
+        Err(e) => {
+            let mut errors = parser.recovered;
+            errors.push(e);
+            Err(errors)
+        }
+    }
 }
 
 /// Parse a token slice (lexer output, ending in [`TokenKind::Eof`]) as a single
@@ -74,13 +189,12 @@ pub fn parse_with_meta(tokens: &[Token]) -> Result<Parsed, ParseError> {
 /// is the entry the future expression-hosting sites (`when:`, `where:`,
 /// `@auto`, pipeline operations) and the test corpus exercise.
 pub fn parse_expr(tokens: &[Token]) -> Result<Expr, ParseError> {
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        keyword_spans: Vec::new(),
-        op_spans: Vec::new(),
-    };
-    let expr = parser.parse_expr_inner()?;
+    let mut parser = Parser::new(tokens);
+    let parsed = parser.parse_expr_inner();
+    if let Some(first) = parser.recovered.first() {
+        return Err(first.clone());
+    }
+    let expr = parsed?;
     if !parser.at_eof() {
         return Err(parser.error("unexpected token after expression"));
     }
@@ -106,9 +220,45 @@ struct Parser<'a> {
     pos: usize,
     keyword_spans: Vec<Span>,
     op_spans: Vec<Span>,
+    /// Operator meetings parsed past, in source order.
+    recovered: Vec<ParseError>,
+}
+
+/// An unparenthesized glue chain at the top of an operand, reported up so
+/// that the comparison and logic levels can refuse to meet it.  The
+/// offsets are where its first operand ends and its last one starts.
+#[derive(Clone, Copy)]
+struct Glue {
+    spelling: &'static str,
+    first_end: usize,
+    last_start: usize,
+}
+
+/// An operand of a chain, with the token extent it was parsed from (a
+/// parenthesized operand's own span leaves its parentheses out).
+struct Operand<T> {
+    expr: Expr,
+    start: usize,
+    end: usize,
+    extra: T,
 }
 
 impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token]) -> Self {
+        Parser {
+            tokens,
+            pos: 0,
+            keyword_spans: Vec::new(),
+            op_spans: Vec::new(),
+            recovered: Vec::new(),
+        }
+    }
+
+    /// Where the last consumed token ends.
+    fn prev_end(&self) -> usize {
+        self.tokens[self.pos - 1].span.end
+    }
+
     // --- cursor helpers -----------------------------------------------------
 
     fn cur_kind(&self) -> &TokenKind {
@@ -205,6 +355,7 @@ impl<'a> Parser<'a> {
         ParseError {
             message: message.into(),
             span: self.cur_span(),
+            meeting: None,
         }
     }
 
@@ -962,44 +1113,123 @@ impl<'a> Parser<'a> {
     }
 
     /// `logic_expr = not_expr { logic_word not_expr }`: `and` and `or` share
-    /// one homogeneous level (ADR 0040, Decision 2).  The chain commits to
-    /// its first word, so `a and b and c` folds left while `a and b or c` is
-    /// a parse error asking for parentheses.  An operand carrying an
-    /// unparenthesized glue operator is also an error (Decision 3):
-    /// `a ?? b and c` must be written `(a ?? b) and c`.
+    /// one homogeneous level (ADR 0040, Decision 2).  A chain of one word
+    /// folds left; `a and b or c` is an operator meeting, as is an operand
+    /// carrying an unparenthesized glue operator (Decision 3): `a ?? b and
+    /// c` must be written `(a ?? b) and c`.  A meeting is recorded and the
+    /// parse goes on, grouping `and` tighter than `or` and glue tighter
+    /// than both.
     fn parse_logic(&mut self) -> Result<Expr, ParseError> {
-        let (mut lhs, lhs_glue) = self.parse_not()?;
-        let word = if self.at_keyword("and") {
-            "and"
-        } else if self.at_keyword("or") {
-            "or"
-        } else {
-            return Ok(lhs);
-        };
-        if let Some(glue) = lhs_glue {
-            return Err(self.mixing_error(glue, word));
-        }
-        let op = if word == "and" { BinOp::And } else { BinOp::Or };
-        while self.at_keyword(word) {
+        let start = self.cur_span().start;
+        let (expr, glue) = self.parse_not()?;
+        let mut operands = vec![Operand {
+            expr,
+            start,
+            end: self.prev_end(),
+            extra: glue,
+        }];
+        let mut words: Vec<(BinOp, &'static str, Span)> = Vec::new();
+        loop {
+            let (op, word) = if self.at_keyword("and") {
+                (BinOp::And, "and")
+            } else if self.at_keyword("or") {
+                (BinOp::Or, "or")
+            } else {
+                break;
+            };
+            words.push((op, word, self.cur_span()));
             self.bump_keyword();
-            let (rhs, rhs_glue) = self.parse_not()?;
-            if let Some(glue) = rhs_glue {
-                return Err(self.mixing_error(glue, word));
+            let start = self.cur_span().start;
+            let (expr, glue) = self.parse_not()?;
+            operands.push(Operand {
+                expr,
+                start,
+                end: self.prev_end(),
+                extra: glue,
+            });
+        }
+        if words.is_empty() {
+            return Ok(operands.pop().expect("one operand").expr);
+        }
+        let region = Span::new(start, self.prev_end());
+        let mut found = Vec::new();
+        for (i, operand) in operands.iter().enumerate() {
+            let Some(glue) = operand.extra else { continue };
+            let (word, b) = match words.get(i) {
+                Some(&(_, word, at)) => (
+                    (word, at),
+                    Reading {
+                        open: vec![glue.last_start],
+                        close: vec![region.end],
+                    },
+                ),
+                None => (
+                    (words[i - 1].1, words[i - 1].2),
+                    Reading {
+                        open: vec![region.start],
+                        close: vec![glue.first_end],
+                    },
+                ),
+            };
+            let a = Reading {
+                open: vec![operand.start],
+                close: vec![operand.end],
+            };
+            found.push(self.meeting(glue.spelling, word.0, word.1, region, [a, b]));
+        }
+        let first = words[0].0;
+        if let Some(&(_, word, at)) = words.iter().find(|w| w.0 != first) {
+            // Wrap each run of `and`, then each run of `or`: either removes
+            // the meeting.
+            let runs = |op: BinOp| {
+                let mut reading = Reading::default();
+                let mut i = 0;
+                while i < words.len() {
+                    if words[i].0 != op {
+                        i += 1;
+                        continue;
+                    }
+                    let mut j = i;
+                    while j + 1 < words.len() && words[j + 1].0 == op {
+                        j += 1;
+                    }
+                    reading.open.push(operands[i].start);
+                    reading.close.push(operands[j + 1].end);
+                    i = j + 1;
+                }
+                reading
+            };
+            let readings = [runs(BinOp::And), runs(BinOp::Or)];
+            found.push(self.meeting(words[0].1, word, at, region, readings));
+        }
+        found.sort_by_key(|e| e.span.start);
+        self.recovered.extend(found);
+        // `and` tighter than `or`: fold each `and` run, then the `or`s.
+        let mut ops = words.iter().map(|w| w.0);
+        let mut operands = operands.into_iter().map(|o| o.expr);
+        let mut disjuncts = Vec::new();
+        let mut acc = operands.next().expect("one operand");
+        for rhs in operands {
+            if ops.next() == Some(BinOp::And) {
+                acc = self.binary(BinOp::And, acc, rhs);
+            } else {
+                disjuncts.push(acc);
+                acc = rhs;
             }
-            lhs = self.binary(op, lhs, rhs);
         }
-        let other = if word == "and" { "or" } else { "and" };
-        if self.at_keyword(other) {
-            return Err(self.mixing_error(word, other));
+        let mut disjuncts = disjuncts.into_iter().chain(std::iter::once(acc));
+        let mut acc = disjuncts.next().expect("one operand");
+        for rhs in disjuncts {
+            acc = self.binary(BinOp::Or, acc, rhs);
         }
-        Ok(lhs)
+        Ok(acc)
     }
 
     /// `not_expr = "not" not_expr | cmp_expr`.  Alongside the expression it
     /// reports an unparenthesized glue operator at its top (through any
     /// `not` prefixes), so `parse_logic` can enforce the ADR 0040 meeting
     /// rule on its operands.
-    fn parse_not(&mut self) -> Result<(Expr, Option<&'static str>), ParseError> {
+    fn parse_not(&mut self) -> Result<(Expr, Option<Glue>), ParseError> {
         if self.at_keyword("not") {
             let start = self.cur_span().start;
             self.bump_keyword();
@@ -1021,14 +1251,15 @@ impl<'a> Parser<'a> {
     /// Non-associative: at most one comparison or presence test.  The glue
     /// operators have no rank against the comparisons (ADR 0040,
     /// Decision 3), so an unparenthesized glue chain on either side of a
-    /// consumed comparison or `is` is a parse error; when no comparison is
-    /// consumed the flag propagates for `parse_logic` to check.
-    fn parse_cmp(&mut self) -> Result<(Expr, Option<&'static str>), ParseError> {
+    /// consumed comparison or `is` is an operator meeting, recorded and
+    /// then grouped glue first; when no comparison is consumed the flag
+    /// propagates for `parse_logic` to check.
+    fn parse_cmp(&mut self) -> Result<(Expr, Option<Glue>), ParseError> {
+        let lstart = self.cur_span().start;
         let (lhs, lhs_glue) = self.parse_glue()?;
+        let lend = self.prev_end();
         if self.at_keyword("is") {
-            if let Some(glue) = lhs_glue {
-                return Err(self.mixing_error(glue, "is"));
-            }
+            let at = self.cur_span();
             self.bump_keyword();
             let pres = if self.at_keyword("missing") {
                 self.bump_keyword();
@@ -1046,7 +1277,22 @@ impl<'a> Parser<'a> {
             } else {
                 return Err(self.error("expected `missing` or `invalid` after `is`"));
             };
-            let end = self.tokens[self.pos - 1].span.end;
+            let end = self.prev_end();
+            if let Some(glue) = lhs_glue {
+                let readings = [
+                    Reading {
+                        open: vec![lstart],
+                        close: vec![lend],
+                    },
+                    Reading {
+                        open: vec![glue.last_start],
+                        close: vec![end],
+                    },
+                ];
+                let region = Span::new(lstart, end);
+                let e = self.meeting(glue.spelling, "is", at, region, readings);
+                self.recovered.push(e);
+            }
             let span = Span::new(lhs.span.start, end);
             return Ok((
                 Expr {
@@ -1068,13 +1314,27 @@ impl<'a> Parser<'a> {
         };
         match op {
             Some((op, spelling)) => {
-                if let Some(glue) = lhs_glue {
-                    return Err(self.mixing_error(glue, spelling));
-                }
+                let at = self.cur_span();
                 self.pos += 1;
+                let rstart = self.cur_span().start;
                 let (rhs, rhs_glue) = self.parse_glue()?;
-                if let Some(glue) = rhs_glue {
-                    return Err(self.mixing_error(glue, spelling));
+                let rend = self.prev_end();
+                if let Some(glue) = lhs_glue.or(rhs_glue) {
+                    // Wrap each glue side, or the comparison between them.
+                    let mut a = Reading::default();
+                    for (side, start, end) in [(lhs_glue, lstart, lend), (rhs_glue, rstart, rend)] {
+                        if side.is_some() {
+                            a.open.push(start);
+                            a.close.push(end);
+                        }
+                    }
+                    let b = Reading {
+                        open: vec![lhs_glue.map_or(lstart, |g| g.last_start)],
+                        close: vec![rhs_glue.map_or(rend, |g| g.first_end)],
+                    };
+                    let region = Span::new(lstart, rend);
+                    let e = self.meeting(glue.spelling, spelling, at, region, [a, b]);
+                    self.recovered.push(e);
                 }
                 Ok((self.binary(op, lhs, rhs), None))
             }
@@ -1087,26 +1347,85 @@ impl<'a> Parser<'a> {
     /// it, and a chain is one operator, committed at the first glue token:
     /// `??` is right-associative (a chain discharges at its first present
     /// value, ADR 0039) and each tack folds left (ADR 0031).  A different
-    /// glue operator mid-chain is a parse error asking for parentheses, and
-    /// the returned flag lets the comparison and logic levels reject an
-    /// unparenthesized meeting on their side.
-    fn parse_glue(&mut self) -> Result<(Expr, Option<&'static str>), ParseError> {
+    /// glue operator mid-chain is an operator meeting, recorded and then
+    /// grouped left to right, and the returned flag lets the comparison and
+    /// logic levels refuse an unparenthesized meeting on their side.
+    fn parse_glue(&mut self) -> Result<(Expr, Option<Glue>), ParseError> {
+        let start = self.cur_span().start;
         let lhs = self.parse_add()?;
-        let Some((op, spelling)) = self.glue_op() else {
+        let first_end = self.prev_end();
+        let Some((_, spelling)) = self.glue_op() else {
             return Ok((lhs, None));
         };
-        let mut operands = vec![lhs];
-        while let Some((next, _)) = self.glue_op() {
-            if next != op {
-                break;
-            }
+        // Each run of one operator, with its operands.
+        let mut runs: Vec<(BinOp, &'static str, Span, Vec<Operand<()>>)> = Vec::new();
+        let mut first = Some(lhs);
+        while let Some((op, spelling)) = self.glue_op() {
+            let at = self.cur_span();
             self.pos += 1;
-            operands.push(self.parse_add()?);
+            let operand_start = self.cur_span().start;
+            let expr = self.parse_add()?;
+            let operand = Operand {
+                expr,
+                start: operand_start,
+                end: self.prev_end(),
+                extra: (),
+            };
+            match runs.last_mut() {
+                Some(run) if run.0 == op => run.3.push(operand),
+                _ => runs.push((op, spelling, at, vec![operand])),
+            }
+            if let Some(lhs) = first.take() {
+                let run = runs.last_mut().expect("just pushed");
+                let operand = Operand {
+                    expr: lhs,
+                    start,
+                    end: first_end,
+                    extra: (),
+                };
+                run.3.insert(0, operand);
+            }
         }
-        if let Some((_, other)) = self.glue_op() {
-            return Err(self.mixing_error(spelling, other));
+        let end = self.prev_end();
+        let last_start = runs
+            .last()
+            .and_then(|run| run.3.last())
+            .map_or(start, |o| o.start);
+        if runs.len() > 1 {
+            // Close each run but the last from the start, or open each one
+            // after the first at its predecessor's last operand.
+            let mut a = Reading::default();
+            let mut b = Reading::default();
+            for run in &runs[..runs.len() - 1] {
+                let last = run.3.last().expect("a run has an operand");
+                a.open.push(start);
+                a.close.push(last.end);
+                b.open.push(last.start);
+                b.close.push(end);
+            }
+            let (_, other, at, _) = runs[1];
+            let e = self.meeting(spelling, other, at, Span::new(start, end), [a, b]);
+            self.recovered.push(e);
         }
-        let expr = if matches!(op, BinOp::Coalesce | BinOp::Recover) {
+        let mut acc: Option<Expr> = None;
+        for (op, _, _, operands) in runs {
+            let operands = acc
+                .take()
+                .into_iter()
+                .chain(operands.into_iter().map(|o| o.expr));
+            acc = Some(self.fold_glue(op, operands.collect()));
+        }
+        let glue = Glue {
+            spelling,
+            first_end,
+            last_start,
+        };
+        Ok((acc.expect("one run"), Some(glue)))
+    }
+
+    /// One glue chain: `??` and `!!` discharge right, the tacks fold left.
+    fn fold_glue(&self, op: BinOp, operands: Vec<Expr>) -> Expr {
+        if matches!(op, BinOp::Coalesce | BinOp::Recover) {
             let mut rev = operands.into_iter().rev();
             let mut acc = rev.next().expect("the chain holds at least the lhs");
             for operand in rev {
@@ -1120,8 +1439,7 @@ impl<'a> Parser<'a> {
                 acc = self.binary(op, acc, operand);
             }
             acc
-        };
-        Ok((expr, Some(spelling)))
+        }
     }
 
     /// The glue tokens: `??` (ADR 0039) and the four tacks (ADR 0031).
@@ -1138,12 +1456,22 @@ impl<'a> Parser<'a> {
     }
 
     /// The ADR 0040 meeting diagnostic: two operators with no relative rank
-    /// met without parentheses.
-    fn mixing_error(&self, left: &str, right: &str) -> ParseError {
-        self.error(format!(
+    /// met without parentheses at `at`, in the expression `region`, with
+    /// the two parenthesizations that fix it.
+    fn meeting(
+        &self,
+        left: &str,
+        right: &str,
+        at: Span,
+        region: Span,
+        readings: [Reading; 2],
+    ) -> ParseError {
+        ParseError {
             // ADR 0040.
-            "mixing `{left}` with `{right}` needs parentheses"
-        ))
+            message: format!("mixing `{left}` with `{right}` needs parentheses"),
+            span: at,
+            meeting: Some(Box::new(Meeting { region, readings })),
+        }
     }
 
     /// `add_expr = mul_expr { ("+" | "-") mul_expr }`.
@@ -1333,6 +1661,7 @@ impl<'a> Parser<'a> {
                                       saying which rule the value breaks"
                                 .to_string(),
                             span,
+                            meeting: None,
                         });
                     };
                     let end = self.cur_span().end;
@@ -1600,6 +1929,7 @@ impl<'a> Parser<'a> {
                         "expected `;` after this, to end the statement before the next `{kw}`"
                     ),
                     span: self.tokens[self.pos - 1].span,
+                    meeting: None,
                 });
             }
         }
@@ -1759,12 +2089,14 @@ fn split_template(raw: &str, span: Span) -> Result<NameTemplate, ParseError> {
                     return Err(ParseError {
                         message: "unterminated `{` in template name".into(),
                         span,
+                        meeting: None,
                     });
                 }
                 if name.is_empty() {
                     return Err(ParseError {
                         message: "empty `{}` in template name".into(),
                         span,
+                        meeting: None,
                     });
                 }
                 let name_span = Span::new(name_start, name_start + name.len());
@@ -1772,6 +2104,7 @@ fn split_template(raw: &str, span: Span) -> Result<NameTemplate, ParseError> {
                     return Err(ParseError {
                         message: format!("`{name}` is not a valid name parameter"),
                         span: name_span,
+                        meeting: None,
                     });
                 }
                 segments.push(NameSeg::Param(Ident {
@@ -1783,6 +2116,7 @@ fn split_template(raw: &str, span: Span) -> Result<NameTemplate, ParseError> {
                 return Err(ParseError {
                     message: "unmatched `}` in template name".into(),
                     span,
+                    meeting: None,
                 });
             }
             _ => lit.push(c),
@@ -1795,6 +2129,7 @@ fn split_template(raw: &str, span: Span) -> Result<NameTemplate, ParseError> {
         return Err(ParseError {
             message: "empty template name".into(),
             span,
+            meeting: None,
         });
     }
     Ok(NameTemplate { segments, span })
@@ -3053,6 +3388,125 @@ mod tests {
             "(app cast[int! exact] x)"
         );
         assert!(expr_err("cast[int!?, exact] x").message.contains("`?!`"));
+    }
+
+    /// Parse `src` as one expression past its operator meetings.
+    fn expr_recovering(src: &str) -> (Expr, Vec<ParseError>) {
+        let tokens = tokenize(src).expect("should lex");
+        let mut parser = Parser::new(&tokens);
+        let e = parser
+            .parse_expr_inner()
+            .unwrap_or_else(|e| panic!("`{src}` should recover: {}", e.message));
+        assert!(parser.at_eof(), "{src}");
+        (e, parser.recovered)
+    }
+
+    /// An operator meeting is still an error, but the parse goes on past
+    /// it, and each reading the message offers parses with no error.
+    #[test]
+    fn a_meeting_is_recovered_with_two_readings_that_parse() {
+        for src in [
+            "a and b or c",
+            "a or b and c",
+            "a and b and c or d",
+            "a or b and c or d",
+            "a and b or c and d",
+            "(a) and b or (c)",
+            "f (a and b or c) d",
+            "x ?? 0.0 !! 1.0",
+            "x !! 1.0 ?? 0.0",
+            "a << b >> c",
+            "a ?? b ?? c << d << e",
+            "a ?? b !! c << d",
+            "a !! b < c",
+            "r.y !! 0.0 > 1.0",
+            "a > x ?? y",
+            "x ?? y > a ?? b",
+            "x ?? y is missing",
+            "a ?? b and c",
+            "a and x ?? y",
+            "not x ?? y and c",
+            "a and b ?? c ?? d",
+        ] {
+            assert!(expr_err(src).message.contains("needs parentheses"), "{src}");
+            let (_, errors) = expr_recovering(src);
+            assert_eq!(errors.len(), 1, "{src}");
+            let meeting = errors[0].meeting.as_ref().expect("a meeting");
+            for reading in &meeting.readings {
+                let fixed = format!(
+                    "{}{}{}",
+                    &src[..meeting.region.start],
+                    reading.apply(src, meeting.region),
+                    &src[meeting.region.end..]
+                );
+                let tokens = tokenize(&fixed).expect("should lex");
+                if let Err(e) = parse_expr(&tokens) {
+                    panic!("`{src}` offers `{fixed}`: {}", e.message);
+                }
+            }
+        }
+    }
+
+    /// The strict entries refuse a program with a meeting; the recovering
+    /// one returns it with every meeting, and stops at any other error.
+    #[test]
+    fn only_the_recovering_entry_parses_past_a_meeting() {
+        let src = "view v { ps |> filter |_, r| a and b or c }\n\
+                   view w { ps |> filter |_, r| a ?? b < c }";
+        let err = parse_str(src).expect_err("strict");
+        assert!(err.message.contains("needs parentheses"), "{}", err.message);
+        let tokens = tokenize(src).expect("should lex");
+        let recovered = parse_recovering(&tokens).expect("recovers");
+        assert_eq!(recovered.errors.len(), 2);
+        assert_eq!(recovered.parsed.program.items.len(), 2);
+        let tokens = tokenize(&format!("{src}\nview x {{ ps |> }}")).expect("should lex");
+        let errors = parse_recovering(&tokens).expect_err("a hard error");
+        assert_eq!(errors.len(), 3);
+        assert!(errors[1].meeting.is_some() && errors[2].meeting.is_none());
+    }
+
+    /// The grouping kept to go on checking: `and` tighter than `or`, glue
+    /// tighter than comparisons and logic, two glue operators left to right.
+    #[test]
+    fn a_recovered_meeting_groups_one_way() {
+        for (src, shape) in [
+            ("a and b or c and d", "(or (and a b) (and c d))"),
+            ("a or b and c", "(or a (and b c))"),
+            ("a !! b < c", "(< (!! a b) c)"),
+            ("a ?? b and c", "(and (?? a b) c)"),
+            ("a ?? b !! c !! d", "(!! (?? a b) (!! c d))"),
+            ("a << b >> c", "(>> (<< a b) c)"),
+        ] {
+            assert_eq!(sexpr(&expr_recovering(src).0), shape, "{src}");
+        }
+    }
+
+    /// The message shows both readings in the author's own text.
+    #[test]
+    fn a_meeting_message_shows_both_readings() {
+        for (src, needles) in [
+            (
+                "r.x > 1 and r.x < 5 or r.x == 0",
+                &[
+                    "`(r.x > 1 and r.x < 5) or r.x == 0`",
+                    "`r.x > 1 and (r.x < 5 or r.x == 0)`",
+                ][..],
+            ),
+            (
+                "r.y !! 0.0 > 1.0",
+                &["`(r.y !! 0.0) > 1.0`", "`r.y !! (0.0 > 1.0)`"],
+            ),
+            (
+                "a  ??\n   b and c",
+                &["`(a  ?? b) and c`", "`a  ?? (b and c)`"],
+            ),
+        ] {
+            let (_, errors) = expr_recovering(src);
+            let message = errors[0].message_in(src);
+            for needle in needles {
+                assert!(message.contains(needle), "{src}: {message}");
+            }
+        }
     }
 
     #[test]

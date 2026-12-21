@@ -10,8 +10,8 @@
 //! `docs/toolkit/03-book-highlighting.md`.
 
 use mensura_syntax::{
-    Exported, Field, Item, LetDecl, LetKind, NameSeg, NameTemplate, Program, ShapeArg, Span, Token,
-    TokenKind, TypeExpr, TypeKind, lex, parse_with_meta,
+    Exported, Field, Item, LetDecl, LetKind, NameSeg, NameTemplate, Program, Recovered, ShapeArg,
+    Span, Token, TokenKind, TypeExpr, TypeKind, in_meeting, lex, parse_recovering,
 };
 use mensura_types::resolve;
 
@@ -103,8 +103,16 @@ pub fn highlight(src: &str) -> Highlighted {
         builder.push(trivia.span, HighlightKind::Comment);
     }
 
-    match parse_with_meta(&lexed.tokens) {
-        Ok(parsed) => {
+    // An operator meeting does not stop the parse: it is reported, with
+    // the diagnostics checking finds elsewhere (docs/toolkit/10-diagnostics.md).
+    match parse_recovering(&lexed.tokens) {
+        Ok(Recovered {
+            parsed,
+            errors: parse_errors,
+        }) => {
+            for err in &parse_errors {
+                errors.push(check_error(err.span, err.message_in(src)));
+            }
             // AST tier.  The parser is the only place that knows an `Ident`
             // was a keyword, so keyword spans come from it; names, properties,
             // and enum members come from the AST.
@@ -120,6 +128,9 @@ pub fn highlight(src: &str) -> Highlighted {
             highlight_literals(&mut builder, &lexed.tokens);
             if let Err(resolve_errors) = resolve(&parsed.program) {
                 for err in resolve_errors {
+                    if in_meeting(&parse_errors, err.span) {
+                        continue;
+                    }
                     let mut e = check_error(err.span, err.message);
                     e.notes = err
                         .notes
@@ -130,11 +141,13 @@ pub fn highlight(src: &str) -> Highlighted {
                 }
             }
         }
-        Err(err) => {
+        Err(parse_errors) => {
             // Lex tier.  Without an AST, keywords, types, and properties can
             // not be classified; literals and operators still color.
             highlight_literals(&mut builder, &lexed.tokens);
-            errors.push(check_error(err.span, err.message));
+            for err in &parse_errors {
+                errors.push(check_error(err.span, err.message_in(src)));
+            }
         }
     }
 
@@ -495,6 +508,22 @@ mod tests {
         let ks: Vec<_> = result.spans.iter().map(|h| h.kind).collect();
         assert!(ks.contains(&HighlightKind::Comment));
         assert_eq!(result.errors.len(), 1);
+    }
+
+    /// An operator meeting is an error (so a book block with one fails),
+    /// and the rest still highlights from the AST.
+    #[test]
+    fn a_meeting_is_an_error_past_which_the_ast_highlights() {
+        let src = "view v { ps |> filter |_, r| r.a and r.b or r.c }";
+        let result = highlight(src);
+        // The meeting first, then checking's own (`ps` is undeclared).
+        assert_eq!(result.errors.len(), 2);
+        assert!(result.errors[0].message.contains("`(r.a and r.b) or r.c`"));
+        let functions = result
+            .spans
+            .iter()
+            .filter(|h| h.kind == HighlightKind::Function);
+        assert_eq!(functions.count(), 1);
     }
 
     #[test]

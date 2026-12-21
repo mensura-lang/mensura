@@ -677,7 +677,7 @@ GraphQL projection, and `mensura test` over language and endpoint tests.
   CI.  A college case study and a streaming fleet example are the running
   integration tests.
 - **Diagnostics** are a feature, not polish; the error model gets its own
-  toolkit design doc.
+  toolkit design doc, `docs/toolkit/10-diagnostics.md`.
 - **Benchmarks** against pandas/Polars/tidyverse on equivalent workloads, to
   feed the eventual paper.
 - **Decision log.**  ADRs under `docs/decisions/` for any non-obvious choice

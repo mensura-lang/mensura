@@ -34,7 +34,7 @@ use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
 use mensura_syntax::diagnostic::{self, line_col};
-use mensura_syntax::{Span, parse, tokenize};
+use mensura_syntax::{Span, in_meeting, parse_recovering, tokenize};
 use mensura_types::facts;
 
 #[derive(Parser)]
@@ -1278,15 +1278,23 @@ fn frontend(path: &Path, src: &str) -> Result<mensura_types::ResolvedProgram, ()
             return Err(());
         }
     };
-    let program = match parse(&tokens) {
-        Ok(program) => program,
-        Err(err) => {
-            report(path, src, &err.message, err.span);
+    // An operator meeting does not stop the parse: it is reported, with
+    // the diagnostics checking finds elsewhere, and the program is still
+    // refused (docs/toolkit/10-diagnostics.md).
+    let (program, parse_errors) = match parse_recovering(&tokens) {
+        Ok(recovered) => (recovered.parsed.program, recovered.errors),
+        Err(errors) => {
+            for err in &errors {
+                report(path, src, &err.message_in(src), err.span);
+            }
             return Err(());
         }
     };
-    mensura_types::resolve(&program).map_err(|errors| {
-        for err in &errors {
+    for err in &parse_errors {
+        report(path, src, &err.message_in(src), err.span);
+    }
+    let resolved = mensura_types::resolve(&program).map_err(|errors| {
+        for err in errors.iter().filter(|e| !in_meeting(&parse_errors, e.span)) {
             report(path, src, &err.message, err.span);
             for note in &err.notes {
                 eprintln!(
@@ -1295,7 +1303,12 @@ fn frontend(path: &Path, src: &str) -> Result<mensura_types::ResolvedProgram, ()
                 );
             }
         }
-    })
+    })?;
+    if parse_errors.is_empty() {
+        Ok(resolved)
+    } else {
+        Err(())
+    }
 }
 
 fn read_source(path: &Path) -> Option<String> {

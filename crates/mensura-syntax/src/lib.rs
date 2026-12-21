@@ -27,5 +27,8 @@ pub use expr::{
     flatten_app,
 };
 pub use lexer::{LexError, Lexed, is_identifier, is_reserved, lex, tokenize, tokenize_bundled};
-pub use parser::{ParseError, Parsed, parse, parse_expr, parse_with_meta};
+pub use parser::{
+    Meeting, ParseError, Parsed, Reading, Recovered, in_meeting, parse, parse_expr,
+    parse_recovering, parse_with_meta,
+};
 pub use token::{Span, Token, TokenKind, Trivia, TriviaKind};
