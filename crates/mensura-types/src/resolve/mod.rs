@@ -1155,6 +1155,34 @@ mod tests {
         }
     }
 
+    // Key moves on a flattened compound component are deferred (ADR 0032),
+    // whichever stage asks for them: `demote` and `promote` by name or by
+    // dotted component, and `group_by` (ADR 0084) through the move it
+    // derives, including a target that would drop the group's columns.
+    #[test]
+    fn compound_component_key_moves_are_deferred() {
+        let decls = "unit Machine { id: text }
+             unit Reading { machine: Machine  ts: int }
+             store machines { unit { Machine } }
+             store readings { unit { Reading } domain { machine: machines } attr { v: int } }";
+        let group: &[&str] = &["`machine` is a unit-reference group", "not yet supported"];
+        let component: &[&str] = &["`machine.id` is a component", "not yet supported"];
+        let cases: Vec<(String, &[&str])> = [
+            ("readings |> demote machine", group),
+            ("readings |> demote machine.id", component),
+            ("readings |> promote machine.id", component),
+            ("readings |> group_by machine", group),
+            ("readings |> group_by ts", group),
+            ("readings |> group_by ()", group),
+            ("readings |> group_by machine.id", component),
+        ]
+        .into_iter()
+        .map(|(body, needles)| (format!("{decls}\nview t {{ {body} }}"), needles))
+        .collect();
+        let cases: Vec<(&str, &[&str])> = cases.iter().map(|(s, n)| (s.as_str(), *n)).collect();
+        assert_rejections(&cases);
+    }
+
     #[test]
     fn declaration_rejections_name_their_rule() {
         assert_rejections(&[

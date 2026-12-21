@@ -87,11 +87,11 @@ pub(super) fn group_by_target<'a>(
             for arg in args {
                 match &arg.kind {
                     ExprKind::Name(name) => names.push((name.as_str(), arg.span)),
-                    _ => errs.push(te(
+                    _ => errs.push(not_a_column_name(
+                        arg,
                         "`group_by` takes column names, or `()` alone for the \
                          empty key; to group by a computed value, compute it as a \
                          column in a `flat_map` first, then group by that column",
-                        arg.span,
                     )),
                 }
             }
@@ -159,6 +159,37 @@ pub(super) fn group_message(name: &str) -> String {
     )
 }
 
+/// A key-move argument written as a dotted name (`machine.id`): the
+/// flattened column of a unit reference, whose moves are deferred with
+/// the group's (ADR 0032).  `None` for any other expression.
+pub(super) fn dotted_component(arg: &Expr) -> Option<String> {
+    match &arg.kind {
+        ExprKind::Name(name) => Some(name.to_string()),
+        ExprKind::Member(base, field) => {
+            dotted_component(base).map(|base| format!("{base}.{}", field.name))
+        }
+        _ => None,
+    }
+}
+
+/// The deferral for a dotted component, or the operation's own message
+/// for any other argument that is not a column name.
+pub(super) fn not_a_column_name(arg: &Expr, otherwise: &str) -> TypeError {
+    match &arg.kind {
+        ExprKind::Member(..) => match dotted_component(arg) {
+            Some(dotted) => te(
+                format!(
+                    "`{dotted}` is a component of a unit reference; key moves \
+                     on its components are not yet supported"
+                ),
+                arg.span,
+            ),
+            None => te(otherwise.to_string(), arg.span),
+        },
+        _ => te(otherwise.to_string(), arg.span),
+    }
+}
+
 fn quoted(cols: &[String]) -> String {
     let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
     names.join(", ")
@@ -200,7 +231,7 @@ pub(super) fn op_promote(
     let mut cols: Vec<(&str, Span)> = Vec::new();
     for arg in args {
         let ExprKind::Name(col) = &arg.kind else {
-            errs.push(te("`promote` expects column names", arg.span));
+            errs.push(not_a_column_name(arg, "`promote` expects column names"));
             continue;
         };
         cols.push((col, arg.span));
@@ -311,7 +342,7 @@ pub(super) fn op_demote(
     let mut to_drop: Vec<String> = Vec::new();
     for arg in args {
         let ExprKind::Name(col) = &arg.kind else {
-            errs.push(te("`demote` expects column names", arg.span));
+            errs.push(not_a_column_name(arg, "`demote` expects column names"));
             continue;
         };
         if !table.content.key.iter().any(|c| &c.name == col) {

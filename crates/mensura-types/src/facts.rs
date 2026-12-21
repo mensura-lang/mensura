@@ -1615,6 +1615,21 @@ mod tests {
                 "view kept\n  key       zone: text, bay: int\n  columns   amps: real, load: real",
             ),
             (cells, "view again\n  key       zone: text, bay: int"),
+            // `group_by` does not reorder: the kept key columns keep their
+            // source order whatever order the target lists them in, and
+            // promoted columns follow in the order written (ADR 0084).
+            (
+                "unit Slot { zone: text  bay: int  row: int }\n\
+                 store slots { unit { Slot }  attr { tag: text  code: int } }\n\
+                 view coarse { slots |> group_by bay zone }",
+                "view coarse\n  key       zone: text, bay: int\n",
+            ),
+            (
+                "unit Slot { zone: text  bay: int }\n\
+                 store slots { unit { Slot }  attr { tag: text  code: int } }\n\
+                 view finer { slots |> group_by bay zone tag code }",
+                "view finer\n  key       zone: text, bay: int, tag: text, code: int\n",
+            ),
             ("", "store readings"),
             ("", "key       machine_id: text, taken_at: instant"),
             ("", "columns   status: text, temperature: real?"),
