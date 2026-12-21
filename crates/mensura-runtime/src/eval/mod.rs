@@ -2900,6 +2900,43 @@ mod tests {
         );
     }
 
+    /// Every statistic over an `int` column (`n`) equals, bit for bit, the
+    /// same statistic over the `real` column holding the same values (`x`):
+    /// each `int` is read as `cast[real]` reads it.
+    #[test]
+    fn stats_over_an_int_bag_equal_stats_over_its_reals() {
+        for stat in [
+            "stats.mean {}",
+            "stats.var_pop {}",
+            "stats.var_samp {}",
+            "stats.std_pop {}",
+            "stats.std_samp {}",
+            "stats.cov_pop (|r| {}) (|r| r.x) b",
+            "stats.cov_samp (|r| r.x) (|r| {}) b",
+            "stats.corr (|r| {}) (|r| r.x) b",
+            "stats.skew_pop {}",
+            "stats.skew_samp {}",
+            "stats.kurt_pop {}",
+            "stats.kurt_samp {}",
+            "stats.median {}",
+            "stats.quantile 0.25 {}",
+            "stats.quantile 0.9 {}",
+            "stats.quantile_w 0.9 (|r| {}) (|r| r.n) b",
+        ] {
+            let (over_int, over_real) = if stat.contains("|r|") {
+                (stat.replace("{}", "r.n"), stat.replace("{}", "r.x"))
+            } else {
+                (stat.replace("{}", "b.n"), stat.replace("{}", "b.x"))
+            };
+            let (got, want) = (statistic(&over_int), statistic(&over_real));
+            assert_eq!(got.len(), want.len(), "`{over_int}`");
+            for ((g, v), (wg, w)) in got.iter().zip(&want) {
+                assert_eq!(g, wg, "`{over_int}`");
+                assert_eq!(v.to_bits(), w.to_bits(), "`{over_int}` at `{g}`");
+            }
+        }
+    }
+
     #[test]
     fn an_int_read_as_real_evaluates_as_real() {
         // ADR 0074: wherever the checker reads an `int` as `real`, the

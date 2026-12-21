@@ -165,6 +165,40 @@ impl Sources {
         self.bound.get(name)
     }
 
+    /// Why a stage head the program binds (a top-level `let`, or an
+    /// imported module) is not a stage: a stage is a built-in table
+    /// operation, and a binding is a value.
+    fn binding_not_stage(&self, name: &str) -> Option<String> {
+        if let Some(value) = self.consts.get(name) {
+            let what = if matches!(value, crate::consts::ConstValue::Closure(_)) {
+                "a function the program defines"
+            } else {
+                "a value the program defines"
+            };
+            return Some(not_a_stage(name, what, Some(value)));
+        }
+        if self.modules.contains_key(name) {
+            return Some(not_a_stage(name, "a module", None));
+        }
+        None
+    }
+
+    /// The same for a stage head `m.x` naming a member of an imported
+    /// module, as in `|> series.lag`.
+    fn member_not_stage(&self, head: &Expr) -> Option<String> {
+        let ExprKind::Member(base, member) = &head.kind else {
+            return None;
+        };
+        let ExprKind::Name(module) = &base.kind else {
+            return None;
+        };
+        let env = self.modules.get(module.as_str())?;
+        let name = format!("{module}.{}", member.name);
+        let value = env.values.get(&member.name);
+        let what = format!("a member of the module `{module}`");
+        Some(not_a_stage(&name, &what, value))
+    }
+
     fn origin(&self, name: &str) -> Option<&[usize]> {
         self.origins.get(name).map(Vec::as_slice)
     }
@@ -404,7 +438,10 @@ fn apply_application(
     let (head, mut args) = flatten_app(op_expr);
     let ExprKind::Name(op) = &head.kind else {
         let mut errs = piped.map(|p| p.errs).unwrap_or_default();
-        errs.extend(error("expected a pipeline operation", op_expr.span));
+        let message = sources
+            .member_not_stage(head)
+            .unwrap_or_else(|| "expected a pipeline operation".to_string());
+        errs.extend(error(message, op_expr.span));
         return Checked::failed(errs);
     };
     let input = match piped {
@@ -487,6 +524,22 @@ fn apply_application(
 
 /// Dispatch a resolved pipeline operation to its handler.  Shared by the pipe
 /// and bare-application forms via [`apply_application`].
+/// The diagnostic for a stage head that names a binding: what the name
+/// is, that only built-in operations are stages, and where a function of
+/// the program can be used instead.
+fn not_a_stage(name: &str, what: &str, value: Option<&crate::consts::ConstValue>) -> String {
+    let instead = if matches!(value, Some(crate::consts::ConstValue::Closure(_))) {
+        "; apply it to values in the expressions inside a stage, such as a \
+         `flat_map` row or a `map_bags` bag"
+    } else {
+        "; use it in the expressions inside a stage"
+    };
+    format!(
+        "`{name}` is {what}, not a table operation: a pipeline stage is one of the \
+         built-in operations (`flat_map`, `filter`, `map_bags`, `lookup`, ...){instead}"
+    )
+}
+
 fn dispatch_op(
     sources: &Sources,
     op: &str,
@@ -540,7 +593,21 @@ fn dispatch_op(
                 "last",
                 "dense",
             ];
-            let hint = suffix(other, OPS.iter().map(|s| s.to_string()));
+            // A name the program binds is a value, never a stage: say so
+            // before guessing at a built-in it might have meant.
+            if let Some(message) = sources.binding_not_stage(other) {
+                return Err(error(message, span));
+            }
+            // A name from SQL or a dataframe library points at the lookups,
+            // which attach a table by its own key (issue #243).
+            let hint = if matches!(other, "join" | "merge" | "left_join") {
+                "; to attach columns from a table by its key, use `lookup` \
+                 (a row with no match gets missing values) or `lookup_total` \
+                 (every row must match)"
+                    .to_string()
+            } else {
+                suffix(other, OPS.iter().map(|s| s.to_string()))
+            };
             Err(error(
                 format!("unsupported operation `{other}`{hint}"),
                 span,
@@ -3151,6 +3218,46 @@ mod tests {
                 "`{bare}` vs `{piped}`"
             );
         }
+    }
+
+    #[test]
+    fn a_dataframe_join_name_points_at_lookup() {
+        let s = sample_sources();
+        for (src, needle) in [
+            ("readings |> join machines", "use `lookup`"),
+            ("readings |> join machines", "`lookup_total`"),
+            ("readings |> merge machines", "use `lookup`"),
+            ("readings |> left_join machines", "use `lookup`"),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+    }
+
+    // A stage is a built-in operation; a name the program binds (a `let`,
+    // a module, a module's member) is a value, whatever it is called.
+    #[test]
+    fn a_bound_name_is_not_a_stage() {
+        let modules = modules_map(&["series"]);
+        let lag = modules["series"].values["lag"].clone();
+        let consts = BTreeMap::from([
+            ("join".to_string(), lag),
+            ("limit".to_string(), crate::consts::ConstValue::Int(5)),
+        ]);
+        let s = sample_sources().with_consts(consts, modules);
+        for (src, needle) in [
+            (
+                "readings |> join machines",
+                "a function the program defines",
+            ),
+            ("readings |> limit", "a value the program defines"),
+            ("readings |> series", "is a module"),
+            ("readings |> series.lag", "a member of the module `series`"),
+            ("readings |> join machines", "not a table operation"),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+        // Without a binding, the dataframe name still points at the lookups.
+        assert_rejects(&s, "readings |> merge machines", "use `lookup`");
     }
 
     #[test]

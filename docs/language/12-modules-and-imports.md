@@ -189,7 +189,10 @@ test pins that.  The order statistics (`median`, `quantile`, and
 `quantile_w`, the quantile of counted observations) fold over
 `map_ranked`, so they sort once rather than compare every pair, and so
 does `mode`, the smallest of the most frequent values, which takes a bag
-of any orderable domain.  `stats` adds no primitive and no combiner.  The module
+of any orderable domain.  Every other statistic takes a bag of `int`,
+`real`, or a quantity, reads an `int` as `real` as `/` does
+(`docs/decisions/0074-safe-int-to-real.md`), and returns a `real`.
+`stats` adds no primitive and no combiner.  The module
 source (`crates/mensura-types/stdlib/stats.mensura`) is the reference for
 its members and their conventions; `09-typing-reference.md` section 5.4
 gives the typing rules every member inherits.

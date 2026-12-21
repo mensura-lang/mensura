@@ -9,7 +9,7 @@ live in the bundled `stats` module, so a program that uses them says
 {{#include ../examples/view-statistics.mensura}}
 ```
 
-Each statistic takes a bag of `real` values as its last argument, usually a
+Each statistic takes a bag of numbers as its last argument, usually a
 column of the bag of rows (`b.temperature`), so it also reads well at the
 end of a pipe: `b.temperature |> stats.mean`.  The two-column statistics,
 `stats.corr` and the covariances, take one function per column and the bag
@@ -152,10 +152,15 @@ A statistic never skips a missing value silently.  Over an optional column
 it is an error, and the program says what a missing value should count as
 before reducing, for example
 `stats.mean (map (|v| v ?? 0.0) b.temperature)`, or drops the rows that
-have no value, [below](#over-the-present-values-only).  An `int` column works
-as it is with `stats.mean` and `stats.median`, whose division reads it as
-`real`: `stats.mean b.cycles`.  The other statistics take it converted:
-`stats.var_samp (map (|c| cast[real] c) b.cycles)`.
+have no value, [below](#over-the-present-values-only).
+
+An `int` column works as it is with every statistic: `stats.mean b.cycles`,
+`stats.var_samp b.cycles`, `stats.quantile 0.9 b.cycles`.  Each value is
+read as a `real`, exactly as `cast[real]` reads it, and the result is a
+`real` too, the same number the statistic gives over that column
+converted.  The median of `1 2 3 4` is `2.5`, and a quantile between two
+counts interpolates between them.  `stats.mode` is the exception: its
+answer is one of the values, so the mode of an `int` column is an `int`.
 
 ## Over the present values only
 

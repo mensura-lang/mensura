@@ -3,9 +3,10 @@
 // in the name (`_pop` divides by `n`, `_samp` by `n - 1`), never a default.
 // A dimensioned column keeps its dimension: the mean and deviation of a
 // length are lengths, its variance an area, and a correlation is
-// dimensionless whatever its two columns are.  An `int` column is converted
-// first, since `/` is `real`-only.  A statistic undefined on too few
-// values is `real!`, and `!! missing` stores it as absent.
+// dimensionless whatever its two columns are.  An `int` column is taken as
+// it is, read as `real`, and every statistic of it is a `real`.  A
+// statistic undefined on too few values is `real!`, and `!! missing`
+// stores it as absent.
 import si
 import stats
 
@@ -39,5 +40,13 @@ view summary {
          .median = stats.median b.vibration,
          .q1 = stats.quantile 0.25 b.temperature,
          .q3 = b.temperature |> stats.quantile 0.75,
-         .mean_cycles = stats.mean (map (|c| cast[real] c) b.cycles))
+         .mean_cycles = stats.mean (map (|c| cast[real] c) b.cycles),
+         .var_cycles = stats.var_pop b.cycles,
+         .sd_cycles = stats.std_samp b.cycles !! missing,
+         .r_cycles = stats.corr (|r| r.cycles) (|r| r.temperature) b !! missing,
+         .skew_cycles = stats.skew_pop b.cycles !! missing,
+         .kurt_cycles = stats.kurt_samp b.cycles !! missing,
+         .median_cycles = stats.median b.cycles,
+         .p90_cycles = stats.quantile 0.9 b.cycles,
+         .wq_cycles = stats.quantile_w 0.5 (|r| r.cycles) (|r| r.cycles) b !! missing)
 }
