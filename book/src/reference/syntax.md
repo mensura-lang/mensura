@@ -103,8 +103,8 @@ The stages:
 - `promote column ...`: move columns into the key.
 - `demote column ...`: move columns out of the key.
 - `group_by column ...`: make the named columns the key, moving the
-  others out or the named attributes in; `group_by ()` gives the empty
-  key.
+  other key columns out and the named attributes in; `group_by ()` gives
+  the empty key.
 - `lookup table |k, r| key_record`: read another table at a key.
 - `lookup_total table |k, r| key_record`: the same, where every row must
   find one.

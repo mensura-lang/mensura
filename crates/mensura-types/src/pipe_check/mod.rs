@@ -685,14 +685,15 @@ fn group_by(
         .collect();
     let names: Vec<&str> = target.iter().map(|(n, _)| *n).collect();
     let key_refs: Vec<&str> = key.iter().map(String::as_str).collect();
-    let (inner, moved) = match group_by_move(&key_refs, &attrs, &names) {
-        Ok(KeyMove::Demote(cols)) => ("demote", cols),
-        Ok(KeyMove::Promote(cols)) => ("promote", cols),
+    let moves: Vec<(&str, Vec<String>)> = match group_by_move(&key_refs, &attrs, &names) {
+        Ok(KeyMove::Demote(cols)) => vec![("demote", cols)],
+        Ok(KeyMove::Promote(cols)) => vec![("promote", cols)],
+        Ok(KeyMove::Both { demote, promote }) => vec![("demote", demote), ("promote", promote)],
         Err(e) => return Err(vec![group_by_error(table, &target, e, span)]),
     };
     // A flattened compound component moves only with its group, which
     // the key moves defer (ADR 0032).
-    if let Some(col) = moved.iter().find(|c| c.contains('.')) {
+    if let Some(col) = moves.iter().flat_map(|(_, m)| m).find(|c| c.contains('.')) {
         let group = col.split('.').next().unwrap_or(col);
         return Err(error(group_message(group), span));
     }
@@ -704,15 +705,21 @@ fn group_by(
             .find(|(n, _)| *n == col)
             .map_or(span, |(_, s)| *s)
     };
-    let exprs: Vec<Expr> = moved
-        .iter()
-        .map(|c| Expr {
-            kind: ExprKind::Name(c.clone()),
-            span: at(c),
-        })
-        .collect();
-    let refs: Vec<&Expr> = exprs.iter().collect();
-    dispatch_op(sources, inner, &refs, input, span)
+    // A mixed target is the demote, then the promote, each checked as
+    // its own stage would be.
+    let mut out = input;
+    for (inner, moved) in &moves {
+        let exprs: Vec<Expr> = moved
+            .iter()
+            .map(|c| Expr {
+                kind: ExprKind::Name(c.clone()),
+                span: at(c),
+            })
+            .collect();
+        let refs: Vec<&Expr> = exprs.iter().collect();
+        out = dispatch_op(sources, inner, &refs, out, span)?;
+    }
+    Ok(out)
 }
 
 /// The identity of a `split` site: its stage's source position, which
@@ -1305,10 +1312,6 @@ mod tests {
             (
                 "readings |> group_by (ts + 1)",
                 "compute it as a column in a `flat_map`",
-            ),
-            (
-                "readings |> promote machine |> group_by machine flag",
-                "write two stages",
             ),
             // The derived stage's own rules and diagnostics apply.
             ("readings |> group_by ts note", "to be total"),

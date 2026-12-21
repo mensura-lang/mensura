@@ -15,6 +15,12 @@ use super::{PipeTy, error, expect_table, is_group_prefix, te};
 pub enum KeyMove {
     Demote(Vec<String>),
     Promote(Vec<String>),
+    /// A mixed target: the key columns it leaves out are demoted, then
+    /// the attributes it names are promoted.
+    Both {
+        demote: Vec<String>,
+        promote: Vec<String>,
+    },
 }
 
 /// Why a `group_by` target names no single key move.
@@ -63,7 +69,10 @@ pub fn group_by_move(
         (true, true) => Err(GroupByError::Unchanged),
         (false, true) => Ok(KeyMove::Demote(dropped)),
         (true, false) => Ok(KeyMove::Promote(added)),
-        (false, false) => Err(GroupByError::Mixed { dropped, added }),
+        (false, false) => Ok(KeyMove::Both {
+            demote: dropped,
+            promote: added,
+        }),
     }
 }
 

@@ -23,25 +23,33 @@ pub(super) fn eval_group_by(table: SourceTable, args: &[&Expr]) -> Result<Source
     }
     let key: Vec<&str> = table.key.iter().map(|c| c.name.as_str()).collect();
     let attrs: Vec<&str> = table.attrs.iter().map(|c| c.name.as_str()).collect();
-    let (demote, moved) = match group_by_move(&key, &attrs, &target) {
-        Ok(KeyMove::Demote(cols)) => (true, cols),
-        Ok(KeyMove::Promote(cols)) => (false, cols),
-        Err(_) => return internal("`group_by` with no single key move"),
+    let (demote, promote) = match group_by_move(&key, &attrs, &target) {
+        Ok(KeyMove::Demote(cols)) => (cols, Vec::new()),
+        Ok(KeyMove::Promote(cols)) => (Vec::new(), cols),
+        Ok(KeyMove::Both { demote, promote }) => (demote, promote),
+        Err(_) => return internal("`group_by` with no key move"),
     };
     // The runtime reads only the names; the span is never reported.
-    let exprs: Vec<Expr> = moved
-        .into_iter()
-        .map(|c| Expr {
-            kind: ExprKind::Name(c),
-            span: Span::new(0, 0),
-        })
-        .collect();
-    let refs: Vec<&Expr> = exprs.iter().collect();
-    if demote {
-        eval_demote(table, &refs)
-    } else {
-        eval_promote(table, &refs)
+    let names = |cols: Vec<String>| -> Vec<Expr> {
+        cols.into_iter()
+            .map(|c| Expr {
+                kind: ExprKind::Name(c),
+                span: Span::new(0, 0),
+            })
+            .collect()
+    };
+    let mut table = table;
+    if !demote.is_empty() {
+        let exprs = names(demote);
+        let refs: Vec<&Expr> = exprs.iter().collect();
+        table = eval_demote(table, &refs)?;
     }
+    if !promote.is_empty() {
+        let exprs = names(promote);
+        let refs: Vec<&Expr> = exprs.iter().collect();
+        table = eval_promote(table, &refs)?;
+    }
+    Ok(table)
 }
 
 /// `promote cols` (section 6.3): promote the named attribute columns into
