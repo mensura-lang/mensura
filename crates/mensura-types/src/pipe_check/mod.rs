@@ -282,6 +282,20 @@ fn sync_functional(output: PipeTy) -> PipeTy {
     }
 }
 
+fn clear_complete_at(output: PipeTy) -> PipeTy {
+    match output {
+        PipeTy::Table(mut t) => {
+            t.qualifiers.complete_at.clear();
+            PipeTy::Table(t)
+        }
+        PipeTy::Pair(mut a, mut b) => {
+            a.qualifiers.complete_at.clear();
+            b.qualifiers.complete_at.clear();
+            PipeTy::Pair(a, b)
+        }
+    }
+}
+
 fn expect_table(pipe: PipeTy, span: Span) -> Result<TableType, Vec<TypeError>> {
     match pipe {
         PipeTy::Table(table) => Ok(table),
@@ -397,6 +411,18 @@ fn dispatch_op(
         // the subsequent `demote` re-derive its cardinality).
         "dense" => result,
         _ => sync_functional(result),
+    };
+    // Completeness at a coarser key (ADR 0083) survives only the stages a
+    // lemma backs: the key moves, `assume`, and the key-preserving strict
+    // fiber maps (`Mensura.demote_fiberMap_fiberCompleteWrt`): the reducers
+    // `map_bags` and `last`, and the row-wise `flat_map`, `filter`,
+    // `closed`, and the lookups (which apply their own right-side
+    // condition).  Every other stage keeps what its own rules derive at its
+    // output key.
+    let result = match op {
+        "promote" | "demote" | "assume" | "map_bags" | "last" | "flat_map" | "filter"
+        | "closed" | "lookup" | "lookup_total" => result,
+        _ => clear_complete_at(result),
     };
     // The two grid facts of ADR 0038 each have one producer and one
     // consumer, one stage apart, so they are cleared centrally rather than
@@ -2066,6 +2092,67 @@ mod tests {
         )
         .expect_err("incomplete bag");
         assert!(errs[0].message.contains("reducing `map_bags`"), "{errs:?}");
+    }
+
+    /// A fact at a coarser key survives a `promote`, a reducer, and the
+    /// `demote` back to it (ADR 0083); these are the ways it does not.
+    #[test]
+    fn coarse_completeness_rejections_name_their_rule() {
+        let s = sample_sources();
+        let by_machine = "readings |> promote machine |> demote ts";
+        // A bag keyed by machine that nothing claims whole.
+        let partial = table_of(
+            pipe_ty(
+                &s,
+                &format!("{by_machine} |> flat_map |_, r| (.temp = r.temperature)"),
+            )
+            .expect("a bag"),
+        );
+        let s = s.with("partial", partial);
+        for (src, needle) in [
+            // Claimed at the finer key only: a whole `(machine, flag)`
+            // group may be absent, and the `demote` merges the gap in.
+            (
+                format!(
+                    "{by_machine} |> promote flag |> assume {{ complete }} \
+                     |> map_bags |_, b| (.n = #b) |> demote flag \
+                     |> map_bags |_, b| (.m = #b)"
+                ),
+                "needs completeness",
+            ),
+            // A lookup into a bag nothing claims whole changes how many rows
+            // each row becomes, so it clears the coarse fact.
+            (
+                format!(
+                    "{by_machine} |> assume {{ complete }} |> promote flag \
+                     |> map_bags |_, b| (.n = #b) \
+                     |> lookup partial |k, _| (.machine = k.machine) \
+                     |> demote flag |> map_bags |_, b| (.m = #b)"
+                ),
+                "needs completeness",
+            ),
+            // A stage with no lemma behind it clears the coarse fact:
+            // `union` merges two tables' groups.
+            (
+                format!(
+                    "{by_machine} |> assume {{ complete }} |> promote flag \
+                     |> split |k| k.flag |> union \
+                     |> demote flag |> map_bags |_, b| (.m = #b)"
+                ),
+                "needs completeness",
+            ),
+            // Demoting a column of the recorded key drops the fact.
+            (
+                format!(
+                    "{by_machine} |> assume {{ complete }} |> promote flag \
+                     |> map_bags |_, b| (.n = #b) |> demote machine \
+                     |> map_bags |_, b| (.m = #b)"
+                ),
+                "needs completeness",
+            ),
+        ] {
+            assert_rejects(&s, &src, needle);
+        }
     }
 
     fn registry_readings(cardinality: Cardinality) -> TableType {

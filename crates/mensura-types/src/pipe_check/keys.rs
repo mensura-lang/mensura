@@ -52,6 +52,9 @@ pub(super) fn op_promote(
     if !errs.is_empty() {
         return Err(errs);
     }
+    // A fact at the key being refined survives as a fact at that coarser
+    // key (ADR 0083, `Mensura.promote_keeps_coarse`).
+    table.record_complete_key();
     for (col, span) in &cols {
         if let Err(e) = promote_to_key(&mut table, col, *span) {
             errs.push(e);
@@ -70,6 +73,7 @@ pub(super) fn op_promote(
     if table.qualifiers.cardinality == Cardinality::Singletons {
         table.qualifiers.completeness = Completeness::Complete;
     }
+    table.derive_complete_at();
     Ok(PipeTy::Table(table))
 }
 
@@ -234,6 +238,10 @@ pub(super) fn op_demote(
         Cardinality::Bag if rectangular => Completeness::Complete,
         Cardinality::Bag => Completeness::Incomplete,
     };
+    // A fact recorded at a key the new key contains survives the
+    // coarsening and makes the result `Complete` (ADR 0083): the rows are
+    // unchanged, and grouping them by that set still gives whole bags.
+    table.derive_complete_at();
     table.qualifiers.lineage = Lineage::dropped();
     // `exhaustive` is forfeited: ADR 0020 section 2 sketches the retained-axis
     // carry (a union of full fibers is full), but the key-changing propagation

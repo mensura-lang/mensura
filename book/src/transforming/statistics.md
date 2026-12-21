@@ -105,9 +105,12 @@ of the value in the order:
 {{#include ../examples/mode-by-count.mensura}}
 ```
 
-The second `assume { complete }` is true by construction, since every
-count came from a whole machine, but moving `status` back out of the key
-loses the fact, so it is stated again.
+The `assume { complete }` sits before `promote status`, so it claims that
+each machine's readings are all here.  That claim survives the count and
+the `demote status` back to the machine, so `last` needs no second one.
+Written after the `promote`, it would claim less: that each machine's
+readings *of each status* are whole, which allows a status whose readings
+were all lost, and `last` would then need its own claim.
 
 ## Counted observations
 

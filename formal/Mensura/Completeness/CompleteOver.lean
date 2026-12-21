@@ -40,6 +40,8 @@ module
 
 public import Mensura.Core.Ops
 public import Mensura.Reshape
+public import Mensura.Laws
+public import Mensura.Completeness.FiberMap
 
 @[expose] public section
 
@@ -160,5 +162,146 @@ sits after it; the clearing is conservative and needs no lemma
 (ADR 0021).  Mechanizing this witness as `demote_not_fiberCompleteWrt`
 is recorded in ADR 0035 as the slice's open formal item, alongside the
 `promote` preservation row. -/
+
+/-! ### A fact at a coarser key (ADR 0083)
+
+A table keyed by `K × D` is *complete at `K`* when its coarsening to `K`
+is fiber complete: `FiberCompleteWrt (demote R) (demote T)`.  This is the
+fact `assume { complete }` states at key `K`, read after a `promote` has
+refined the key to `K × D`.  The three results below are what let the
+checker carry it through a `promote`, a reducer at the finer key, and the
+`demote` back, so that a round trip regrouping the same rows needs one
+establishment step, not two.
+
+The fact at the finer key alone is not enough: it permits a whole
+`(k, d)` group to be absent, and the `demote` back merges that absence
+into `k`'s bag (the fiber-gap witness above).  The coarse fact rules it
+out, because a coarse bag that is whole holds every fine group of its
+key. -/
+
+variable {H' : Type _} {σ' : H' → Type}
+
+/-- A present fine key makes its coarse key present. -/
+theorem demote_present_of_present {T : Table (K × D) H σ} {k : K} {d : D}
+    (h : T.Present (k, d)) : (demote T).Present k := by
+  simp only [Table.Present, demote] at h ⊢
+  rw [Ne, Finset.sum_eq_zero_iff]
+  intro hall
+  exact h (Multiset.map_eq_zero.mp (hall d (Finset.mem_univ d)))
+
+variable [DecidableEq D]
+
+/-- Equal coarse bags have equal fine bags: `promote` recovers each fine
+bag from the coarse one (`promote_demote`). -/
+theorem rows_eq_of_demote_rows_eq {R T : Table (K × D) H σ} {k : K}
+    (h : (demote T).rows k = (demote R).rows k) (d : D) :
+    T.rows (k, d) = R.rows (k, d) := by
+  have hT : (promote (demote T)).rows (k, d) = T.rows (k, d) := by
+    rw [promote_demote]
+  have hR : (promote (demote R)).rows (k, d) = R.rows (k, d) := by
+    rw [promote_demote]
+  rw [← hT, ← hR]
+  simp only [promote, h]
+
+/-- **A coarse fact gives the fact at the current key.**  Completeness at
+`K` implies completeness at the finer `K × D`: a present fine key lies in
+a present coarse key, whose whole bag holds the whole fine bag.  With
+`promote_keeps_coarse` this is the `promote` preservation row that ADR
+0035 recorded as open, and it is what lets the checker read a coarse fact
+as `Complete` at any key that contains it. -/
+theorem fiberCompleteWrt_of_demote {R T : Table (K × D) H σ}
+    (h : FiberCompleteWrt (demote R) (demote T)) : FiberCompleteWrt R T := by
+  rintro ⟨k, d⟩ hk
+  exact rows_eq_of_demote_rows_eq (h k (demote_present_of_present hk)) d
+
+/-- **`promote` keeps a fact at the key it refines.**  A table complete at
+its current key `K`, promoted by a total column, is complete at `K`: the
+coarsening of the promoted table is the table itself (`demote_promote`).
+The totality hypotheses are the pair's inverse-domain side condition,
+which the checker enforces at `promote`. -/
+theorem promote_keeps_coarse
+    {R T : Table K (H ⊕ Unit) (Sum.elim σ (fun _ => D))}
+    (hR : ∀ k, ∀ f ∈ R.rows k, f (Sum.inr ()) ≠ none)
+    (hT : ∀ k, ∀ f ∈ T.rows k, f (Sum.inr ()) ≠ none)
+    (h : FiberCompleteWrt R T) :
+    FiberCompleteWrt (demote (promote R)) (demote (promote T)) := by
+  rwa [demote_promote hR, demote_promote hT]
+
+/-- **`promote` preserves completeness** (the ADR 0035 open row): a table
+complete at its key and promoted by a total column is complete at the
+refined key. -/
+theorem promote_fiberCompleteWrt
+    {R T : Table K (H ⊕ Unit) (Sum.elim σ (fun _ => D))}
+    (hR : ∀ k, ∀ f ∈ R.rows k, f (Sum.inr ()) ≠ none)
+    (hT : ∀ k, ∀ f ∈ T.rows k, f (Sum.inr ()) ≠ none)
+    (h : FiberCompleteWrt R T) :
+    FiberCompleteWrt (promote R) (promote T) :=
+  fiberCompleteWrt_of_demote (promote_keeps_coarse hR hT h)
+
+/-- **A strict fiber map at the finer key keeps a coarse fact.**  If `T`
+is complete at `K`, then so is `fiberMap Φ T` against the population
+`fiberMap Φ R`, for any strict `Φ` (one that emits nothing for an empty
+bag).  A reducing `map_bags` is such a map, so its output, demoted back to
+`K`, is fiber complete: the reducer ran over whole fine bags, and no fine
+group of a present coarse key was absent.
+
+Strictness is needed: a present output key must come from a present
+input key, or the coarse fact says nothing about it. -/
+theorem demote_fiberMap_fiberCompleteWrt {R T : Table (K × D) H σ}
+    {Φ : K × D → Multiset (Row H σ) → Multiset (Row H' σ')} (hΦ : Strict Φ)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (fiberMap Φ R)) (demote (fiberMap Φ T)) := by
+  intro k hk
+  have hpres : (demote T).Present k := by
+    simp only [Table.Present, demote, fiberMap] at hk
+    rw [Ne, Finset.sum_eq_zero_iff] at hk
+    push Not at hk
+    obtain ⟨d, _, hd⟩ := hk
+    refine demote_present_of_present (d := d) (fun h0 => hd ?_)
+    rw [h0, hΦ, Multiset.map_zero]
+  have hfib := h k hpres
+  simp only [demote, fiberMap]
+  refine Finset.sum_congr rfl (fun d _ => ?_)
+  rw [rows_eq_of_demote_rows_eq hfib d]
+
+/-- **A row-wise stage keeps a coarse fact.**  Every `flatMap` is a strict
+fiber map (the bind of an empty bag is empty), so the row-wise stages,
+`filter`, `flat_map`, `lookup`, and `lookup_total`, keep completeness at a
+coarser key exactly as a reducer does. -/
+theorem demote_flatMap_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (φ : K × D → Row H σ → Multiset (Row H' σ'))
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (flatMap φ R)) (demote (flatMap φ T)) := by
+  rw [flatMap_eq_fiberMap]
+  exact demote_fiberMap_fiberCompleteWrt
+    (Φ := fun k m => m.bind (φ k)) (fun _ => Multiset.zero_bind _) h
+
+/-- `filter` keeps a coarse fact. -/
+theorem demote_filter_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (p : K × D → Row H σ → Bool)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (filter p R)) (demote (filter p T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+section Lookup
+
+variable {U G : Type _} {τ : G → Type}
+
+/-- `lookup` keeps a coarse fact. -/
+theorem demote_lookup_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (key : K × D → U) (right : Table U G τ)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (lookup key right R)) (demote (lookup key right T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+/-- `lookup_total` keeps a coarse fact. -/
+theorem demote_lookupTotal_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (key : K × D → U) (right : Table U G τ)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (lookupTotal key right R))
+      (demote (lookupTotal key right T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+end Lookup
 
 end Mensura

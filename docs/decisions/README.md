@@ -46,7 +46,7 @@ both rows.
 | 0032 | Compound keys flatten to dotted columns | Accepted |
 | 0033 | `registry`: append-only, complete by mechanism | Accepted; amended by 0035 |
 | 0034 | Typed ingestion API and `mensura ingest` | Accepted; integer-spelled reals per 0057 |
-| 0035 | A coarsening `demote` clears completeness | Accepted |
+| 0035 | A coarsening `demote` clears completeness | Accepted; amended by 0083 |
 | 0036 | `instant`, civil versus absolute, torsor arithmetic | Accepted; amended by 0073 |
 | 0037 | `window`, `lateness`, `closed` | Accepted; amended by 0041, 0044 |
 | 0038 | `dense` completes the window grid | Accepted; amended by 0049 |
@@ -94,3 +94,4 @@ both rows.
 | 0080 | `bag.first_by` and `bag.last_by` name `fold_by` at either tack | Accepted; amends 0069 |
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
 | 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Accepted; amends 0015 |
+| 0083 | Completeness at a coarser key survives a refine, reduce, coarsen round trip | Accepted; amends 0035 |

@@ -278,6 +278,14 @@ pub type Reductions = BTreeMap<String, BinOp>;
 /// the per-op transport table is mechanized).
 pub type Functional = BTreeSet<BTreeSet<String>>;
 
+/// Key column sets strictly coarser than the current key at which the table
+/// is known complete (ADR 0083): grouping its rows by such a set gives
+/// whole bags.  The fact at the current key itself is [`Completeness`];
+/// `promote` records it here before refining the key, so a reducer at the
+/// finer key and a `demote` back can recover it.  A set the current key
+/// contains makes the table `Complete` (`Mensura.fiberCompleteWrt_of_demote`).
+pub type CompleteAt = BTreeSet<BTreeSet<String>>;
+
 /// A type-level structural column: a name and its domain. This is `C`-side
 /// structure only; totality lives in the column-scoped [`Totality`] qualifier,
 /// not here.
@@ -324,6 +332,8 @@ pub struct Qualifiers {
     pub cardinality: Cardinality,
     pub totality: Totality,
     pub completeness: Completeness,
+    /// Completeness at coarser keys (ADR 0083); see [`CompleteAt`].
+    pub complete_at: CompleteAt,
     /// The second grade of the completeness entry (ADR 0020); see
     /// [`Exhaustive`].
     pub exhaustive: Exhaustive,
@@ -514,6 +524,7 @@ impl TableType {
                 cardinality: schema.cardinality,
                 totality,
                 completeness,
+                complete_at: CompleteAt::new(),
                 exhaustive: Exhaustive::new(),
                 functional: Functional::new(),
                 arranged: Arranged::Unclaimed,
@@ -566,6 +577,33 @@ impl TableType {
         } else {
             Cardinality::Bag
         };
+    }
+
+    /// Record the current key as a coarse completeness fact (ADR 0083),
+    /// when the table is complete at it.  Called by `promote` before it
+    /// refines the key, which keeps the fact (`Mensura.promote_keeps_coarse`).
+    pub fn record_complete_key(&mut self) {
+        if self.qualifiers.completeness == Completeness::Complete {
+            let key = self.key_names();
+            self.qualifiers.complete_at.insert(key);
+        }
+    }
+
+    /// Re-read the coarse completeness facts against the current key
+    /// (ADR 0083): a set the key no longer contains is dropped, a set it
+    /// contains makes the table `Complete`
+    /// (`Mensura.fiberCompleteWrt_of_demote`), and the key itself is held
+    /// by [`Completeness`] alone, so a round trip restores the qualifiers
+    /// exactly.
+    pub fn derive_complete_at(&mut self) {
+        let key = self.key_names();
+        self.qualifiers
+            .complete_at
+            .retain(|set| set.is_subset(&key));
+        if !self.qualifiers.complete_at.is_empty() {
+            self.qualifiers.completeness = Completeness::Complete;
+        }
+        self.qualifiers.complete_at.remove(&key);
     }
 
     /// Reset the gradings to match the scalar cardinality (ADR 0024): the

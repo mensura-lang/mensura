@@ -15,10 +15,9 @@ registry readings {
 // `desc status` keeps the first declared; `status` would keep the last.
 view usual_status {
   readings |> demote taken_at
-           |> promote status
            |> assume { complete }
+           |> promote status
            |> map_bags |_, b| (.n = #b)
            |> demote status
-           |> assume { complete }
            |> last (n, desc status)
 }

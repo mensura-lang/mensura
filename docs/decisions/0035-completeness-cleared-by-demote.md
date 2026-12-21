@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted.  Amends the propagation rule of
+Accepted; amended by `0083-completeness-at-a-coarser-key.md` (a
+`demote` back to a key the fact was established at keeps it; the `promote`
+preservation lemma is proved there).  Amends the propagation rule of
 `docs/decisions/0023-completeness-consumed-by-the-reducer.md` (`demote`
 no longer carries the completeness fact to a coarser key) and the
 propagation sentence of
@@ -346,7 +348,8 @@ misreported as authoritative.
   merging whole fibers.
 - The two mechanizations of "Formal status": the
   `demote_not_fiberCompleteWrt` witness and the `bag`-result `promote`
-  preservation lemma.
+  preservation lemma.  *The second is proved:* `promote_fiberCompleteWrt`
+  (ADR 0083).
 - **Whether the ordered operations need a completeness obligation of
   their own, distinct from tie-freedom.**  The section above settles
   that `arranged` is sound *as tie-freedom*, but tie-freedom is not the
