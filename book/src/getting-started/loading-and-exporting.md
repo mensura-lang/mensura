@@ -71,21 +71,39 @@ the language writes it.
 
 ## Starting from a file
 
-`mensura scaffold` reads a CSV file and prints a store for it, one field per
-column, typed by what its cells hold:
+`mensura scaffold` writes a store for a CSV file in two steps.  First it shows
+what the file holds:
 
 ```console
-$ mensura scaffold data/survey.csv --bindings load.toml
-// From `data/survey.csv`: 3 rows.  Each row is an entity, keyed by its position in the file.
-// A value on every row and none repeated, so one may be the key instead: respondent.
-unit SurveyRow {
-  row: int
+$ mensura scaffold data/survey.csv
+`data/survey.csv`: 3 rows
+  respondent    text      no value repeats
+  age           int       no value repeats
+  weekly_hours  real      no value repeats
+  commute_mode  text      empty on 1 row; no value repeats
+
+A file cannot say what it means.  Declare one file by saying:
+  --key <columns> | --by-position   what identifies the entity a row is about
+  --rows one | several              how many rows an entity may have
+  --complete | --partial            whether the file lists every entity there is
+```
+
+A store declares three things no file can say: which columns identify the
+entity a row is about, how many rows an entity may have, and whether the file
+lists every entity there is.  So you say them, and scaffolding writes the
+store:
+
+```console
+$ mensura scaffold data/survey.csv --key respondent --rows one --partial --bindings load.toml
+// From `data/survey.csv`: 3 rows, keyed by `respondent`, one row per key.
+// `commute_mode` is optional: it is empty on 1 row.
+unit Respondent {
+  respondent: text
 }
 
 store survey {
-  unit { SurveyRow }
+  unit { Respondent }
   attr {
-    respondent: text
     age: int
     weekly_hours: real
     commute_mode: text?
@@ -98,11 +116,25 @@ The headers were `Respondent`, `Age`, `Weekly Hours`, and `Commute Mode`.
 Each field takes its header's name in lowercase, with `_` for spaces and
 punctuation, and a field named so finds its column with no bindings
 ([When the files do not match the names](#when-the-files-do-not-match-the-names)).
-A column with an empty cell is optional.  Each row is keyed by its
-position, which `load.toml` declares, since nothing in a file says which
-column identifies a row; when one does, as `respondent` may here, make it the
-unit's field instead.  Scaffolding is a starting point: it never declares an
-enum, a quantity, or a reference to another store, which only you can know.
+A column with an empty cell is optional.
+
+- **`--key`** names the columns that identify the entity, by field name or
+  header, separated by commas.  For a file whose rows are themselves the
+  entities, such as a log, `--by-position` keys each row by its place in the
+  file instead, which the bindings declare.
+- **`--rows several`** declares `attr*`, a bag of rows per key, and
+  `--rows one` declares `attr`.
+- **`--complete`** declares a [registry](../modelling/registries.md), for a
+  file that lists every entity there is; `--partial` declares a store.
+
+Scaffolding checks what the data can refute.  It refuses a key column with an
+empty cell, and `--rows one` when a key repeats, naming the value and the
+records it is on.  Whether a file is complete it cannot check: that claim is
+yours, and the declaration's comment says so.  It never declares an enum, a
+quantity, or a reference to another store, which only you can know.
+
+It declares one file at a time.  With `--bindings`, each call adds the file's
+entry to the same bindings file, so a program with several files has one.
 
 A file separated by something other than commas says so with `--delimiter`,
 such as `--delimiter ';'`, or `--delimiter '\t'` for tabs.  The bindings then

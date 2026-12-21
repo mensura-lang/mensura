@@ -26,7 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use mensura_runtime::batch::{BatchError, Bindings, Export, OnDrop, ScaffoldFile, batch, scaffold};
+use mensura_runtime::batch::{
+    BatchError, Bindings, Decisions, Export, Key, OnDrop, Rows, ScaffoldFile, batch, profile,
+    scaffold,
+};
 use mensura_runtime::{
     Delta, EnsureOutcome, SqliteBackend, StorageBackend, decode_jsonl, materialize_views,
 };
@@ -113,13 +116,39 @@ enum Command {
         #[arg(long)]
         keep_going: bool,
     },
-    /// Print a store declaration for each CSV file, from its header and
-    /// cells, for `mensura run --load`.
+    /// Show what CSV files hold; given what one file means (its key, rows
+    /// per key, and completeness), print its store declaration.
     Scaffold {
-        /// The CSV files, one store each.
+        /// The CSV files: any number to profile, one to declare.
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Write the bindings the declarations need to this file.
+        /// The columns that identify the entity a row is about, by field
+        /// name or header, separated by commas.
+        #[arg(
+            long,
+            value_name = "COLUMNS",
+            value_delimiter = ',',
+            conflicts_with = "by_position"
+        )]
+        key: Option<Vec<String>>,
+        /// Key each row by its position in the file: each record is an
+        /// entity, as in a log.
+        #[arg(long)]
+        by_position: bool,
+        /// How many rows an entity may have: `one` or `several`.
+        #[arg(long, value_name = "ONE|SEVERAL", value_parser = ["one", "several"])]
+        rows: Option<String>,
+        /// The file lists every entity there is: declare a registry.
+        #[arg(long, conflicts_with = "partial")]
+        complete: bool,
+        /// The file may not list every entity: declare a store.
+        #[arg(long)]
+        partial: bool,
+        /// The unit's name; derived from the key by default.
+        #[arg(long, value_name = "NAME")]
+        unit: Option<String>,
+        /// Write the file's `load` entry to this bindings file, or append
+        /// it when the file exists.
         #[arg(long, value_name = "TOML")]
         bindings: Option<PathBuf>,
         /// The character between cells: one ASCII character, or `\t` for
@@ -254,9 +283,36 @@ fn main() -> ExitCode {
         }
         Command::Scaffold {
             files,
+            key,
+            by_position,
+            rows,
+            complete,
+            partial,
+            unit,
             bindings,
             delimiter,
-        } => cmd_scaffold(&files, bindings.as_deref(), delimiter),
+        } => {
+            let key = match (key, by_position) {
+                (Some(columns), _) => Some(Key::Columns(columns)),
+                (None, true) => Some(Key::Position),
+                (None, false) => None,
+            };
+            let rows = rows.map(|r| if r == "one" { Rows::One } else { Rows::Several });
+            let complete = match (complete, partial) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            };
+            cmd_scaffold(
+                &files,
+                key,
+                rows,
+                complete,
+                unit,
+                bindings.as_deref(),
+                delimiter,
+            )
+        }
         Command::Ingest {
             file,
             target,
@@ -616,9 +672,55 @@ fn parse_delimiter(arg: &str) -> Result<u8, String> {
     }
 }
 
-/// Print a store declaration for each file, and write its bindings
-/// (`docs/toolkit/08-batch-io.md`, "Scaffolding a program").
-fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>, delimiter: u8) -> ExitCode {
+/// `mensura scaffold`: without the decisions, the profile of each file;
+/// with them, one file's declaration (`docs/toolkit/08-batch-io.md`,
+/// "Scaffolding a program").
+fn cmd_scaffold(
+    paths: &[PathBuf],
+    key: Option<Key>,
+    rows: Option<Rows>,
+    complete: Option<bool>,
+    unit: Option<String>,
+    bindings_path: Option<&Path>,
+    delimiter: u8,
+) -> ExitCode {
+    let decided = key.is_some() || rows.is_some() || complete.is_some() || unit.is_some();
+    if !decided && bindings_path.is_some() {
+        eprintln!(
+            "error: `--bindings` needs the decisions: `--key`, `--rows`, and `--complete` or `--partial`"
+        );
+        return ExitCode::FAILURE;
+    }
+    let decisions = match (key, rows, complete) {
+        _ if !decided => None,
+        (Some(key), Some(rows), Some(complete)) => Some(Decisions {
+            key,
+            rows,
+            complete,
+            unit,
+        }),
+        (key, rows, complete) => {
+            let mut missing = Vec::new();
+            if key.is_none() {
+                missing.push("`--key <columns>` or `--by-position`");
+            }
+            if rows.is_none() {
+                missing.push("`--rows one|several`");
+            }
+            if complete.is_none() {
+                missing.push("`--complete` or `--partial`");
+            }
+            eprintln!("error: the declaration also needs {}", missing.join(", "));
+            return ExitCode::FAILURE;
+        }
+    };
+    if decisions.is_some() && paths.len() != 1 {
+        eprintln!(
+            "error: declare one file at a time; with `--bindings`, each call adds its \
+             file's entry to the same bindings file"
+        );
+        return ExitCode::FAILURE;
+    }
     // Each file is named in the bindings relative to the bindings file's
     // directory when it lies under it, and as given otherwise, which the
     // working-directory fallback reads.
@@ -651,24 +753,68 @@ fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>, delimiter: u8) 
         delimiter,
         ..Default::default()
     };
-    let scaffold = match scaffold(&files, &options) {
+    let Some(decisions) = decisions else {
+        match profile(&files, &options) {
+            Ok(profiles) => {
+                for p in &profiles {
+                    println!("{}", p.render());
+                }
+                println!(
+                    "A file cannot say what it means.  Declare one file by saying:\n  \
+                     --key <columns> | --by-position   what identifies the entity a row is about\n  \
+                     --rows one | several              how many rows an entity may have\n  \
+                     --complete | --partial            whether the file lists every entity there is"
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let file = files.into_iter().next().expect("one file");
+    let scaffold = match scaffold(&[(file, decisions)], &options) {
         Ok(scaffold) => scaffold,
         Err(e) => {
-            eprintln!("error: {e}");
+            for line in e.lines() {
+                eprintln!("error: {line}");
+            }
             return ExitCode::FAILURE;
         }
     };
     print!("{}", scaffold.source);
     match bindings_path {
         Some(path) => {
+            // An existing bindings file gets the entry appended, unless it
+            // already loads the store.
+            let mut text = String::new();
             if path.exists() {
-                eprintln!(
-                    "error: {} exists; scaffold does not overwrite a bindings file",
-                    path.display()
-                );
-                return ExitCode::FAILURE;
+                let Some(existing) = read_source(path) else {
+                    return ExitCode::FAILURE;
+                };
+                let ours = Bindings::from_toml(&scaffold.bindings)
+                    .expect("scaffold writes valid bindings");
+                match Bindings::from_toml(&existing) {
+                    Ok(theirs) => {
+                        let store = &ours.loads[0].store;
+                        if theirs.loads.iter().any(|l| &l.store == store) {
+                            eprintln!(
+                                "error: {} already loads `{store}`; scaffold does not overwrite an entry",
+                                path.display()
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}: {e}", path.display());
+                        return ExitCode::FAILURE;
+                    }
+                }
+                text = existing.trim_end().to_string() + "\n\n";
             }
-            if let Err(e) = std::fs::write(path, &scaffold.bindings) {
+            text.push_str(&scaffold.bindings);
+            if let Err(e) = std::fs::write(path, &text) {
                 eprintln!("error: cannot write {}: {e}", path.display());
                 return ExitCode::FAILURE;
             }
@@ -679,10 +825,10 @@ fn cmd_scaffold(paths: &[PathBuf], bindings_path: Option<&Path>, delimiter: u8) 
                 path.display()
             );
         }
-        None => eprintln!(
-            "note: each store is keyed by the record's position, which the \
-             bindings declare; pass `--bindings <toml>` to write them"
+        None if scaffold.needs_bindings => eprintln!(
+            "note: the declaration needs bindings to load; pass `--bindings <toml>` to write them"
         ),
+        None => {}
     }
     ExitCode::SUCCESS
 }

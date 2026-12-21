@@ -9,7 +9,7 @@
 //!
 //! The bindings file is read in `file`, the stores are loaded in `load`,
 //! a table is exported in `export`, and declarations for a file are
-//! written in `scaffold`.
+//! profiled and written in `scaffold`.
 
 mod export;
 mod file;
@@ -22,7 +22,10 @@ use std::fmt;
 use mensura_types::{ResolvedProgram, Schema};
 
 pub use self::export::Export;
-pub use self::scaffold::{Scaffold, ScaffoldFile, header_name, scaffold};
+pub use self::scaffold::{
+    ColumnProfile, Decisions, Key, Profile, Rows, Scaffold, ScaffoldFile, header_name, profile,
+    scaffold,
+};
 use crate::backend::{Delta, StorageBackend};
 use crate::eval::{DroppedOutput, materialize_views};
 use crate::sqlite::SqliteBackend;
