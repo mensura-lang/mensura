@@ -85,6 +85,80 @@ pub struct TableFacts {
     /// The partitions in scope for a view: each split, its name, and its
     /// parts, to name the splits its values depend on.
     pub partitions: Vec<(SplitId, String, Vec<String>)>,
+    /// How the table is complete, origin first; empty when it is not, or
+    /// when it was not checked.
+    pub complete_by: Vec<Step>,
+    /// For a view, the `closed` stage its rows are final by.
+    pub final_by: Option<Step>,
+    /// For a view, every `assume` in its stages and in the views it reads.
+    pub assumes: Vec<Step>,
+}
+
+/// What a step of a table's completeness, finality, or assumptions is
+/// (`docs/toolkit/09-mcp.md`, "How a table is complete").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    OneRowPerKey,
+    Registry,
+    Closed,
+    Dense,
+    Assume,
+    KeyMove,
+    /// Any other stage that made the table complete.
+    Stage,
+}
+
+impl By {
+    pub fn name(self) -> &'static str {
+        match self {
+            By::OneRowPerKey => "one row per key",
+            By::Registry => "registry",
+            By::Closed => "closed",
+            By::Dense => "dense",
+            By::Assume => "assume",
+            By::KeyMove => "key move",
+            By::Stage => "stage",
+        }
+    }
+}
+
+/// What a key move kept completeness over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// The grid `dense` completed (ADR 0038 decision 4).
+    Grid,
+    /// An axis `unpivot` made exhaustive (ADR 0020).
+    ExhaustiveAxis,
+    /// One row per key at the new key (ADR 0035).
+    OneRowPerKey,
+    /// A fact at a coarser key (ADR 0083).
+    CoarserKey,
+}
+
+impl Over {
+    pub fn name(self) -> &'static str {
+        match self {
+            Over::Grid => "grid",
+            Over::ExhaustiveAxis => "exhaustive axis",
+            Over::OneRowPerKey => "one row per key",
+            Over::CoarserKey => "coarser key",
+        }
+    }
+}
+
+/// Where a step is: a table read as a whole, or a stage of a view.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepAt {
+    Table(String),
+    Stage { view: String, span: Span },
+}
+
+/// One step of how a table came to be complete or final, or one claim.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub by: By,
+    pub over: Option<Over>,
+    pub at: StepAt,
 }
 
 impl TableFacts {
@@ -102,6 +176,9 @@ impl TableFacts {
             part: None,
             lateness: schema.lateness.clone(),
             partitions: Vec::new(),
+            complete_by: Vec::new(),
+            final_by: None,
+            assumes: Vec::new(),
         }
     }
 
@@ -130,6 +207,9 @@ impl TableFacts {
             part,
             lateness: Vec::new(),
             partitions: Vec::new(),
+            complete_by: Vec::new(),
+            final_by: None,
+            assumes: Vec::new(),
         }
     }
 }
@@ -236,7 +316,8 @@ pub fn analyze(src: &str) -> Analysis {
         }
     };
     let declarations = declarations(&program);
-    let (resolved, tables) = crate::resolve::resolve_with_facts(&program);
+    let (resolved, mut tables) = crate::resolve::resolve_with_facts(&program);
+    provenance(src, &mut tables);
     let mut diagnostics = parse_diagnostics(&parse_errors);
     let program = match resolved {
         Ok(program) => Some(program),
@@ -593,59 +674,403 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
     }
 }
 
-/// How a table is complete, read off its stages: `None` when it is not.
-pub fn complete_by(facts: &TableFacts, src: &str) -> Option<String> {
-    let table = facts.table.as_ref()?;
-    if table.qualifiers.cardinality == Cardinality::Singletons {
-        return Some("one row per key".into());
-    }
-    if table.qualifiers.completeness != Completeness::Complete {
-        return None;
-    }
-    let Some(trace) = &facts.trace else {
-        return Some("a registry, at its own key".into());
-    };
-    let mut cur = *trace.result.first()?;
-    loop {
-        let stage = &trace.stages[cur];
-        if stage.inputs.is_empty() {
-            let StageKind::Source(name) = &stage.kind else {
-                return None;
-            };
-            let source = stage.output.as_ref()?;
-            return Some(match source {
-                PipeTy::Table(t) if t.qualifiers.cardinality == Cardinality::Singletons => {
-                    format!("from `{name}`, which has one row per key")
-                }
-                _ => format!("from `{name}`, which is complete at its key"),
-            });
+/// What [`provenance`] finds for one table.
+#[derive(Clone, Default)]
+struct Provenance {
+    complete_by: Vec<Step>,
+    final_by: Option<Step>,
+    assumes: Vec<Step>,
+}
+
+/// Fill each table's completeness steps, finality, and assumptions, read
+/// off its stages and the stages of the views it reads
+/// (`docs/toolkit/09-mcp.md`, "How a table is complete").
+fn provenance(src: &str, tables: &mut [TableFacts]) {
+    let mut memo: Vec<Option<Provenance>> = vec![None; tables.len()];
+    for i in 0..tables.len() {
+        Walk {
+            src,
+            tables,
+            memo: &mut memo,
+            visiting: &mut Vec::new(),
         }
-        let lacking = stage.inputs.iter().copied().find(|&i| {
-            trace.stages[i]
-                .output
-                .as_ref()
-                .is_some_and(|o| !Fact::Complete.holds_on(o))
-        });
-        match lacking {
-            Some(_) => {
-                let (line, col) = line_col(src, stage.span.start);
-                let how = match &stage.kind {
-                    StageKind::Op(op) if op == "assume" => "claimed by",
-                    _ => "established by",
-                };
-                return Some(format!(
-                    "{how} `{}` at {line}:{col}",
-                    stage_text(src, stage)
-                ));
+        .of(i);
+    }
+    for (t, p) in tables.iter_mut().zip(memo) {
+        let p = p.unwrap_or_default();
+        t.complete_by = p.complete_by;
+        t.final_by = p.final_by;
+        t.assumes = p.assumes;
+    }
+}
+
+struct Walk<'a> {
+    src: &'a str,
+    tables: &'a [TableFacts],
+    memo: &'a mut Vec<Option<Provenance>>,
+    visiting: &'a mut Vec<usize>,
+}
+
+fn complete_out(trace: &Trace, i: usize) -> bool {
+    trace.stages[i]
+        .output
+        .as_ref()
+        .is_some_and(|o| Fact::Complete.holds_on(o))
+}
+
+impl Walk<'_> {
+    /// The provenance of a table by name: none for a name that is not a
+    /// table (a partition's part) or one already being walked.
+    fn named(&mut self, name: &str) -> Provenance {
+        match self.tables.iter().position(|t| t.name == name) {
+            Some(j) => self.of(j),
+            None => Provenance::default(),
+        }
+    }
+
+    fn of(&mut self, i: usize) -> Provenance {
+        if let Some(p) = &self.memo[i] {
+            return p.clone();
+        }
+        if self.visiting.contains(&i) {
+            return Provenance::default();
+        }
+        self.visiting.push(i);
+        let f = &self.tables[i];
+        let mut p = Provenance::default();
+        if f.status == TableStatus::Checked
+            && let Some(t) = &f.table
+        {
+            match &f.trace {
+                None if t.qualifiers.completeness == Completeness::Complete => {
+                    let by = match f.kind {
+                        TableKind::Registry => By::Registry,
+                        _ => By::OneRowPerKey,
+                    };
+                    p.complete_by.push(Step {
+                        by,
+                        over: None,
+                        at: StepAt::Table(f.name.clone()),
+                    });
+                }
+                None => {}
+                Some(trace) => {
+                    if t.qualifiers.completeness == Completeness::Complete
+                        && let Some(&last) = trace.result.first()
+                    {
+                        p.complete_by = self.complete(f, trace, last);
+                    }
+                    if let [last] = trace.result[..] {
+                        p.final_by = self.settled(f, trace, last);
+                    }
+                    p.assumes = self.assumes(f, trace);
+                }
             }
-            None => cur = stage.inputs[0],
+        }
+        self.visiting.pop();
+        self.memo[i] = Some(p.clone());
+        p
+    }
+
+    /// Walk back from stage `cur`, whose output is complete, to where the
+    /// fact last became true, keeping the steps that kept it while
+    /// changing what it is about.
+    fn complete(&mut self, f: &TableFacts, trace: &Trace, mut cur: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let at = |stage: &Stage| StepAt::Stage {
+            view: f.name.clone(),
+            span: stage.span,
+        };
+        loop {
+            let stage = &trace.stages[cur];
+            let op = match &stage.kind {
+                StageKind::Source(name) => {
+                    let from = self.named(name).complete_by;
+                    if from.is_empty() {
+                        steps.push(Step {
+                            by: By::Stage,
+                            over: None,
+                            at: StepAt::Table(name.clone()),
+                        });
+                    }
+                    steps.extend(from.into_iter().rev());
+                    break;
+                }
+                StageKind::Op(op) => op.as_str(),
+            };
+            let input_complete =
+                !stage.inputs.is_empty() && stage.inputs.iter().all(|&i| complete_out(trace, i));
+            let step = |by, over| Step {
+                by,
+                over,
+                at: at(stage),
+            };
+            if matches!(op, "promote" | "demote") {
+                let over = key_move_over(trace, stage, input_complete);
+                if input_complete {
+                    steps.push(step(By::KeyMove, over));
+                    cur = stage.inputs[0];
+                    continue;
+                }
+                if over == Some(Over::CoarserKey) {
+                    // The fact at the coarser key was recorded where the
+                    // table was last complete: go on from there.
+                    steps.push(step(By::KeyMove, over));
+                    let mut back = stage.inputs.first().copied();
+                    while let Some(b) = back
+                        && !complete_out(trace, b)
+                    {
+                        back = trace.stages[b].inputs.first().copied();
+                    }
+                    match back {
+                        Some(b) => {
+                            cur = b;
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                steps.push(step(By::OneRowPerKey, None));
+                break;
+            }
+            if input_complete {
+                if op == "dense" {
+                    steps.push(step(By::Dense, None));
+                }
+                cur = stage.inputs[0];
+                continue;
+            }
+            let by = match op {
+                "assume" => By::Assume,
+                "closed" => By::Closed,
+                "dense" => By::Dense,
+                _ if stage.output.as_ref().is_some_and(|o| {
+                    first_table(o).qualifiers.cardinality == Cardinality::Singletons
+                }) =>
+                {
+                    By::OneRowPerKey
+                }
+                _ => By::Stage,
+            };
+            steps.push(step(by, None));
+            break;
+        }
+        steps.reverse();
+        steps
+    }
+
+    /// The `closed` stage the rows of stage `cur` are final by: closed
+    /// windows are final (ADR 0037, `closedWindow_stable`), kept by the
+    /// stages that compute each row from a settled bag or row of the same
+    /// key, and by `dense` (ADR 0038 decision 7, item 3).
+    fn settled(&mut self, f: &TableFacts, trace: &Trace, mut cur: usize) -> Option<Step> {
+        loop {
+            let stage = &trace.stages[cur];
+            match &stage.kind {
+                StageKind::Source(name) => return self.named(name).final_by,
+                StageKind::Op(op) => match (op.as_str(), &stage.inputs[..]) {
+                    ("closed", &[input]) if self.appends(trace, input) => {
+                        return Some(Step {
+                            by: By::Closed,
+                            over: None,
+                            at: StepAt::Stage {
+                                view: f.name.clone(),
+                                span: stage.span,
+                            },
+                        });
+                    }
+                    (
+                        "filter" | "flat_map" | "map_bags" | "promote" | "assume" | "dense",
+                        &[input],
+                    ) => cur = input,
+                    _ => return None,
+                },
+            }
+        }
+    }
+
+    /// Whether the rows of stage `cur` only grow as data arrives, each row
+    /// unchanged once there: a registry's, or a final view's, kept by the
+    /// stages that place or regroup rows without reading another table.
+    /// What `closed` needs of its input for its windows to be final.
+    fn appends(&mut self, trace: &Trace, mut cur: usize) -> bool {
+        loop {
+            let stage = &trace.stages[cur];
+            match &stage.kind {
+                StageKind::Source(name) => {
+                    return match self.tables.iter().find(|t| &t.name == name) {
+                        Some(t) if t.kind == TableKind::Registry => true,
+                        Some(t) if t.kind == TableKind::View => self.named(name).final_by.is_some(),
+                        _ => false,
+                    };
+                }
+                StageKind::Op(op) => match (op.as_str(), &stage.inputs[..]) {
+                    (
+                        "filter" | "flat_map" | "window" | "demote" | "promote" | "assume",
+                        &[input],
+                    ) => cur = input,
+                    _ => return false,
+                },
+            }
+        }
+    }
+
+    /// Every `assume` in the view's stages, and in the views it reads
+    /// through a source or a `lookup`, in that order, each once.
+    fn assumes(&mut self, f: &TableFacts, trace: &Trace) -> Vec<Step> {
+        let mut out: Vec<Step> = Vec::new();
+        for stage in &trace.stages {
+            let read = match &stage.kind {
+                StageKind::Op(op) if op == "assume" => {
+                    out.push(Step {
+                        by: By::Assume,
+                        over: None,
+                        at: StepAt::Stage {
+                            view: f.name.clone(),
+                            span: stage.span,
+                        },
+                    });
+                    None
+                }
+                StageKind::Op(op) if op == "lookup" || op == "lookup_total" => {
+                    lookup_target(self.src, stage)
+                }
+                StageKind::Source(name) => Some(name.clone()),
+                StageKind::Op(_) => None,
+            };
+            if let Some(name) = read {
+                for s in self.named(&name).assumes {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What a key move kept completeness over, read off its input and output.
+fn key_move_over(trace: &Trace, stage: &Stage, input_complete: bool) -> Option<Over> {
+    let input = trace.stages[*stage.inputs.first()?].output.as_ref()?;
+    let (input, output) = (first_table(input), first_table(stage.output.as_ref()?));
+    let kept = output.key_names();
+    let dropped: Vec<String> = input
+        .key_names()
+        .into_iter()
+        .filter(|c| !kept.contains(c))
+        .collect();
+    let q = &input.qualifiers;
+    if output.qualifiers.cardinality == Cardinality::Singletons {
+        Some(Over::OneRowPerKey)
+    } else if input_complete
+        && !dropped.is_empty()
+        && dropped.iter().any(|c| q.rectangles.contains(c))
+    {
+        Some(Over::Grid)
+    } else if input_complete
+        && !dropped.is_empty()
+        && dropped.iter().all(|c| q.exhaustive.contains(c))
+    {
+        Some(Over::ExhaustiveAxis)
+    } else if !input_complete || !dropped.is_empty() {
+        Some(Over::CoarserKey)
+    } else {
+        None
+    }
+}
+
+/// The table a `lookup` stage reads, the first name after the operation.
+fn lookup_target(src: &str, stage: &Stage) -> Option<String> {
+    use mensura_syntax::TokenKind;
+    let text = src.get(stage.span.start..stage.span.end)?;
+    let tokens = mensura_syntax::tokenize(text).ok()?;
+    match tokens.get(1).map(|t| &t.kind) {
+        Some(TokenKind::Ident(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// A step in words, `in view` named when it is not `table`'s own.
+fn step_text(src: &str, table: &str, s: &Step) -> String {
+    let stage = match &s.at {
+        StepAt::Table(name) => {
+            return match (s.by, name == table) {
+                (By::Registry, true) => "by mechanism: a registry at its own key".into(),
+                (By::Registry, false) => {
+                    format!("by mechanism: the registry `{name}` at its own key")
+                }
+                (By::OneRowPerKey, true) => "one row per key".into(),
+                (By::OneRowPerKey, false) => format!("one row per key in `{name}`"),
+                _ => format!("from `{name}`"),
+            };
+        }
+        StepAt::Stage { view, span } => {
+            let (line, col) = line_col(src, span.start);
+            let whose = if view == table {
+                String::new()
+            } else {
+                format!(" in view `{view}`")
+            };
+            format!("`{}` at {line}:{col}{whose}", span_text(src, *span))
+        }
+    };
+    match (s.by, s.over) {
+        (By::Assume, _) => format!("assumed by {stage}"),
+        (By::Closed, _) => format!("by {stage}"),
+        (By::Dense, _) => format!("the grid completed by {stage}"),
+        (By::OneRowPerKey, _) => format!("one row per key after {stage}"),
+        (By::KeyMove, Some(Over::Grid)) => format!("kept over the completed grid by {stage}"),
+        (By::KeyMove, Some(Over::ExhaustiveAxis)) => {
+            format!("kept over an exhaustive axis by {stage}")
+        }
+        (By::KeyMove, Some(Over::OneRowPerKey)) => {
+            format!("kept by {stage}, one row per key")
+        }
+        (By::KeyMove, Some(Over::CoarserKey)) => {
+            format!("carried from a coarser key by {stage}")
+        }
+        (By::KeyMove, None) => format!("kept by {stage}"),
+        _ => format!("established by {stage}"),
+    }
+}
+
+/// How a table is complete, in words: `None` when it is not.
+fn complete_text(src: &str, f: &TableFacts) -> Option<String> {
+    let steps: Vec<String> = f
+        .complete_by
+        .iter()
+        .map(|s| step_text(src, &f.name, s))
+        .collect();
+    (!steps.is_empty()).then(|| steps.join(", then "))
+}
+
+fn step_json(src: &str, s: &Step) -> Value {
+    let mut v = json!({ "by": s.by.name() });
+    if let Some(over) = s.over {
+        v["over"] = json!(over.name());
+    }
+    match &s.at {
+        StepAt::Table(name) => {
+            v["table"] = json!(name);
+            v
+        }
+        StepAt::Stage { view, span } => {
+            v["view"] = json!(view);
+            v["text"] = json!(span_text(src, *span));
+            with_position(src, *span, v)
         }
     }
 }
 
 /// A stage's source text on one line, shortened.
 fn stage_text(src: &str, stage: &Stage) -> String {
-    let text = src.get(stage.span.start..stage.span.end).unwrap_or("");
+    span_text(src, stage.span)
+}
+
+/// Source text on one line, shortened.
+fn span_text(src: &str, span: Span) -> String {
+    let text = src.get(span.start..span.end).unwrap_or("");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     const MAX: usize = 48;
     if text.chars().count() > MAX {
@@ -895,8 +1320,36 @@ pub fn render_text(src: &str, tables: &[&TableFacts], stages: bool) -> String {
             if f.status == TableStatus::Checked {
                 line(
                     "complete",
-                    complete_by(f, src).map_or("no".into(), |how| format!("yes, {how}")),
+                    complete_text(src, f).map_or("no".into(), |how| format!("yes, {how}")),
                 );
+                if f.kind == TableKind::View {
+                    line(
+                        "final",
+                        f.final_by.as_ref().map_or("no".into(), |s| {
+                            format!("yes, {}", step_text(src, &f.name, s))
+                        }),
+                    );
+                    for s in &f.assumes {
+                        let (stage, whose) = match &s.at {
+                            StepAt::Stage { view, span } => (
+                                *span,
+                                if *view == f.name {
+                                    String::new()
+                                } else {
+                                    format!(" in view `{view}`")
+                                },
+                            ),
+                            StepAt::Table(_) => continue,
+                        };
+                        line(
+                            "assumes",
+                            format!("`{}` at {}{whose}", span_text(src, stage), {
+                                let (l, c) = line_col(src, stage.start);
+                                format!("{l}:{c}")
+                            }),
+                        );
+                    }
+                }
             }
             for l in &f.lateness {
                 line("lateness", lateness_text(Some(t), l));
@@ -1036,7 +1489,17 @@ pub fn tables_json(src: &str, tables: &[&TableFacts], stages: bool) -> Value {
                     "type": f.table.as_ref().map(table_json),
                 });
                 if f.status == TableStatus::Checked {
-                    v["complete_by"] = json!(complete_by(f, src));
+                    v["complete_by"] =
+                        Value::Array(f.complete_by.iter().map(|s| step_json(src, s)).collect());
+                    if f.kind == TableKind::View {
+                        v["final"] = json!(f.final_by.is_some());
+                        v["final_by"] = f
+                            .final_by
+                            .as_ref()
+                            .map_or(Value::Null, |s| step_json(src, s));
+                        v["assumes"] =
+                            Value::Array(f.assumes.iter().map(|s| step_json(src, s)).collect());
+                    }
                 }
                 if !f.lateness.is_empty() {
                     v["lateness"] = Value::Array(
@@ -1143,8 +1606,10 @@ mod tests {
             (claimed, "rows      a bag per key, complete"),
             (
                 claimed,
-                "complete  yes, claimed by `assume { complete }` at 3:",
+                "complete  yes, assumed by `assume { complete }` at 3:",
             ),
+            (claimed, "assumes   `assume { complete }` at 3:"),
+            (claimed, "final     no"),
             // Each stage says what it changed.
             (
                 counts,
@@ -1198,9 +1663,111 @@ mod tests {
         let analysis = analyze(src);
         let text = render_text(src, &analysis.tables.iter().collect::<Vec<_>>(), false);
         assert!(
-            text.contains("complete  yes, a registry, at its own key"),
+            text.contains("complete  yes, by mechanism: a registry at its own key"),
             "{text}"
         );
+    }
+
+    // docs/toolkit/09-mcp.md, "How a table is complete": each origin as
+    // itself, the steps that kept it, whether the rows are final, and what
+    // a view assumes, through the views it reads.
+    #[test]
+    fn completeness_names_its_origin_and_finality() {
+        let src = "import bag\nimport si\n\
+             unit Machine { machine_id: text }\n\
+             store machines { unit { Machine }  attr { activated: instant } }\n\
+             unit Reading { machine_id: text  taken_at: instant }\n\
+             registry readings { unit { Reading }  attr { temperature: real }  \
+             lateness { taken_at: 10.0 * si.minute } }\n\
+             view peaks { readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)\n\
+             |> demote taken_at |> closed |> map_bags |k, b| (.n = #b) }\n\
+             view grid { peaks |> dense w machines activated }\n\
+             view quiet { grid |> filter |_, r| r.n == 0 }\n\
+             view per_machine { grid |> demote w |> map_bags |k, b| (.s = bag.sum b.n) }\n\
+             view claimed { readings |> demote taken_at |> assume { complete } \
+             |> map_bags |k, b| (.n = #b) }\n\
+             view reader { machines |> lookup claimed |k, r| (.machine_id = k.machine_id) }\n\
+             view moved { readings |> demote taken_at |> promote taken_at }\n\
+             view rate { readings |> demote taken_at |> flat_map |_, r| (.t = r.temperature) }\n\
+             view coarse { readings |> demote taken_at |> assume { complete } \
+             |> promote taken_at |> filter |_, r| r.temperature > 0.0 |> demote taken_at }\n";
+        let analysis = analyze(src);
+        assert!(analysis.ok(), "{:?}", analysis.diagnostics);
+        let text = render_text(src, &analysis.tables.iter().collect::<Vec<_>>(), false);
+        let table = |name: &str| {
+            let start = text.find(&format!(" {name}\n")).expect("described");
+            let end = text[start..].find("\n\n").map_or(text.len(), |e| start + e);
+            text[start..end].to_string()
+        };
+        for (name, needle) in [
+            ("machines", "complete  yes, one row per key"),
+            (
+                "readings",
+                "complete  yes, by mechanism: a registry at its own key",
+            ),
+            ("peaks", "complete  yes, by `closed` at 8:23"),
+            ("peaks", "final     yes, by `closed` at 8:23"),
+            (
+                "grid",
+                "complete  yes, by `closed` at 8:23 in view `peaks`, \
+                 then the grid completed by `dense w machines activated` at 9:22",
+            ),
+            ("grid", "final     yes, by `closed` at 8:23 in view `peaks`"),
+            (
+                "quiet",
+                "final     yes, by `closed` at 8:23 in view `peaks`",
+            ),
+            (
+                "per_machine",
+                "then kept over the completed grid by `demote w` at 11:28",
+            ),
+            ("per_machine", "final     no"),
+            (
+                "claimed",
+                "complete  yes, assumed by `assume { complete }` at 12:47",
+            ),
+            ("claimed", "assumes   `assume { complete }` at 12:47"),
+            ("reader", "complete  yes, one row per key in `machines`"),
+            (
+                "reader",
+                "assumes   `assume { complete }` at 12:47 in view `claimed`",
+            ),
+            (
+                "moved",
+                "complete  yes, one row per key after `promote taken_at` at 14:45",
+            ),
+            (
+                "coarse",
+                "complete  yes, assumed by `assume { complete }` at 16:46, \
+                 then kept by `promote taken_at` at 16:69, one row per key, \
+                 then carried from a coarser key by `demote taken_at` at 16:126",
+            ),
+            ("rate", "complete  no"),
+            ("rate", "final     no"),
+        ] {
+            let text = table(name);
+            assert!(text.contains(needle), "`{needle}` not in:\n{text}");
+        }
+        let tables = tables_json(src, &analysis.tables.iter().collect::<Vec<_>>(), false);
+        let json = |name: &str| {
+            tables
+                .as_array()
+                .and_then(|t| t.iter().find(|t| t["name"] == name))
+                .cloned()
+                .expect("described")
+        };
+        let grid = json("grid");
+        assert_eq!(grid["complete_by"][0]["by"], "closed");
+        assert_eq!(grid["complete_by"][0]["view"], "peaks");
+        assert_eq!(grid["complete_by"][1]["by"], "dense");
+        assert_eq!(grid["final"], true);
+        assert_eq!(grid["final_by"]["line"], 8);
+        let reader = json("reader");
+        assert_eq!(reader["assumes"][0]["by"], "assume");
+        assert_eq!(reader["assumes"][0]["line"], 12);
+        assert_eq!(json("per_machine")["complete_by"][2]["over"], "grid");
+        assert_eq!(json("rate")["complete_by"], json!([]));
+        assert_eq!(json("rate")["final"], false);
     }
 
     // A lateness bound on an `instant` reads in the largest unit that

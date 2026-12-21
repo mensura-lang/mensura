@@ -118,6 +118,10 @@ The stages:
 - `assume { complete }`, `assume { arranged }`, `assume { confined }`:
   state a fact the checker cannot derive.
 
+These are the only stages.  A function bound with `let`, or taken from a
+module such as `series.lag`, works on values: apply it in the expressions
+inside a stage, never as a stage after `|>`.
+
 A `flat_map` body returns one record, an `if` whose branches are records
 with the same fields, or a collection `(record, record)` to expand.  `()`
 is the record with no fields: `flat_map |k, r| ()` keeps only the key,
