@@ -67,18 +67,18 @@ and the `promote` changes the key.
     own rules derive at its output key, as today.
 4.  **No surface change.**  `assume { complete }` still claims the
     current key.  The program chooses the key by where it writes the
-    claim, so the mode example writes it once, before the `promote`:
+    claim.  The two-`assume` form still checks.
 
-    ```mensura
-    readings |> demote taken_at
-             |> assume { complete }
-             |> promote status
-             |> map_bags |_, b| (.n = #b)
-             |> demote status
-             |> last (n, desc status)
-    ```
+The mode example writes the claim once, before the `promote`:
 
-    The two-`assume` form still checks.
+```mensura
+readings |> demote taken_at
+         |> assume { complete }
+         |> promote status
+         |> map_bags |_, b| (.n = #b)
+         |> demote status
+         |> last (n, desc status)
+```
 
 ## Formal status
 
