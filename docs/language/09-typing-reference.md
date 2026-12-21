@@ -812,7 +812,9 @@ convention are documented beside that definition in
 `crates/mensura-types/stdlib/stats.mensura`.  Three consequences hold for
 every binding, present and future.  A statistic's dimension is what its
 arithmetic gives (a mean keeps the column's, a variance squares it, a
-ratio is dimensionless).  It inherits its folds' demands: completeness of
+ratio is dimensionless), and over an `int` bag it is a `real`, each value
+read as `/` reads it (section 5.3); only `mode`, which selects a value,
+keeps the bag's type.  It inherits its folds' demands: completeness of
 the bag (section 8), and a **total** bag, so over an optional column it is
 rejected until the writer states a policy (`map (|v| v ?? 0.0) b.x`),
 never skipping the missing values silently (ADR 0039, Decision 3).  And
