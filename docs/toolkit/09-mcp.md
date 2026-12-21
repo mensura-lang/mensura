@@ -276,8 +276,8 @@ Without `bindings`, the tables are bound by header, as `mensura run
 that each store reads the rows `tables` gives for it whatever file its
 entry names, as `--bind` rebinds one.  A store the bindings load must
 have rows in `tables`, a header alone if it is empty.  The bindings are
-needed for a store `scaffold` drafted, whose key is the record's
-position.  The run is over the in-memory `batch` (`08-batch-io.md`), so
+needed when `scaffold` says so: for a store keyed by the record's
+position, or a header that does not name its field.  The run is over the in-memory `batch` (`08-batch-io.md`), so
 it writes nothing.  A program that does not check is not run: the
 result is its diagnostics, as `check` gives them.
 A run that exceeds a time limit (10 s by default) is abandoned with an
