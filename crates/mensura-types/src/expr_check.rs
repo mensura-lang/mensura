@@ -4244,8 +4244,11 @@ pub(crate) fn completeness_remedy(keyless_store: Option<&str>) -> String {
              instead, which is complete by mechanism, or else establish \
              completeness with `assume {{ complete }}` first"
         ),
+        // ADR 0083: a claim survives a `demote` back to the key it was
+        // made at, so "after any `demote`" is advice, not the only form.
         None => "establish it with `assume { complete }` first, after any \
-                 `demote` (the fact does not survive a key coarsening)"
+                 `demote` (a claim does not survive a coarsening below the \
+                 key it was made at)"
             .to_string(),
     }
 }

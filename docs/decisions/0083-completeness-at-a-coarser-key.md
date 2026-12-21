@@ -56,11 +56,15 @@ and the `promote` changes the key.
     second `assume` once the first is written at `machine`.
 3.  **Which stages keep the sets.**  `promote` keeps them, and records
     the key it refines when the input is `Complete`.  `demote` keeps the
-    sets the new key still contains and drops the rest.  A reducing or
-    windowing `map_bags` keeps them: it runs over whole groups and emits
-    nothing for an absent one.  `assume` keeps them.  Every other stage
-    clears them, keeping only what its own rules derive at its output
-    key, as today.
+    sets the new key still contains and drops the rest.  `assume` keeps
+    them.  So does every stage that maps each group of the current key on
+    its own and emits nothing for an absent one: the reducers `map_bags`
+    and `last`, and the row-wise `filter`, `flat_map`, `closed`,
+    `lookup`, and `lookup_total`.  A lookup keeps them only when its right
+    side is whole, the condition it already puts on the fact at the
+    current key, since a partial right bag changes how many rows a left
+    row becomes.  Every other stage clears them, keeping only what its
+    own rules derive at its output key, as today.
 4.  **No surface change.**  `assume { complete }` still claims the
     current key.  The program chooses the key by where it writes the
     claim, so the mode example writes it once, before the `promote`:
@@ -85,15 +89,17 @@ In `formal/Mensura/Completeness/CompleteOver.lean`, with "complete at
 - Decision 2 is `fiberCompleteWrt_of_demote`.
 - `promote` keeping the sets is `promote_keeps_coarse`; with decision 2
   it gives `promote_fiberCompleteWrt`, the row ADR 0035 left open.
-- `map_bags` keeping them is `demote_fiberMap_fiberCompleteWrt`, for
-  any strict fiber map, which both shapes of `map_bags` are.
+- The group-wise stages keeping them is
+  `demote_fiberMap_fiberCompleteWrt`, for any strict fiber map: both
+  shapes of `map_bags`, and `last`, which keeps one row of each group.
+  The row-wise stages are its corollary `demote_flatMap_fiberCompleteWrt`,
+  with `demote_filter_fiberCompleteWrt`,
+  `demote_lookup_fiberCompleteWrt`, and
+  `demote_lookupTotal_fiberCompleteWrt` stated for the stages defined as
+  a `flatMap`; `closed` is a filter on the window key.
 - `demote` keeping the contained sets is not a separate lemma: the
   `demote` leaves the rows unchanged, and the fact is about grouping
   those rows by columns the `demote` does not touch.
-
-Other stages are strict fiber maps too (`filter`, `flat_map`, `lookup`),
-so the same lemma would let them keep the sets.  They clear them for
-now: no program needs it yet.
 
 ## Consequences
 

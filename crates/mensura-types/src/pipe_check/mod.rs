@@ -413,10 +413,15 @@ fn dispatch_op(
         _ => sync_functional(result),
     };
     // Completeness at a coarser key (ADR 0083) survives only the stages a
-    // lemma backs: the key moves, the reducer, and `assume`.  Every other
-    // stage keeps what its own rules derive at its output key.
+    // lemma backs: the key moves, `assume`, and the key-preserving strict
+    // fiber maps (`Mensura.demote_fiberMap_fiberCompleteWrt`): the reducers
+    // `map_bags` and `last`, and the row-wise `flat_map`, `filter`,
+    // `closed`, and the lookups (which apply their own right-side
+    // condition).  Every other stage keeps what its own rules derive at its
+    // output key.
     let result = match op {
-        "promote" | "demote" | "map_bags" | "assume" => result,
+        "promote" | "demote" | "assume" | "map_bags" | "last" | "flat_map" | "filter"
+        | "closed" | "lookup" | "lookup_total" => result,
         _ => clear_complete_at(result),
     };
     // The two grid facts of ADR 0038 each have one producer and one
@@ -2095,6 +2100,15 @@ mod tests {
     fn coarse_completeness_rejections_name_their_rule() {
         let s = sample_sources();
         let by_machine = "readings |> promote machine |> demote ts";
+        // A bag keyed by machine that nothing claims whole.
+        let partial = table_of(
+            pipe_ty(
+                &s,
+                &format!("{by_machine} |> flat_map |_, r| (.temp = r.temperature)"),
+            )
+            .expect("a bag"),
+        );
+        let s = s.with("partial", partial);
         for (src, needle) in [
             // Claimed at the finer key only: a whole `(machine, flag)`
             // group may be absent, and the `demote` merges the gap in.
@@ -2106,13 +2120,24 @@ mod tests {
                 ),
                 "needs completeness",
             ),
-            // A stage with no lemma behind it clears the coarse fact.
+            // A lookup into a bag nothing claims whole changes how many rows
+            // each row becomes, so it clears the coarse fact.
             (
                 format!(
                     "{by_machine} |> assume {{ complete }} |> promote flag \
-                     |> filter |_, r| r.temperature > 0.0 \
-                     |> map_bags |_, b| (.n = #b) |> demote flag \
-                     |> map_bags |_, b| (.m = #b)"
+                     |> map_bags |_, b| (.n = #b) \
+                     |> lookup partial |k, _| (.machine = k.machine) \
+                     |> demote flag |> map_bags |_, b| (.m = #b)"
+                ),
+                "needs completeness",
+            ),
+            // A stage with no lemma behind it clears the coarse fact:
+            // `union` merges two tables' groups.
+            (
+                format!(
+                    "{by_machine} |> assume {{ complete }} |> promote flag \
+                     |> split |k| k.flag |> union \
+                     |> demote flag |> map_bags |_, b| (.m = #b)"
                 ),
                 "needs completeness",
             ),

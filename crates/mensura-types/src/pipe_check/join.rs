@@ -166,7 +166,15 @@ pub(super) fn op_join(
             cardinality,
             totality,
             completeness,
-            complete_at: Default::default(),
+            // A lookup is a row-wise stage, so the left side's coarse facts
+            // survive it (ADR 0083, `Mensura.demote_lookup_fiberCompleteWrt`),
+            // under the condition the current-key fact already has: right
+            // bags that are not whole would change a row's multiplicity.
+            complete_at: if whole(right) {
+                left.qualifiers.complete_at.clone()
+            } else {
+                Default::default()
+            },
             exhaustive: match kind {
                 JoinKind::Left => left.qualifiers.exhaustive,
                 JoinKind::Total => Exhaustive::new(),

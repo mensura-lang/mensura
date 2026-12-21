@@ -264,4 +264,44 @@ theorem demote_fiberMap_fiberCompleteWrt {R T : Table (K × D) H σ}
   refine Finset.sum_congr rfl (fun d _ => ?_)
   rw [rows_eq_of_demote_rows_eq hfib d]
 
+/-- **A row-wise stage keeps a coarse fact.**  Every `flatMap` is a strict
+fiber map (the bind of an empty bag is empty), so the row-wise stages,
+`filter`, `flat_map`, `lookup`, and `lookup_total`, keep completeness at a
+coarser key exactly as a reducer does. -/
+theorem demote_flatMap_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (φ : K × D → Row H σ → Multiset (Row H' σ'))
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (flatMap φ R)) (demote (flatMap φ T)) := by
+  rw [flatMap_eq_fiberMap]
+  exact demote_fiberMap_fiberCompleteWrt
+    (Φ := fun k m => m.bind (φ k)) (fun _ => Multiset.zero_bind _) h
+
+/-- `filter` keeps a coarse fact. -/
+theorem demote_filter_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (p : K × D → Row H σ → Bool)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (filter p R)) (demote (filter p T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+section Lookup
+
+variable {U G : Type _} {τ : G → Type}
+
+/-- `lookup` keeps a coarse fact. -/
+theorem demote_lookup_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (key : K × D → U) (right : Table U G τ)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (lookup key right R)) (demote (lookup key right T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+/-- `lookup_total` keeps a coarse fact. -/
+theorem demote_lookupTotal_fiberCompleteWrt {R T : Table (K × D) H σ}
+    (key : K × D → U) (right : Table U G τ)
+    (h : FiberCompleteWrt (demote R) (demote T)) :
+    FiberCompleteWrt (demote (lookupTotal key right R))
+      (demote (lookupTotal key right T)) :=
+  demote_flatMap_fiberCompleteWrt _ h
+
+end Lookup
+
 end Mensura

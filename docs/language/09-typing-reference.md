@@ -1255,9 +1255,10 @@ rules those absences out and keeps the fact
 contains a coarse completeness fact recorded by an earlier `promote`
 (ADR 0083, `fiberCompleteWrt_of_demote`): grouping the same rows by that
 set gives whole bags.  The coarse facts the new key does not contain are
-dropped.  They survive only `promote`, `demote`, `map_bags` (any strict
-fiber map keeps them, `demote_fiberMap_fiberCompleteWrt`), and `assume`;
-every other operation clears them.  A
+dropped.  They survive `promote`, `demote`, `assume`, and the strict
+fiber maps at the current key (`demote_fiberMap_fiberCompleteWrt`):
+`map_bags`, `last`, `filter`, `flat_map`, `closed`, and a lookup whose
+right side is whole; every other operation clears them.  A
 `demote` with no downstream reducer is still admitted with no discharge;
 a reducer over the coarsened bag establishes the fact *after* the
 `demote` (section 8).

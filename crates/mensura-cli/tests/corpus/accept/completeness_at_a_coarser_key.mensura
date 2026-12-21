@@ -22,3 +22,25 @@ view usual_status {
            |> demote status
            |> last (n, desc status)
 }
+
+// Row-wise stages keep the claim too: a filter, a flat_map, and a lookup
+// into a table with one row per key.
+unit Machine {
+  machine_id: text
+}
+store machines {
+  unit { Machine }
+  attr { site: text }
+}
+
+view running_share {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> filter |_, r| r.status != "fault"
+           |> promote status
+           |> map_bags |_, b| (.n = #b)
+           |> lookup machines |k, _| (.machine_id = k.machine_id)
+           |> flat_map |_, r| (...r, .weight = r.n * 2)
+           |> demote status
+           |> map_bags |_, b| (.total = #b)
+}

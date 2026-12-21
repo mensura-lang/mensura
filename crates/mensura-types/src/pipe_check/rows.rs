@@ -52,7 +52,9 @@ pub(super) fn op_flat_map(
             cardinality,
             totality,
             completeness: table.qualifiers.completeness,
-            complete_at: Default::default(),
+            // Row-wise, so coarse facts survive (ADR 0083,
+            // `Mensura.demote_flatMap_fiberCompleteWrt`).
+            complete_at: table.qualifiers.complete_at.clone(),
             exhaustive,
             functional: Functional::new(),
             arranged: Arranged::Unclaimed,
@@ -113,7 +115,9 @@ pub(super) fn op_filter(
             cardinality: table.qualifiers.cardinality,
             totality,
             completeness: table.qualifiers.completeness,
-            complete_at: Default::default(),
+            // Row-wise, so coarse facts survive (ADR 0083,
+            // `Mensura.demote_flatMap_fiberCompleteWrt`).
+            complete_at: table.qualifiers.complete_at.clone(),
             exhaustive: Exhaustive::new(),
             functional: Functional::new(),
             arranged: Arranged::Unclaimed,
