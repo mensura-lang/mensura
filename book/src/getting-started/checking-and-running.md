@@ -28,6 +28,46 @@ store machines {
 collects all diagnostics in one pass, fixing the first error does not hide the
 others behind it.
 
+### Errors in a pipeline
+
+A view is a pipeline of stages, and each stage changes the table's type: its
+key, its columns, how many rows it has per key, and the facts the checker
+tracks, such as whether each key's rows are all there.  When a stage is
+rejected, the error comes with a note showing the table that stage received,
+pointing at the stage that produced it.  Counting readings per machine
+without saying the counts are whole:
+
+```mensura,ignore
+view counts {
+  readings |> demote taken_at
+           |> map_bags |_, b| (.n = #b)
+}
+```
+
+```console
+$ mensura check counts.mensura
+error: a reducing `map_bags` needs completeness over the current key (a fold over a partial bag is silently wrong); establish it with `assume { complete }` first, after any `demote` (a claim does not survive a coarsening below the key it was made at)
+  --> counts.mensura:13:15
+   |
+13 |            |> map_bags |_, b| (.n = #b)
+   |               ^^^^^^^^
+note: `map_bags` receives this table: key (machine_id: text), columns (temperature: real, taken_at: instant), a bag per key, not complete; it stopped being complete at this stage
+  --> counts.mensura:12:15
+   |
+12 |   readings |> demote taken_at
+   |               ^^^^^^^^^^^^^^^
+```
+
+The note says what the `map_bags` saw, a bag of readings per machine, and
+where that bag stopped being complete: the `demote`.  When the stage that lost
+a fact is further back, a second note points at it.
+
+A stage rejected only for a missing fact like this one still has a known
+result, the table it would produce with the fact, so `check` goes on to the
+stages after it and reports their errors too.  A stage whose result is
+unknown, such as one that reads a column the table does not have, ends its
+pipeline.
+
 ## `mensura run`
 
 `run` first checks the program, then creates each store in a database.  A store
