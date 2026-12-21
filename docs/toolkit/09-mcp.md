@@ -21,17 +21,30 @@ The third thing is the type.  A Mensura table's type carries facts the
 program never prints: whether a view is complete, how many rows it has
 per key, the units of its columns, which split its values depend on.
 An agent that cannot see them can only guess why a program was
-rejected.  The evidence that this helps is indirect but consistent:
-giving a model the types and typing context a language server computes
-improves what it writes (Blinn et al., "Statically Contextualizing Large
-Language Models with Typed Holes", OOPSLA 2024; Agrawal et al.,
-"Monitor-Guided Decoding of Code LMs with Static Analysis of Repository
-Context", NeurIPS 2023), and for a language a model has not seen,
-compiler feedback with a manual of its errors is what moves results
-(Li and Krishnamachari, "Compiler-Guided Inference-Time Adaptation:
-Improving GPT-5 Programming Performance in Idris", 2026).  No study we
-know of isolates hover-style annotations for agents, so this is a
-design bet the benchmark can measure later.
+rejected.
+
+The evidence that this helps is indirect but consistent:
+
+- Prompting a model with the type and typing context a language server
+  computes, including in a program that still has errors, reduces broken
+  completions, and in an ablation type definitions were the most
+  impactful context [1].  Feeding static analysis into decoding raises
+  the rate at which generated code compiles, at every model size [2], and
+  constraining decoding by the type system cuts compilation errors
+  further [3].
+- For a language the model has barely seen, the compiler is the
+  strongest signal: on Idris, iterating on local compilation errors and
+  failed tests solved 54 of 56 exercises against 22 at baseline, well
+  above adding an error guide (30) or the reference manual (34) [4].
+  The authors trace the gap to errors documentation cannot fix and a
+  compiler pinpoints.
+- On languages with almost no training data, few-shot examples beat
+  retrieved documentation in most configurations and reduced syntax
+  errors more [5], which is why the server serves the worked examples,
+  not only the prose.
+
+No study we know of isolates hover-style annotations for agents, so the
+facts layer below is a design bet the benchmark can measure later.
 
 An agent with a shell can already run `mensura check`.  The server adds
 the documentation a page at a time, structured results, the facts, and
@@ -61,13 +74,17 @@ the same surface in clients that have no shell at all.
 
 ## The facts layer
 
-One function computes what the compiler knows about a checked program,
-and three surfaces show it: `mensura describe` and `mensura check
---json` on the command line, hover in the language server, and the
-server's `describe` and `inspect` tools.  The layer lives in
+One function computes what the compiler knows about a program, and
+three surfaces show it: `mensura check` and `mensura describe` on the
+command line, hover and inlay hints in the language server, and the
+server's `check`, `describe`, and `inspect` tools.  The layer lives in
 `mensura-types`, next to the checker it reads.
 
-It reports, for a program that checks:
+It works on a program that does **not** check as well as on one that
+does (Partway types, below): the program an agent needs facts about is
+the one it is fixing.
+
+It reports:
 
 - **Every table** (store, registry, view): its kind; its key and
   columns, each with its type as written in Mensura (a dimensioned
@@ -100,15 +117,64 @@ type and its stage types on the resolved view.  The table part of this
 export is also the core of M7.5's self-description and M7.6's
 discovery, so its shape is fixed here and extended there.
 
+## Partway types
+
+A pipeline is checked stage by stage, and today the first stage that
+fails ends the view: its error is reported, and every type computed
+before it is thrown away.  Those types are what the author of the
+pipeline needs most, human or agent.  A "needs completeness" error says
+what is missing; the type that reached the failing stage says what the
+table was, and the stages before it say where the fact was lost.  The
+checker therefore keeps them.
+
+1.  **The checker records a trace as it goes.**  Each stage appends its
+    span and its output type to the view's trace, so a view that fails
+    at stage *n* still has the types after stages 1 to *n - 1*.  The
+    trace is kept on success and on failure alike.
+2.  **Every stage error carries the type that reached it.**  The
+    diagnostic gains a note with the input table's key, columns, and
+    facts, and, when the error is about a fact (completeness,
+    tie-freedom, confinement), the stage that last changed that fact:
+
+    ```
+    error: a reducing `map_bags` needs completeness over the current key
+      --> mode.mensura:21:15
+    note: the table here: key (machine_id), a bag, not complete;
+          completeness was cleared by `demote status` at 20:15
+    ```
+
+    This is the default in `mensura check`, not an option: the note is
+    short, and it is the part of the error that says where to look.
+3.  **A failed obligation does not end the trace.**  When a stage fails
+    only because a fact is missing (a reducer without completeness, an
+    order that may tie, a split that may leak), its output type is still
+    determined.  The checker reports the error and continues with that
+    type, marked as resting on an unmet obligation, so the stages after
+    it keep their types and further errors.  A stage whose output type
+    is unknown (an unknown column, a type mismatch) ends the trace, and
+    its later stages are reported as not checked.  This follows the
+    principle of a language server that always has a meaningful partial
+    program to report on [1].
+4.  **Every surface shows the trace.**  `mensura describe --stages` and
+    the `describe` tool print it for each view, a failed view included,
+    marked at the failing stage; `inspect` at a position inside a
+    pipeline gives the type at that stage; the language server shows the
+    type after each stage as an inlay hint beside its `|>`.
+
+Reporting each stage as what changed from the one before keeps the trace
+short; the full type at a stage is one `inspect` away.
+
 ## The command line
 
-- **`mensura check <file> --json`** prints the diagnostics as JSON, each
-  with its message, its start and end as line and column, and its
-  notes.  Without `--json`, nothing changes.
+- **`mensura check <file>`** adds the note of Partway types (2) to every
+  stage error.  `--json` prints the diagnostics as JSON, each with its
+  message, its start and end as line and column, its notes, and the
+  trace of the view it belongs to.
 - **`mensura describe <file> [name...]`** prints the facts of every
   table, or of the named ones, as text.  `--stages` adds each view's
-  stages, and `--json` prints the same data as JSON.  It exits nonzero,
-  with the diagnostics, when the program does not check.
+  trace, and `--json` prints the same data as JSON.  It describes a
+  program that does not check as far as the checker got, and exits
+  nonzero with the diagnostics.
 
 ## Architecture
 
@@ -145,16 +211,17 @@ argument is `path` or `source`, exactly one.
 Typecheck a program.
 
 - Arguments: the program.
-- Result: `ok`; `diagnostics`, as `mensura check --json` gives them;
+- Result: `ok`; `diagnostics`, as `mensura check --json` gives them,
+  each stage error with the type that reached it and its view's trace;
   and `rendered`, the diagnostics as `mensura check` prints them, with
-  the source line and caret, since that form is what an agent reads
-  best.
+  the source line, caret, and notes, since that form is what an agent
+  reads best.
 
 This is the tool the loop turns on: write, check, fix.
 
 ### `describe`
 
-The facts of every table in a program that checks.
+The facts of every table in a program, as far as the checker got.
 
 - Arguments: the program; optionally `names`, the tables to describe,
   and `stages`, whether to include each view's stages.
@@ -169,7 +236,8 @@ The facts of one name.
   `name` (a table, or `table.column`).
 - Result: what the name refers to, where it is declared (with the
   declaration's line), and its type and facts.  At a position inside a
-  view, the result also gives the table type after the enclosing stage.
+  pipeline, the result also gives the table type entering and leaving
+  the enclosing stage, in a view that fails as well as one that checks.
 
 `inspect` is what an agent calls on a diagnostic's position: the
 diagnostic says what is wrong, and `inspect` shows the facts at that
@@ -258,23 +326,27 @@ missing from the server.
 
 ## Order of work
 
-1.  Keep each view's checked type and stage types on the resolved view.
-2.  The facts layer's tables part, `mensura describe`, and
+1.  The stage trace in the checker, kept on success and failure, and
+    the note on every stage error (Partway types, 1 and 2).
+2.  Continuing past a failed obligation (Partway types, 3).
+3.  The facts layer's tables part, `mensura describe`, and
     `mensura check --json`.
-3.  `mensura-mcp` with `check`, `describe`, the docs, and the resources.
-4.  The resolver's name index, `inspect`, and language-server hover on
-    it.
-5.  `run` and `scaffold`.
+4.  `mensura-mcp` with `check`, `describe`, the docs, and the resources.
+5.  The resolver's name index, `inspect`, and the language server's
+    hover and inlay hints on it.
+6.  `run` and `scaffold`.
 
-Each step is usable on its own, and the first two help a person at the
+Each step is usable on its own, and the first three help a person at the
 command line as much as an agent.
 
 ## Testing
 
 - The facts layer is tested where the checker is: a stage that clears
-  completeness shows the loss at that stage, and each origin of
-  completeness is reported as itself.  Rows in the module's
-  `(src, needle)` style, over the text output.
+  completeness shows the loss at that stage, each origin of completeness
+  is reported as itself, a failing view keeps the types before its
+  failing stage, and a failed obligation leaves the stages after it
+  typed.  Rows in the module's `(src, needle)` style, over the text
+  output.
 - Each tool is a function, tested directly: a program that checks, one
   that does not (with its diagnostic's position), an `inspect` of a
   column and of a view, a `run` with a load error, a dropped output, and
@@ -300,11 +372,37 @@ command line as much as an agent.
 
 ## Open questions
 
-- **The size of a stage trace.**  A long view has many stages, and most
-  change little.  Reporting only what changed at each stage keeps it
-  short; whether the full type at each stage is ever needed is left to
-  use.
-- **Facts of a program that does not check.**  The facts layer needs a
-  checked program.  A view that fails at one stage still has types up to
-  that stage, which is exactly what an agent fixing it wants; reporting
-  them needs the checker to keep the stages it reached.
+- **Which errors leave the output type known.**  Partway types (3)
+  separates a failed obligation from an unknown output type.  The list
+  of each stage's errors on either side is settled stage by stage when
+  the trace is implemented, with a test per stage.
+- **A view that reads a failing view.**  Its sources then have a type
+  resting on an unmet obligation.  Checking it against that type
+  reports its own errors too, at the cost of errors that may vanish once
+  the first is fixed; whether to show them or only point at the source
+  is left to use.
+
+## References
+
+1.  A. Blinn, X. Li, J. H. Kim, and C. Omar.  Statically contextualizing
+    large language models with typed holes.  *Proceedings of the ACM on
+    Programming Languages* 8(OOPSLA2), article 288, 2024.
+    doi: 10.1145/3689728.
+2.  L. A. Agrawal, A. Kanade, N. Goyal, S. K. Lahiri, and S. K.
+    Rajamani.  Monitor-guided decoding of code LMs with static analysis
+    of repository context.  In *Advances in Neural Information
+    Processing Systems 36 (NeurIPS 2023)*, 2023.
+    doi: 10.52202/075280-1401.  arXiv: 2306.10763.
+3.  N. Mündler, J. He, H. Wang, K. Sen, D. Song, and M. Vechev.
+    Type-constrained code generation with language models.
+    *Proceedings of the ACM on Programming Languages* 9(PLDI), 2025.
+    doi: 10.1145/3729274.
+4.  M. Li and B. Krishnamachari.  Compiler-guided inference-time
+    adaptation: improving GPT-5 programming performance in Idris.  In
+    *IEEE SoutheastCon 2026*, 2026.
+    doi: 10.1109/SoutheastCon63549.2026.11476670.  arXiv: 2602.11481.
+5.  A. Giagnorio, A. Martin-Lopez, and G. Bavota.  No resource, no
+    benchmarks, no problem?  Evaluating and improving LLMs for code
+    generation in no-resource languages.  *IEEE Transactions on Software
+    Engineering*, 2026.  doi: 10.1109/TSE.2026.3703553.
+    arXiv: 2606.16827.
