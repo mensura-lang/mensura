@@ -1,8 +1,9 @@
 //! The `mensura lsp` language server.
 //!
 //! A synchronous LSP server over stdio (`lsp-server` + `lsp-types`) that
-//! exposes the basic feature set: full-document sync, semantic-token
-//! highlighting, and push diagnostics.  It adds no analysis of its own; it
+//! exposes full-document sync, semantic-token
+//! highlighting, push diagnostics, and hover and inlay hints from the facts
+//! layer (`docs/toolkit/09-mcp.md`).  It adds no analysis of its own; it
 //! drives the compiler pipeline and translates spans onto the wire.  See
 //! `docs/toolkit/02-lsp.md`.
 
@@ -11,6 +12,7 @@
 #![allow(clippy::mutable_key_type)]
 
 mod analysis;
+mod facts;
 mod line_index;
 
 use std::collections::HashMap;
@@ -18,15 +20,16 @@ use std::error::Error;
 
 use lsp_server::{Connection, ExtractError, Message, Notification, Request, Response};
 use lsp_types::{
-    InitializeParams, InitializeResult, PositionEncodingKind, PublishDiagnosticsParams,
-    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams,
-    SemanticTokensResult, SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+    HoverParams, HoverProviderCapability, InitializeParams, InitializeResult, InlayHintParams,
+    OneOf, PositionEncodingKind, PublishDiagnosticsParams, SemanticTokensFullOptions,
+    SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams, SemanticTokensResult,
+    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
+    TextDocumentSyncKind, Uri,
     notification::{
         DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
         PublishDiagnostics,
     },
-    request::{Request as _, SemanticTokensFullRequest},
+    request::{HoverRequest, InlayHintRequest, Request as _, SemanticTokensFullRequest},
 };
 
 use crate::analysis::{analyze, token_legend, token_modifier_legend};
@@ -82,6 +85,8 @@ fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding,
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: SemanticTokensLegend {
@@ -133,6 +138,27 @@ fn handle_request(
                     data: analyze(src, encoding).tokens,
                 })
             });
+            connection
+                .sender
+                .send(Message::Response(Response::new_ok(id, result)))?;
+        }
+        HoverRequest::METHOD => {
+            let (id, params) = cast_request::<HoverRequest>(request)?;
+            let params: HoverParams = params;
+            let at = params.text_document_position_params;
+            let result = documents
+                .get(&at.text_document.uri)
+                .and_then(|src| facts::hover(src, at.position, encoding));
+            connection
+                .sender
+                .send(Message::Response(Response::new_ok(id, result)))?;
+        }
+        InlayHintRequest::METHOD => {
+            let (id, params) = cast_request::<InlayHintRequest>(request)?;
+            let params: InlayHintParams = params;
+            let result = documents
+                .get(&params.text_document.uri)
+                .map(|src| facts::inlay_hints(src, encoding));
             connection
                 .sender
                 .send(Message::Response(Response::new_ok(id, result)))?;

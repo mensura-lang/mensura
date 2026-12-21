@@ -774,6 +774,7 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "mensura-highlight",
+ "mensura-types",
  "serde_json",
 ]
 

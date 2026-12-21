@@ -80,8 +80,8 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
   validated by `serve`'s own loader.  The root `Dockerfile` builds the
   toolchain image CI publishes.
 - `mensura-mcp`: the MCP server for agents (`docs/toolkit/09-mcp.md`):
-  `check`, `describe`, and the book (embedded at build time) as tools and
-  resources, over the facts layer `mensura_types::facts`.
+  `check`, `describe`, `inspect`, and the book (embedded at build time) as
+  tools and resources, over the facts layer `mensura_types::facts`.
 - `mensura-lsp`, `mensura-highlight`, `mensura-mdbook`: the language server
   backend, the shared source-classification layer for highlighting, and the
   mdBook preprocessor that highlights and check-gates the `book/` code
