@@ -120,17 +120,16 @@ impl Profile {
             self.rows,
             if self.rows == 1 { "" } else { "s" }
         );
-        let name = |c: &ColumnProfile| {
-            if header_name(&c.header) == c.field {
-                c.field.clone()
-            } else {
-                format!("{} (`{}`)", c.field, c.header)
-            }
+        // A field shows its header whenever the two are spelled apart, so
+        // the file's own spelling is never lost to the normalization.
+        let name = |c: &ColumnProfile| match header_note(&c.header, &c.field) {
+            Some(note) => format!("{} ({note})", c.field),
+            None => c.field.clone(),
         };
         let width = self
             .columns
             .iter()
-            .map(|c| name(c).len())
+            .map(|c| name(c).chars().count())
             .max()
             .unwrap_or(0);
         for c in &self.columns {
@@ -165,6 +164,28 @@ impl Profile {
         }
         out
     }
+}
+
+/// `header "<header>"` when `field` is not `header` spelled exactly.
+fn header_note(header: &str, field: &str) -> Option<String> {
+    (header != field).then(|| format!("header {}", quoted(header)))
+}
+
+/// `lines`, each with its comment, if any, aligned after the longest.
+fn commented(lines: &[(String, Option<String>)]) -> Vec<String> {
+    let width = lines
+        .iter()
+        .filter(|(_, c)| c.is_some())
+        .map(|(l, _)| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|(line, comment)| match comment {
+            Some(c) => format!("{line:width$}  // {c}"),
+            None => line.clone(),
+        })
+        .collect()
 }
 
 fn plural(n: usize) -> &'static str {
@@ -374,11 +395,16 @@ pub fn scaffold(
             .find(|k| columns.iter().all(|c| c.field != *k))
             .unwrap_or("row_index");
         // The key fields in the order the decision named them.
-        let key_fields: Vec<String> = key
+        // Each line carries its header when the field's name is not it.
+        let key_fields: Vec<(String, Option<String>)> = key
             .iter()
             .map(|&i| {
                 let ty = infer(&present(&table, i, options));
-                format!("  {}: {ty}", columns[i].field)
+                let field = &columns[i].field;
+                (
+                    format!("  {field}: {ty}"),
+                    header_note(&table.headers[i], field),
+                )
             })
             .collect();
         let mut fields = Vec::new();
@@ -397,10 +423,13 @@ pub fn scaffold(
                     plural(empty)
                 ));
             }
-            fields.push(format!(
-                "    {}: {ty}{}",
-                column.field,
-                if empty > 0 { "?" } else { "" }
+            fields.push((
+                format!(
+                    "    {}: {ty}{}",
+                    column.field,
+                    if empty > 0 { "?" } else { "" }
+                ),
+                header_note(&table.headers[i], &column.field),
             ));
         }
         let keyed = match &decisions.key {
@@ -437,7 +466,11 @@ pub fn scaffold(
                 let _ = writeln!(source, "unit {unit} {{\n  {position_key}: int\n}}\n");
             }
             Key::Columns(_) => {
-                let _ = writeln!(source, "unit {unit} {{\n{}\n}}\n", key_fields.join("\n"));
+                let _ = writeln!(
+                    source,
+                    "unit {unit} {{\n{}\n}}\n",
+                    commented(&key_fields).join("\n")
+                );
             }
         }
         let kind = if decisions.complete {
@@ -456,7 +489,11 @@ pub fn scaffold(
             // Without it, a key repeated in the file would not load.
             let _ = writeln!(source, "  attr* {{}}\n}}\n");
         } else {
-            let _ = writeln!(source, "  {attr} {{\n{}\n  }}\n}}\n", fields.join("\n"));
+            let _ = writeln!(
+                source,
+                "  {attr} {{\n{}\n  }}\n}}\n",
+                commented(&fields).join("\n")
+            );
         }
 
         // The bindings.
@@ -824,7 +861,7 @@ mod tests {
         ]);
         for needle in [
             "registry world_happiness",
-            "unit Country {\n  country: text\n}",
+            "unit Country {\n  country: text  // header \"Country\"\n}",
             "  attr {\n    happiness_rank: int",
             "score: real",
             "member: bool",
@@ -863,7 +900,7 @@ mod tests {
             keyed(&["Machine ID"], Rows::Several, false),
         )]);
         for needle in [
-            "unit Machine {\n  machine_id: text\n}",
+            "unit Machine {\n  machine_id: text  // header \"Machine ID\"\n}",
             "store readings",
             "attr* {",
             "several rows per key",
@@ -879,7 +916,7 @@ mod tests {
         )]);
         assert!(
             pair.source
-                .contains("unit ReadingsKey {\n  taken_at: instant\n  machine_id: text\n}"),
+                .contains("unit ReadingsKey {\n  taken_at: instant\n  machine_id: text  //"),
             "{}",
             pair.source
         );
@@ -957,7 +994,7 @@ mod tests {
         let text = profiles[0].render();
         for needle in [
             "`readings.csv`: 3 rows",
-            "machine_id  text",
+            "machine_id (header \"Machine ID\")  text",
             "2 values, up to 2 rows each",
             "empty on 1 row; no value repeats",
             "`machine_id` and `taken_at` together: no pair of values repeats",
@@ -991,6 +1028,54 @@ mod tests {
             );
         }
         assert_eq!(outputs.stores["wide"].rows.len(), 1);
+    }
+
+    // docs/toolkit/08-batch-io.md, "The profile" and "The declaration": a
+    // field spelled apart from its header shows the header, in the
+    // profile and on its declaration line; one spelled alike does not.
+    #[test]
+    fn a_field_spelled_apart_from_its_header_shows_it() {
+        let csv = "id,urlToImage,Author Name,,2019,Output,Output\n1,a,x,p,1,2,3\n";
+        let profiles = profile(
+            &[ScaffoldFile {
+                file: "articles.csv",
+                bytes: csv.as_bytes(),
+            }],
+            &Options::default(),
+        )
+        .expect("profiles");
+        let text = profiles[0].render();
+        let (scaffold, _) =
+            scaffold_and_run(&[("articles.csv", csv, keyed(&["id"], Rows::One, false))]);
+        for (field, header) in [
+            ("urltoimage", Some("urlToImage")),
+            ("author_name", Some("Author Name")),
+            ("column_4", Some("")),
+            ("column_2019", Some("2019")),
+            ("output_2", Some("Output")),
+            ("id", None),
+        ] {
+            let note = header.map(|h| format!("header \"{h}\""));
+            let row = text
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{field} ")))
+                .unwrap_or_else(|| panic!("{field}\n{text}"));
+            let line = scaffold
+                .source
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{field}:")))
+                .unwrap_or_else(|| panic!("{field}\n{}", scaffold.source));
+            match note {
+                Some(note) => {
+                    assert!(row.contains(&format!("({note})")), "{row}");
+                    assert!(line.ends_with(&format!("// {note}")), "{line}");
+                }
+                None => {
+                    assert!(!row.contains("header"), "{row}");
+                    assert!(!line.contains("//"), "{line}");
+                }
+            }
+        }
     }
 
     #[test]
