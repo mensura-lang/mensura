@@ -72,8 +72,12 @@ pipeline.
 
 `describe` prints what the checker knows about each table: its key, its
 columns, how many rows it has per key, and whether each key's rows are all
-there, with the reason.  Name tables to describe only those.  Here is the
-`counts` view once `|> assume { complete }` follows its `demote`:
+there, with the reason: a registry, `closed`, `dense`, or an `assume`, at the
+stage and view where it came from.  For a view it also says whether its rows
+are [final](../windows/finality.md), and lists every `assume` it relies on,
+in its own stages or in the views it reads, so a report can say what it
+assumed.  Name tables to describe only those.  Here is the `counts` view once
+`|> assume { complete }` follows its `demote`:
 
 ```console
 $ mensura describe counts.mensura counts --stages
@@ -81,7 +85,9 @@ view counts
   key       machine_id: text
   columns   n: int
   rows      one row per key
-  complete  yes, one row per key
+  complete  yes, assumed by `assume { complete }` at 13:15
+  final     no
+  assumes   `assume { complete }` at 13:15
   reads     readings
   stages
     12:3    readings
