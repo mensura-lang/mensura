@@ -7535,6 +7535,18 @@ mod tests {
             ("stats.mean (map (|v| cast[real] v) b.size)", ""),
             // `/` reads the `int` sum as `real` (ADR 0074 decision 2).
             ("stats.mean b.size", ""),
+            // Every statistic reads an `int` bag as `real`, and so returns
+            // a `real` over it.
+            ("stats.var_pop b.size", ""),
+            ("stats.std_pop b.size", ""),
+            ("stats.cov_pop (|r| r.size) (|r| r.temperature) b", ""),
+            ("stats.median b.size", ""),
+            ("stats.quantile 0.75 b.size", ""),
+            ("stats.std_samp b.size", "!"),
+            ("stats.corr (|r| r.size) (|r| r.size) b", "!"),
+            ("stats.skew_samp b.size", "!"),
+            ("stats.kurt_samp b.size", "!"),
+            ("stats.quantile_w 0.5 (|r| r.size) (|r| r.size) b", "!"),
             ("b.temperature |> stats.var_pop", ""),
             ("stats.var_samp b.temperature", "!"),
             ("stats.std_samp b.temperature", "!"),
@@ -7589,9 +7601,21 @@ mod tests {
             ),
             (
                 bag_ctx(),
-                "stats.var_pop b.size",
-                &["`stats.var_pop` takes a bag of `real`", "cast[real]"],
-                "b.size",
+                "stats.var_pop b.at",
+                &[
+                    "`stats.var_pop` takes a bag of `int`, a bag of `real`",
+                    "found a bag of `date`",
+                ],
+                "b.at",
+            ),
+            (
+                bag_ctx(),
+                "stats.quantile 0.5 b.note",
+                &[
+                    "`stats.quantile` takes a bag of `int`",
+                    "found a bag of `text?`",
+                ],
+                "b.note",
             ),
             // Missing values are never skipped.  `??` takes one value, so
             // an optional bag is discharged per value inside `map`, or its
