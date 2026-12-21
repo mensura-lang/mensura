@@ -85,8 +85,9 @@ grouping: the rows leave the old key, then gather under the new one.
 The first version rejected a mixed target, to keep each `group_by` one
 of the two moves.  The rejection did not survive use.  Agents read
 `group_by` as the grouping they know and wrote mixed targets, a
-category over a table keyed by a row id; the diagnostic sent them to two stages that meant exactly
-what they had written, adding turns and nothing else.  Accepting it
+category over a table keyed by a row id; the diagnostic sent them to two
+stages that meant exactly what they had written, adding turns and
+nothing else.  Accepting it
 changes no fact: the two derived stages are checked as written, so
 completeness, finality, and tie facts are the same as for the two
 explicit stages, and the reducer after a coarsening still asks for its
