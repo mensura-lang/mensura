@@ -9,6 +9,7 @@ description = "The Mensura MCP server: the book, the checker, and the facts it k
 [dependencies]
 mensura-syntax = { workspace = true }
 mensura-types = { workspace = true }
+mensura-runtime = { workspace = true }
 rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

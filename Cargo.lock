@@ -782,6 +782,7 @@ dependencies = [
 name = "mensura-mcp"
 version = "0.1.0"
 dependencies = [
+ "mensura-runtime",
  "mensura-syntax",
  "mensura-types",
  "rmcp",

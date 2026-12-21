@@ -2,8 +2,12 @@
 //! model and the same result as JSON out (`docs/toolkit/09-mcp.md`,
 //! "Tools").  The protocol layer only maps them.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
+use mensura_runtime::batch::{self, Bindings, Export, Load, OnDrop, ScaffoldFile, batch};
 use mensura_syntax::diagnostic;
 use mensura_types::facts::{self, Analysis, TableFacts};
 use serde_json::{Value, json};
@@ -159,6 +163,229 @@ pub fn inspect(
     })
 }
 
+/// A CSV table given to `run` or `scaffold`: a file to read, or its text.
+pub enum Csv {
+    Path(String),
+    Text(String),
+}
+
+impl Csv {
+    fn bytes(self, name: &str) -> Result<Vec<u8>, Refusal> {
+        match self {
+            Csv::Path(path) => std::fs::read(&path)
+                .map_err(|e| Refusal(format!("`{name}`: cannot read `{path}`: {e}"))),
+            Csv::Text(text) => Ok(text.into_bytes()),
+        }
+    }
+}
+
+/// What `run` is given besides the program.
+pub struct RunArgs {
+    /// By store or registry name.
+    pub tables: BTreeMap<String, Csv>,
+    /// A bindings file's text, as `scaffold` writes it; by default every
+    /// field reads the header of its name.
+    pub bindings: Option<String>,
+    /// The views to return; every view by default.
+    pub views: Option<Vec<String>>,
+    pub max_rows: usize,
+    pub timeout: Duration,
+}
+
+/// `run`: the program over small tables, in memory.  Its views come back
+/// as CSV text, cut at `max_rows` each.
+pub fn run(program: &Program, args: RunArgs) -> Result<Output, Refusal> {
+    let analysis = facts::analyze(&program.src);
+    let Some(resolved) = analysis.program.clone() else {
+        return Ok(Output {
+            text: format!(
+                "The program does not check, so it was not run:\n\n{}",
+                rendered(program, &analysis)
+            ),
+            data: json!({
+                "version": facts::VERSION,
+                "ok": false,
+                "diagnostics": facts::diagnostics_json(&program.src, &analysis.diagnostics),
+            }),
+        });
+    };
+    let stores: Vec<&str> = resolved.schemas.iter().map(|s| s.store.as_str()).collect();
+    let views: Vec<&str> = resolved.views.iter().map(|v| v.name.as_str()).collect();
+    for name in args.tables.keys() {
+        if !stores.contains(&name.as_str()) {
+            return Err(Refusal(format!(
+                "`tables` names `{name}`, which is not a store or registry; the program's are {}",
+                stores.join(", ")
+            )));
+        }
+    }
+    let wanted: Vec<String> = match args.views {
+        Some(wanted) => {
+            if let Some(v) = wanted.iter().find(|v| !views.contains(&v.as_str())) {
+                return Err(Refusal(format!(
+                    "no view `{v}`; the program's views are {}",
+                    views.join(", ")
+                )));
+            }
+            wanted
+        }
+        None => views.iter().map(|v| v.to_string()).collect(),
+    };
+
+    // Every store reads the rows given for it, under the file name its
+    // load entry is rebound to, as `mensura run --bind` rebinds one.
+    let mut bindings = match &args.bindings {
+        Some(text) => Bindings::from_toml(text).map_err(|e| Refusal(format!("`bindings`: {e}")))?,
+        None => Bindings::default_for(&resolved),
+    };
+    for store in args.tables.keys() {
+        if !bindings.loads.iter().any(|l| &l.store == store) {
+            bindings.loads.push(Load {
+                store: store.clone(),
+                file: String::new(),
+                options: Default::default(),
+                collapse: false,
+                columns: BTreeMap::new(),
+            });
+        }
+    }
+    let missing: Vec<&str> = bindings
+        .loads
+        .iter()
+        .map(|l| l.store.as_str())
+        .filter(|s| !args.tables.contains_key(*s))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Refusal(format!(
+            "`tables` gives no rows for {}; give each a CSV with a header row, which may have \
+             no other rows",
+            missing
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    for load in &mut bindings.loads {
+        load.file = format!("{}.csv", load.store);
+    }
+    let mut files = BTreeMap::new();
+    for (store, csv) in args.tables {
+        files.insert(format!("{store}.csv"), csv.bytes(&store)?);
+    }
+
+    // `batch` cannot be interrupted: past the time limit, stop waiting and
+    // let the worker finish on its own.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(batch(&resolved, &bindings, &files, OnDrop::KeepGoing));
+    });
+    let outputs = match rx.recv_timeout(args.timeout) {
+        Ok(Ok(outputs)) => outputs,
+        Ok(Err(errors)) => {
+            let text = errors
+                .iter()
+                .map(|e| match &e.store {
+                    Some(s) => format!("- `{s}`: {}", e.message),
+                    None => format!("- {}", e.message),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(Output {
+                text: format!("The run stopped before evaluating any view:\n{text}"),
+                data: json!({
+                    "version": facts::VERSION,
+                    "ok": false,
+                    "errors": errors
+                        .iter()
+                        .map(|e| json!({ "table": e.store, "message": e.message }))
+                        .collect::<Vec<_>>(),
+                }),
+            });
+        }
+        Err(_) => {
+            return Err(Refusal(format!(
+                "the run took longer than {} s and was abandoned; give it fewer rows",
+                args.timeout.as_secs()
+            )));
+        }
+    };
+
+    let mut text = Vec::new();
+    let mut data = serde_json::Map::new();
+    for name in &wanted {
+        let Some(export) = outputs.views.get(name) else {
+            continue;
+        };
+        let n = export.rows.len();
+        let cut = n > args.max_rows;
+        let shown = Export {
+            headers: export.headers.clone(),
+            rows: export.rows[..n.min(args.max_rows)].to_vec(),
+        };
+        let csv = String::from_utf8_lossy(&shown.csv()).into_owned();
+        let rows = if n == 1 { "row" } else { "rows" };
+        let head = if cut {
+            format!("view `{name}`, {n} {rows}, the first {}:", args.max_rows)
+        } else {
+            format!("view `{name}`, {n} {rows}:")
+        };
+        text.push(format!("{head}\n{csv}"));
+        data.insert(
+            name.clone(),
+            json!({ "rows": n, "truncated": cut, "csv": csv }),
+        );
+    }
+    if !outputs.dropped.is_empty() {
+        let lines: Vec<String> = outputs.dropped.iter().map(|d| format!("- {d}")).collect();
+        text.push(format!(
+            "Outputs left out, as a value could not be computed:\n{}",
+            lines.join("\n")
+        ));
+    }
+    Ok(Output {
+        text: text.join("\n"),
+        data: json!({
+            "version": facts::VERSION,
+            "ok": true,
+            "views": data,
+            "dropped": outputs
+                .dropped
+                .iter()
+                .map(|d| json!({
+                    "view": d.view,
+                    "key": d.key.as_ref().map(|k| k.iter().map(|(c, v)| (c.clone(), json!(v))).collect::<serde_json::Map<_, _>>()),
+                    "reason": d.reason,
+                }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// `scaffold`: a store for each file, and the bindings that load it.
+pub fn scaffold(tables: BTreeMap<String, Csv>) -> Result<Output, Refusal> {
+    if tables.is_empty() {
+        return Err(Refusal("give at least one table in `tables`".into()));
+    }
+    let mut contents = Vec::new();
+    for (file, csv) in tables {
+        let bytes = csv.bytes(&file)?;
+        contents.push((file, bytes));
+    }
+    let files: Vec<ScaffoldFile<'_>> = contents
+        .iter()
+        .map(|(file, bytes)| ScaffoldFile { file, bytes })
+        .collect();
+    let out = batch::scaffold(&files, &Default::default()).map_err(Refusal)?;
+    Ok(Output {
+        text: format!(
+            "{}\nThe bindings, for `run`'s `bindings` argument:\n\n{}",
+            out.source, out.bindings
+        ),
+        data: json!({ "source": out.source, "bindings": out.bindings }),
+    })
+}
+
 /// `docs_search`: the sections that match a query.
 pub fn docs_search(query: &str) -> Output {
     let hits = docs::search(query, 10);
@@ -264,6 +491,85 @@ mod tests {
         );
         assert!(Program::from_args(None, None).is_err());
         assert!(Program::from_args(Some("a".into()), Some("b".into())).is_err());
+    }
+
+    fn run_args(tables: &[(&str, &str)], max_rows: usize) -> RunArgs {
+        RunArgs {
+            tables: tables
+                .iter()
+                .map(|(n, csv)| (n.to_string(), Csv::Text(csv.to_string())))
+                .collect(),
+            bindings: None,
+            views: None,
+            max_rows,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    const COUNTS: &str = "unit M { id: int }\n\
+                          store s { unit { M } attr* { x: real } }\n\
+                          view v { s |> assume { complete } |> map_bags |_, b| (.n = #b) }\n";
+
+    #[test]
+    fn run_returns_each_view_cut_at_max_rows() {
+        let out = run(
+            &source(COUNTS),
+            run_args(&[("s", "id,x\n1,2.0\n1,3.0\n2,4.0\n")], 1),
+        )
+        .expect("a run");
+        assert_eq!(out.data["ok"], true);
+        assert_eq!(out.data["views"]["v"]["rows"], 2);
+        assert_eq!(out.data["views"]["v"]["truncated"], true);
+        assert!(
+            out.data["views"]["v"]["csv"] == "id,n\n1,2\n",
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn run_reports_what_stops_it() {
+        // A load error names the table, the record, and the column.
+        let out = run(&source(COUNTS), run_args(&[("s", "id,x\n1,abc\n")], 100)).expect("a run");
+        assert_eq!(out.data["ok"], false);
+        assert_eq!(out.data["errors"][0]["table"], "s");
+        assert!(out.text.contains("column `x`"), "{}", out.text);
+        // A program that does not check is not run.
+        let out = run(&source(PROGRAM), run_args(&[("s", "id,x\n")], 100)).expect("a reply");
+        assert_eq!(out.data["ok"], false);
+        assert!(
+            out.data["diagnostics"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty())
+        );
+        // Tables it cannot bind are refused.
+        for (tables, needle) in [
+            (vec![], "no rows for `s`"),
+            (
+                vec![("s", "id,x\n"), ("t", "a\n")],
+                "`t`, which is not a store",
+            ),
+        ] {
+            let Err(Refusal(why)) = run(&source(COUNTS), run_args(&tables, 100)) else {
+                panic!("{needle}: refused")
+            };
+            assert!(why.contains(needle), "`{needle}` not in: {why}");
+        }
+    }
+
+    #[test]
+    fn scaffold_bindings_run_its_stores() {
+        let csv = "Machine ID,temp\nm1,20.5\nm2,\n";
+        let out = scaffold([("machines.csv".to_string(), Csv::Text(csv.into()))].into())
+            .expect("a scaffold");
+        let src = format!(
+            "{}\nview all {{ machines }}\n",
+            out.data["source"].as_str().expect("source")
+        );
+        let mut args = run_args(&[("machines", csv)], 100);
+        args.bindings = out.data["bindings"].as_str().map(String::from);
+        let out = run(&source(&src), args).expect("a run");
+        assert_eq!(out.data["views"]["all"]["rows"], 2, "{}", out.text);
     }
 
     #[test]

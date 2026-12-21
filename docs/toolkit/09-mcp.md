@@ -262,16 +262,24 @@ Run a program over small tables.
 
 - Arguments: the program; `tables`, a map from each store or registry
   name to its rows, each a `path` to a CSV file or CSV text with a
-  header; optionally `views`, the views to return (all by default), and
-  `max_rows`, per table (default 100).
+  header; optionally `bindings`, the text of a bindings file such as
+  `scaffold` returns; optionally `views`, the views to return (all by
+  default), and `max_rows`, per table (default 100).
 - Result: per view, its rows as CSV text, the number of rows, and
   whether the text was cut at `max_rows`; the load errors, if any, each
   naming the table, the row, and the field; and the outputs dropped by a
   value too large or a `lookup_total` with no match, each with its
   reason.
 
-The tables are bound by header, as `mensura run --data` binds them,
-over the in-memory `batch` (`08-batch-io.md`), so a run writes nothing.
+Without `bindings`, the tables are bound by header, as `mensura run
+--data` binds them; with them, as `mensura run --load` does, except
+that each store reads the rows `tables` gives for it whatever file its
+entry names, as `--bind` rebinds one.  A store the bindings load must
+have rows in `tables`, a header alone if it is empty.  The bindings are
+needed for a store `scaffold` drafted, whose key is the record's
+position.  The run is over the in-memory `batch` (`08-batch-io.md`), so
+it writes nothing.  A program that does not check is not run: the
+result is its diagnostics, as `check` gives them.
 A run that exceeds a time limit (10 s by default) is abandoned with an
 error.  `batch` cannot be interrupted, so the server runs it on a worker
 thread and stops waiting for it; the thread ends when the run does.
@@ -281,7 +289,9 @@ thread and stops waiting for it; the thread ends when the run does.
 Draft store declarations from data.
 
 - Arguments: `tables`, a map from a file name to a `path` or CSV text.
-- Result: the program text `mensura scaffold` prints for those files.
+- Result: the program text `mensura scaffold` prints for those files,
+  and the bindings file `mensura scaffold --bindings` writes, for
+  `run`'s `bindings`.
 
 ### `docs_search` and `docs_read`
 

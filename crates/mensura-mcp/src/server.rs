@@ -32,6 +32,9 @@ there receives and gives, and what each name there is.
 - `describe` a view to confirm its key, columns, rows per key, and \
 completeness; with `stages`, it shows the table after each stage, also for a \
 view that does not check.
+- `run` a program that checks over a few rows to see its views' values.  \
+For data you have as CSV, `scaffold` drafts its stores and the bindings \
+that `run` takes.
 
 Give a program as `path`, a file to read, or as `source`, its text.";
 
@@ -53,6 +56,59 @@ pub struct DescribeArgs {
     pub names: Option<Vec<String>>,
     /// Include each view's stages: the table after each stage.
     pub stages: Option<bool>,
+}
+
+/// A CSV table with a header row: a file to read, or its text.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TableArg {
+    /// A CSV file to read.  Give this or `csv`.
+    pub path: Option<String>,
+    /// The CSV text.  Give this or `path`.
+    pub csv: Option<String>,
+}
+
+impl TableArg {
+    fn into_csv(self, name: &str) -> Result<tools::Csv, Refusal> {
+        match (self.path, self.csv) {
+            (Some(path), None) => Ok(tools::Csv::Path(path)),
+            (None, Some(text)) => Ok(tools::Csv::Text(text)),
+            _ => Err(Refusal(format!(
+                "`{name}`: give exactly one of `path` (a CSV file) or `csv` (its text)"
+            ))),
+        }
+    }
+}
+
+fn tables(
+    args: std::collections::BTreeMap<String, TableArg>,
+) -> Result<std::collections::BTreeMap<String, tools::Csv>, Refusal> {
+    args.into_iter()
+        .map(|(name, t)| t.into_csv(&name).map(|csv| (name, csv)))
+        .collect()
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunArgs {
+    /// A Mensura source file to read.  Give this or `source`.
+    pub path: Option<String>,
+    /// The program text.  Give this or `path`.
+    pub source: Option<String>,
+    /// The rows of each store and registry, by its name.
+    pub tables: std::collections::BTreeMap<String, TableArg>,
+    /// The bindings `scaffold` returned, as TOML text.  Without them, each
+    /// field reads the CSV column whose header is its name.
+    pub bindings: Option<String>,
+    /// The views to return; every view when absent.
+    pub views: Option<Vec<String>>,
+    /// The most rows returned per view; 100 when absent.
+    pub max_rows: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScaffoldArgs {
+    /// The tables, each by a file name such as `machines.csv`; the store
+    /// is named after it.
+    pub tables: std::collections::BTreeMap<String, TableArg>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -154,6 +210,33 @@ impl Server {
             Program::from_args(args.path, args.source)
                 .and_then(|p| tools::inspect(&p, at, args.name)),
         )
+    }
+
+    /// Run a program that checks over small tables, in memory: nothing is
+    /// written.  Returns each view's rows as CSV text, the load errors, if
+    /// any, and the outputs left out because a value could not be computed.
+    #[tool]
+    fn run(&self, Parameters(args): Parameters<RunArgs>) -> CallToolResult {
+        result((|| {
+            let program = Program::from_args(args.path, args.source)?;
+            tools::run(
+                &program,
+                tools::RunArgs {
+                    tables: tables(args.tables)?,
+                    bindings: args.bindings,
+                    views: args.views,
+                    max_rows: args.max_rows.unwrap_or(100),
+                    timeout: std::time::Duration::from_secs(10),
+                },
+            )
+        })())
+    }
+
+    /// Draft a store for each CSV table, typed from its cells and keyed by
+    /// row position, and the bindings that load it, for `run`'s `bindings`.
+    #[tool]
+    fn scaffold(&self, Parameters(args): Parameters<ScaffoldArgs>) -> CallToolResult {
+        result(tables(args.tables).and_then(tools::scaffold))
     }
 
     /// Search the Mensura book.  Returns the matching sections, each with
@@ -259,7 +342,15 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        for name in ["check", "describe", "inspect", "docs_search", "docs_read"] {
+        for name in [
+            "check",
+            "describe",
+            "inspect",
+            "run",
+            "scaffold",
+            "docs_search",
+            "docs_read",
+        ] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }
     }
