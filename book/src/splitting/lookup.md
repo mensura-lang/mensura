@@ -347,6 +347,10 @@ are about.
 - ``a lookup key is a record naming the key fields of `sites`: write
   `(.code = ...)` ``: the key lambda returns a bare value.  Wrap it in a
   record with the field the message names.
+- ``... and this value gives the fields of its `machine` key field without
+  the name: write `(.machine = k.machine)` ``: the key is a unit
+  reference, such as `k.machine`, and the table holds that unit under the
+  key field `machine`.  Label it with that name.
 - ``the key record is missing `day`, a key field of `slots` ``: name every
   key field.  When the missing field is a plain one, the message instead
   suggests `demote day` on the table looked into, for when you meant every
