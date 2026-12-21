@@ -244,7 +244,10 @@ total is, whatever the order of the values.
 - `` an `if` condition may be invalid ``: add `!! true` or `!! false` to
   the condition, in parentheses.
 - `` an `if` condition may be missing ``: add `?? true` or `?? false`.
-- ``mixing `??` with `!!` needs parentheses``: write `(x ?? a) !! b`.
+- ``mixing `??` with `!!` needs parentheses``: the message shows both
+  ways to group the expression, such as `(x ?? a) !! b` and
+  `x ?? (a !! b)`; write the one you mean.  The rest of the program is
+  still checked, so the errors after it are reported too.
 - `` `invalid` has no type here ``: use it as the default of `!!` or as a
   branch of an `if` whose other branch is a value.
 - `` `invalid` needs a reason ``: write the rule the value breaks as a

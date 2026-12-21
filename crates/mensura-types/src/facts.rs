@@ -212,32 +212,53 @@ pub fn analyze(src: &str) -> Analysis {
         Ok(tokens) => tokens,
         Err(e) => return failed(e.message, e.span),
     };
-    let program = match mensura_syntax::parse(&tokens) {
-        Ok(program) => program,
-        Err(e) => return failed(e.message, e.span),
+    // An operator meeting does not stop the parse: it is reported, with
+    // the diagnostics checking finds elsewhere (docs/toolkit/10-diagnostics.md).
+    let parse_diagnostics = |errors: &[mensura_syntax::ParseError]| -> Vec<Diagnostic> {
+        errors
+            .iter()
+            .map(|e| Diagnostic {
+                message: e.message_in(src),
+                span: e.span,
+                notes: Vec::new(),
+            })
+            .collect()
+    };
+    let (program, parse_errors) = match mensura_syntax::parse_recovering(&tokens) {
+        Ok(recovered) => (recovered.parsed.program, recovered.errors),
+        Err(errors) => {
+            return Analysis {
+                diagnostics: parse_diagnostics(&errors),
+                tables: Vec::new(),
+                declarations: Vec::new(),
+                program: None,
+            };
+        }
     };
     let declarations = declarations(&program);
     let (resolved, tables) = crate::resolve::resolve_with_facts(&program);
-    match resolved {
-        Ok(program) => Analysis {
-            diagnostics: Vec::new(),
-            tables,
-            declarations,
-            program: Some(program),
-        },
-        Err(errors) => Analysis {
-            diagnostics: errors
-                .into_iter()
-                .map(|e| Diagnostic {
-                    message: e.message,
-                    span: e.span,
-                    notes: e.notes,
-                })
-                .collect(),
-            tables,
-            declarations,
-            program: None,
-        },
+    let mut diagnostics = parse_diagnostics(&parse_errors);
+    let program = match resolved {
+        Ok(program) => Some(program),
+        Err(errors) => {
+            diagnostics.extend(
+                errors
+                    .into_iter()
+                    .filter(|e| !mensura_syntax::in_meeting(&parse_errors, e.span))
+                    .map(|e| Diagnostic {
+                        message: e.message,
+                        span: e.span,
+                        notes: e.notes,
+                    }),
+            );
+            None
+        }
+    };
+    Analysis {
+        program: program.filter(|_| diagnostics.is_empty()),
+        diagnostics,
+        tables,
+        declarations,
     }
 }
 
@@ -1139,6 +1160,34 @@ mod tests {
         ] {
             let text = described(body);
             assert!(text.contains(needle), "`{needle}` not in:\n{text}");
+        }
+    }
+
+    /// An operator meeting is reported first, checking goes on past it, and
+    /// nothing is reported inside the expression the parser grouped.
+    #[test]
+    fn checking_goes_on_past_an_operator_meeting() {
+        let src = "unit P { id: text }\n\
+                   store ps { unit { P }  attr { x: int  y: real?  f: bool? } }\n\
+                   view a { ps |> filter |_, r| r.x > 1 and r.x < 5 or r.x == 0 }\n\
+                   view b { ps |> filter |_, r| r.y !! 0.0 > 1.0 }\n\
+                   view c { ps |> flat_map |_, r| (.z = r.x + \"s\") }\n\
+                   view d { ps |> filter |_, r| r.f ?? r.x > 1 }\n";
+        let analysis = analyze(src);
+        assert!(!analysis.ok() && analysis.program.is_none());
+        let messages: Vec<&str> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 4, "{messages:?}");
+        for (message, needle) in messages.iter().zip([
+            "`r.x > 1 and (r.x < 5 or r.x == 0)`",
+            "`(r.y !! 0.0) > 1.0`",
+            "`r.f ?? (r.x > 1)`",
+            "expects a number",
+        ]) {
+            assert!(message.contains(needle), "{message}");
         }
     }
 
