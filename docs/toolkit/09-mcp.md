@@ -338,9 +338,9 @@ The reference is the page to read first: it lists every form of the
 language and links to the pages that explain each one.  The errors page
 is collected at build time from the sections headed "Errors you may
 see" or "Reading the errors", so it grows with the book and needs no
-separate upkeep.  Three pages have one today (missing values, lookups,
-partitions); a diagnostics section on every page that emits errors is a
-book gap the server makes more visible, not one it fills.
+separate upkeep.  Four pages have one today (missing values, lookups,
+partitions, finality); a diagnostics section on every page that emits
+errors is a book gap the server makes more visible, not one it fills.
 
 ## Instructions
 

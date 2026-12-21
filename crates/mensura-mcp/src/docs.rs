@@ -212,6 +212,7 @@ mod tests {
             "splitting/lookup.md",
             "splitting/partitions.md",
             "transforming/missing-and-invalid.md",
+            "windows/finality.md",
         ] {
             assert!(errors.contains(path), "{path}");
         }
