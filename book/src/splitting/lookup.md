@@ -260,6 +260,32 @@ row that shares a site, whatever the day, say so first: `demote day` on
 value per site instead, reduce the bag with `map_bags` before the lookup,
 as the next section does.
 
+## `lookup` and a SQL join
+
+`lookup` is how Mensura joins two tables.  The first example,
+
+```mensura,ignore
+machines |> lookup sites |_, r| (.code = r.site)
+```
+
+gives the rows a SQL left join of `machines` with `sites` on
+`sites.code = machines.site` would give, and `lookup_total` is the same
+join with the guarantee that no row goes unmatched.  It is narrower than a
+SQL join in three ways:
+
+- **The match is by the key of the table looked into.**  The key record
+  names exactly that table's key fields, so a lookup always matches on its
+  key, never on other columns.
+- **Every input row is kept, under its own key.**  The output has the
+  input's key, and a row that finds nothing keeps its place with the added
+  columns missing (or, with `lookup_total`, stops the run).  When the
+  table looked into has one row per key, each input row finds at most one
+  match; looking into a bag repeats the input row once per row of the bag
+  (see [Looking into a bag](#looking-into-a-bag)).
+- **Only the input's rows come out.**  A row of the table looked into that
+  no input row finds does not appear: a lookup has no right or full outer
+  form.
+
 ## Looking up a table's own statistics
 
 A common feature compares each row to its group: a patient's age against the
@@ -380,6 +406,11 @@ are about.
   `let (a, b) = ...` and look into the one you mean.
 - `` unknown source `nowhere` ``: no store, registry, view, or `let`
   binding has that name.
+- ``unsupported operation `join`; to attach columns from a table by its
+  key, use `lookup` (a row with no match gets missing values) or
+  `lookup_total` (every row must match)``: there is no `join` stage, nor
+  `merge` or `left_join`.  Write `lookup` or `lookup_total` as on this
+  page.
 - ``` `lookup_total` found no row of `sites` at (code = s9) ```, reported
   by `mensura run`: a row's key is not in the table looked into.  Check
   that the table was computed from the rows you meant; if some rows are
