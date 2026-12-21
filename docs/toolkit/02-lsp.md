@@ -4,8 +4,10 @@
 (LSP) over stdio so editors can show typed feedback as the user writes
 (`ROADMAP.md`, M5).  This document specifies the **basic** server: the two
 features that make `.mensura` files legible in an editor today, **semantic
-token highlighting** and **diagnostics**.  Hover, completion, goto-definition,
-and find-references are forward references (see the end of this document).
+token highlighting** and **diagnostics**.  Hover and inlay hints come from the
+facts layer that `mensura describe` and the MCP server share
+(`09-mcp.md`).  Completion, goto-definition, and find-references are forward
+references (see the end of this document).
 
 Scope follows the rest of the toolchain: units and scalar-key stores with
 primitive attributes (`docs/language/01-units.md`,
@@ -21,9 +23,14 @@ surface as diagnostics, not crashes.
 | Text document sync (full)     | Whole-document text on open and change.     |
 | Semantic tokens (full)        | Highlighting for an entire document.        |
 | Diagnostics (push)            | `publishDiagnostics` after each change.     |
+| Hover                         | The facts at a position (`09-mcp.md`).      |
+| Inlay hints                   | What each pipeline stage did to the table.  |
 
-Nothing else is advertised.  An editor that asks for hover or completion gets
-the protocol's empty response until those features land.
+Hover shows what `inspect` returns in the MCP server: the pipeline stage at
+the position, with the table it receives and the table it gives, and what the
+name there is.  Inlay hints sit at the end of each stage of each view, a view
+that fails included, and say what the stage changed: the key, the columns
+added or dropped, the rows per key.  Nothing else is advertised.
 
 ## Architecture: reuse the pipeline
 
@@ -212,9 +219,10 @@ flow through the editor's standard diagnostic UI.
 
 ## Forward references
 
-- Hover revealing a binding's full type (`ROADMAP.md`, M5: the type quadruple).
-  Doc comments (ADR 0011) attach to the declaration they precede and show in
-  hover, the rustdoc / Javadoc pattern.
+- Hover on a local binding (a lambda parameter, a `let` in a block), which
+  needs the resolver's name index (`09-mcp.md`).  Doc comments (ADR 0011)
+  attach to the declaration they precede and show in hover, the rustdoc /
+  Javadoc pattern.
 - Completion, goto-definition, and find-references.
 - Incremental document sync and semantic-token deltas / range requests.
 - Token modifiers: a primitive-versus-unit-reference distinction once

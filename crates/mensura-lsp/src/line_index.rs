@@ -64,6 +64,30 @@ impl LineIndex {
         let character = encoded_len(&src[line_start..offset], encoding);
         (line as u32, character)
     }
+
+    /// The byte offset of a zero-based `(line, character)`, the inverse of
+    /// [`Self::position`]; `None` past the end of the line or the source.
+    pub fn offset(
+        &self,
+        src: &str,
+        line: u32,
+        character: u32,
+        encoding: PositionEncoding,
+    ) -> Option<usize> {
+        let start = *self.line_starts.get(line as usize)?;
+        let end = self
+            .line_starts
+            .get(line as usize + 1)
+            .map_or(src.len(), |next| next - 1);
+        let mut units = 0;
+        for (i, c) in src[start..end].char_indices() {
+            if units >= character {
+                return Some(start + i);
+            }
+            units += encoded_len(c.encode_utf8(&mut [0; 4]), encoding);
+        }
+        (units >= character).then_some(end)
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +131,13 @@ mod tests {
         let x_offset = src.find('x').unwrap();
         assert_eq!(li.position(src, x_offset, PositionEncoding::Utf8), (0, 6));
         assert_eq!(li.position(src, x_offset, PositionEncoding::Utf16), (0, 3));
+        // The inverse.
+        assert_eq!(
+            li.offset(src, 0, 3, PositionEncoding::Utf16),
+            Some(x_offset)
+        );
+        assert_eq!(li.offset(src, 0, 6, PositionEncoding::Utf8), Some(x_offset));
+        assert_eq!(li.offset(src, 0, 9, PositionEncoding::Utf8), None);
+        assert_eq!(li.offset(src, 4, 0, PositionEncoding::Utf8), None);
     }
 }

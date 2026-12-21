@@ -80,7 +80,9 @@ $ cargo run -- check path/to/program.mensura
 
 `mensura lsp` is a language server: it speaks the Language Server Protocol over
 stdio, so an editor can show typed feedback and the same highlighting you see
-in this book.  Point your editor's generic LSP client at the `mensura lsp`
+in this book.  Hovering over a pipeline stage shows the table it receives and
+the table it gives, and a hint at the end of each stage says what it changed.
+Point your editor's generic LSP client at the `mensura lsp`
 command for `.mensura` files.  The server's scope is documented in
 `docs/toolkit/02-lsp.md`.
 
@@ -88,8 +90,10 @@ command for `.mensura` files.  The server's scope is documented in
 
 `mensura mcp` is a Model Context Protocol server over stdio, for coding agents.
 It gives an agent this book, a page or a section at a time, and the checker as
-tools: `check` reports a program's errors, and `describe` what the checker
-knows about each table, as `mensura describe` prints it.  Add the `mensura mcp`
+tools: `check` reports a program's errors, `describe` what the checker knows
+about each table, as `mensura describe` prints it, and `inspect` what it knows
+at one position, such as an error's: the stage there, with the table it
+receives and gives.  Add the `mensura mcp`
 command to your agent's MCP servers.  A tool takes a program as a file path or
 as its text.
 

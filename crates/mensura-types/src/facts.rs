@@ -139,7 +139,19 @@ impl TableFacts {
 pub struct Analysis {
     pub diagnostics: Vec<Diagnostic>,
     pub tables: Vec<TableFacts>,
+    /// Every top-level declaration, when the program parsed.
+    pub declarations: Vec<Declaration>,
     pub program: Option<ResolvedProgram>,
+}
+
+/// A top-level declaration: its name, what it declares, and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub name: String,
+    /// `unit`, `store`, `registry`, `shape`, `enum`, `view`, `partition`,
+    /// `import`, or `let`.
+    pub kind: &'static str,
+    pub span: Span,
 }
 
 impl Analysis {
@@ -150,6 +162,37 @@ impl Analysis {
     pub fn table(&self, name: &str) -> Option<&TableFacts> {
         self.tables.iter().find(|t| t.name == name)
     }
+
+    pub fn declaration(&self, name: &str) -> Option<&Declaration> {
+        self.declarations.iter().find(|d| d.name == name)
+    }
+}
+
+fn declarations(program: &mensura_syntax::Program) -> Vec<Declaration> {
+    use mensura_syntax::Item;
+    program
+        .items
+        .iter()
+        .filter_map(|item| {
+            let (kind, name) = match item {
+                Item::Unit(d) => ("unit", &d.name),
+                Item::Store(d) => ("store", &d.name),
+                Item::Registry(d) => ("registry", &d.name),
+                Item::Shape(d) => ("shape", &d.name),
+                Item::Enum(d) => ("enum", &d.name),
+                Item::View(d) => ("view", &d.name),
+                Item::Partition(d) => ("partition", &d.name),
+                Item::Import(d) => ("import", &d.name),
+                Item::Let(d) => ("let", &d.name),
+                Item::Export(_) => return None,
+            };
+            Some(Declaration {
+                name: name.name.clone(),
+                kind,
+                span: name.span,
+            })
+        })
+        .collect()
 }
 
 /// Lex, parse, and resolve `src`, keeping every diagnostic and the facts
@@ -162,6 +205,7 @@ pub fn analyze(src: &str) -> Analysis {
             notes: Vec::new(),
         }],
         tables: Vec::new(),
+        declarations: Vec::new(),
         program: None,
     };
     let tokens = match mensura_syntax::tokenize(src) {
@@ -172,11 +216,13 @@ pub fn analyze(src: &str) -> Analysis {
         Ok(program) => program,
         Err(e) => return failed(e.message, e.span),
     };
+    let declarations = declarations(&program);
     let (resolved, tables) = crate::resolve::resolve_with_facts(&program);
     match resolved {
         Ok(program) => Analysis {
             diagnostics: Vec::new(),
             tables,
+            declarations,
             program: Some(program),
         },
         Err(errors) => Analysis {
@@ -189,8 +235,266 @@ pub fn analyze(src: &str) -> Analysis {
                 })
                 .collect(),
             tables,
+            declarations,
             program: None,
         },
+    }
+}
+
+/// What [`inspect`] looks at: a position (a byte offset into the source)
+/// or a name, `table` or `table.column`.
+#[derive(Clone, Debug)]
+pub enum Target {
+    Offset(usize),
+    Name(String),
+}
+
+/// What [`inspect`] found, as text and as JSON.
+#[derive(Clone, Debug)]
+pub struct Inspection {
+    pub text: String,
+    pub data: Value,
+}
+
+/// The byte offset of a 1-based line and column (in characters).
+pub fn offset_of(src: &str, line: usize, column: usize) -> Option<usize> {
+    let start = if line == 1 {
+        0
+    } else {
+        src.match_indices('\n').nth(line.checked_sub(2)?)?.0 + 1
+    };
+    let text = &src[start..];
+    let text = &text[..text.find('\n').unwrap_or(text.len())];
+    let col = column.checked_sub(1)?;
+    match text.char_indices().nth(col) {
+        Some((i, _)) => Some(start + i),
+        None if col == text.chars().count() => Some(start + text.len()),
+        None => None,
+    }
+}
+
+/// The innermost operation stage, of any view, whose span holds `offset`,
+/// with its view; a source stage only when no operation holds it.
+fn stage_at(analysis: &Analysis, offset: usize) -> Option<(&TableFacts, &Trace, &Stage)> {
+    let mut best: Option<(&TableFacts, &Trace, &Stage)> = None;
+    for f in &analysis.tables {
+        let Some(trace) = &f.trace else { continue };
+        for stage in &trace.stages {
+            if !(stage.span.start <= offset && offset <= stage.span.end) {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((_, _, b)) => {
+                    let op = |s: &Stage| matches!(s.kind, StageKind::Op(_));
+                    (op(stage) && !op(b))
+                        || (op(stage) == op(b)
+                            && stage.span.end - stage.span.start < b.span.end - b.span.start)
+                }
+            };
+            if better {
+                best = Some((f, trace, stage));
+            }
+        }
+    }
+    best
+}
+
+/// The identifier at `offset`, and whether a `.` precedes it.
+fn ident_at(src: &str, offset: usize) -> Option<(String, Span, bool)> {
+    let tokens = mensura_syntax::tokenize(src).ok()?;
+    let i = tokens.iter().position(|t| {
+        t.span.start <= offset
+            && offset <= t.span.end
+            && matches!(t.kind, mensura_syntax::TokenKind::Ident(_))
+    })?;
+    let t = &tokens[i];
+    let mensura_syntax::TokenKind::Ident(name) = &t.kind else {
+        return None;
+    };
+    let dotted = i > 0 && tokens[i - 1].kind == mensura_syntax::TokenKind::Dot;
+    Some((name.clone(), t.span, dotted))
+}
+
+fn column_of<'a>(t: &'a TableType, name: &str) -> Option<&'a crate::table::Column> {
+    t.content
+        .key
+        .iter()
+        .chain(&t.content.columns)
+        .find(|c| c.name == name)
+}
+
+/// A column as `a column of <whose>: <type>[, may be missing]`, `whose`
+/// naming the table.
+fn column_text(t: &TableType, c: &crate::table::Column, whose: &str) -> String {
+    let key = t.content.key.iter().any(|k| k.name == c.name);
+    let role = if key { "a key column" } else { "a column" };
+    let missing = if t.qualifiers.totality.is_optional(&c.name) {
+        ", may be missing"
+    } else {
+        ""
+    };
+    format!("{role} of {whose}: {}{missing}", type_name(&c.domain))
+}
+
+fn first_table(p: &PipeTy) -> &TableType {
+    match p {
+        PipeTy::Table(t) | PipeTy::Pair(t, _) => t,
+    }
+}
+
+/// What the checker knows at a position or about a name: the stage of a
+/// pipeline there, with the table it receives and the table it gives, and
+/// what the name there refers to: a declaration, with its facts when it is
+/// a table, or a column of the table its stage receives.
+pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspection, String> {
+    let pos = |span: Span| {
+        let (l, c) = line_col(src, span.start);
+        format!("{l}:{c}")
+    };
+    let declared = |name: &str| -> Option<(String, Value)> {
+        let d = analysis.declaration(name)?;
+        let mut text = format!("`{name}`: a {} declared at {}", d.kind, pos(d.span));
+        let mut data = with_position(src, d.span, json!({ "name": name, "refers_to": d.kind }));
+        if let Some(f) = analysis.table(name) {
+            text.push('\n');
+            text.push_str(&render_text(src, &[f], false));
+            data["table"] = tables_json(src, &[f], false)[0].clone();
+        }
+        Some((text, data))
+    };
+    match target {
+        Target::Name(name) => {
+            if let Some((table, column)) = name.split_once('.')
+                && let Some(t) = analysis.table(table).and_then(|f| f.table.as_ref())
+            {
+                let c = column_of(t, column)
+                    .ok_or_else(|| format!("`{table}` has no column `{column}`"))?;
+                return Ok(Inspection {
+                    text: format!("`{name}`: {}", column_text(t, c, &format!("`{table}`"))),
+                    data: json!({
+                        "name": name,
+                        "refers_to": "column",
+                        "type": type_name(&c.domain),
+                        "key": t.content.key.iter().any(|k| k.name == c.name),
+                        "optional": t.qualifiers.totality.is_optional(&c.name),
+                    }),
+                });
+            }
+            let (text, data) = declared(name).ok_or_else(|| {
+                let known: Vec<&str> = analysis
+                    .declarations
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect();
+                format!(
+                    "no declaration `{name}`; the program declares {}",
+                    known.join(", ")
+                )
+            })?;
+            Ok(Inspection { text, data })
+        }
+        Target::Offset(offset) => {
+            let mut text = Vec::new();
+            let mut data = json!({});
+            let stage = stage_at(analysis, *offset);
+            let ident = ident_at(src, *offset);
+            if let Some((name, span, dotted)) = &ident {
+                let input = stage.and_then(|(_, trace, s)| {
+                    let i = *s.inputs.first()?;
+                    trace.stages[i].output.as_ref().map(first_table)
+                });
+                let output = stage.and_then(|(_, _, s)| s.output.as_ref().map(first_table));
+                let as_column = |t: Option<&TableType>, whose: &str| {
+                    let t = t?;
+                    let c = column_of(t, name)?;
+                    Some((
+                        format!(
+                            "`{name}`: {}",
+                            column_text(t, c, &format!("the table {whose}"))
+                        ),
+                        json!({
+                            "name": name,
+                            "refers_to": "column",
+                            "type": type_name(&c.domain),
+                            "optional": t.qualifiers.totality.is_optional(&c.name),
+                        }),
+                    ))
+                };
+                let found = if *dotted {
+                    as_column(input, "this stage receives")
+                        .or_else(|| as_column(output, "this stage gives"))
+                        .or_else(|| {
+                            input.map(|_| {
+                                (
+                                    format!(
+                                        "`{name}`: no column of the table this stage \
+                                         receives has this name"
+                                    ),
+                                    json!({ "name": name, "refers_to": null }),
+                                )
+                            })
+                        })
+                } else {
+                    declared(name).or_else(|| as_column(input, "this stage receives"))
+                };
+                if let Some((t, mut d)) = found {
+                    text.push(t);
+                    if let Value::Object(pos) = position(src, *span) {
+                        d["at"] = Value::Object(pos);
+                    }
+                    data["name"] = d;
+                }
+            }
+            if let Some((f, trace, s)) = stage {
+                let kind = match &s.kind {
+                    StageKind::Source(_) => "source",
+                    StageKind::Op(_) => "stage",
+                };
+                let status = match &s.status {
+                    Status::Checked => String::new(),
+                    Status::Unmet(facts) => format!(
+                        " (lacks {})",
+                        facts
+                            .iter()
+                            .map(|f| f.name())
+                            .collect::<Vec<_>>()
+                            .join(" and ")
+                    ),
+                    Status::Failed => " (failed)".into(),
+                    Status::NotChecked => " (not checked)".into(),
+                };
+                text.push(format!(
+                    "{kind} `{}` at {} in view `{}`{status}",
+                    stage_text(src, s),
+                    pos(s.span),
+                    f.name
+                ));
+                let input = s
+                    .inputs
+                    .first()
+                    .and_then(|&i| trace.stages[i].output.as_ref());
+                if let Some(input) = input {
+                    text.push(format!("  receives  {}", pipe_summary(input)));
+                }
+                match &s.output {
+                    Some(out) => text.push(format!("  gives     {}", pipe_summary(out))),
+                    None => text.push("  gives     unknown".into()),
+                }
+                data["view"] = json!(f.name);
+                data["stage"] = stage_json(src, s);
+                data["stage"]["input"] = input.map(pipe_json).unwrap_or(Value::Null);
+            }
+            if text.is_empty() {
+                return Err("nothing the checker knows is at this position: \
+                            point at a name or inside a stage of a view"
+                    .into());
+            }
+            Ok(Inspection {
+                text: text.join("\n"),
+                data,
+            })
+        }
     }
 }
 
@@ -327,6 +631,30 @@ fn pipe_summary(p: &PipeTy) -> String {
         PipeTy::Table(t) => summary(t),
         PipeTy::Pair(a, b) => format!("a pair: {}; and {}", summary(a), summary(b)),
     }
+}
+
+/// One short line per operation stage of every view, at the end of the
+/// stage: what it did to the table.  An editor shows these beside the
+/// pipeline (`docs/toolkit/09-mcp.md`, "Partway types").
+pub fn stage_hints(analysis: &Analysis) -> Vec<(usize, String)> {
+    let mut hints = Vec::new();
+    for f in &analysis.tables {
+        let Some(trace) = &f.trace else { continue };
+        for stage in &trace.stages {
+            if matches!(stage.kind, StageKind::Op(_)) {
+                let effect = stage_effect(trace, stage);
+                const MAX: usize = 72;
+                let label = if effect.chars().count() > MAX {
+                    format!("{}...", effect.chars().take(MAX - 3).collect::<String>())
+                } else {
+                    effect
+                };
+                hints.push((stage.span.end, label));
+            }
+        }
+    }
+    hints.sort_by_key(|(at, _)| *at);
+    hints
 }
 
 /// What a stage did, from its first input's type to its output's.
@@ -728,5 +1056,61 @@ mod tests {
         assert_eq!(tables[0]["stages"][2]["operation"], "map_bags");
         assert_eq!(tables[0]["stages"][2]["lacks"][0], "completeness");
         assert_eq!(tables[0]["stages"][2]["output"]["rows"], "one per key");
+    }
+
+    // docs/toolkit/09-mcp.md, `inspect`: at a position, the stage there
+    // with what it receives and gives, and what the name there is; or the
+    // facts of a name.
+    #[test]
+    fn inspect_says_what_is_at_a_position_or_a_name() {
+        let src = format!(
+            "{READINGS}view v {{ readings |> demote taken_at\n\
+             |> map_bags |_, b| (.n = #b)\n\
+             |> flat_map |_, r| (.m = r.nope + r.n) }}"
+        );
+        let analysis = analyze(&src);
+        let at = |line, col| Target::Offset(offset_of(&src, line, col).expect("in the source"));
+        for (target, needle) in [
+            (
+                at(4, 4),
+                "stage `map_bags |_, b| (.n = #b)` at 4:4 in view `v` (lacks completeness)",
+            ),
+            (at(4, 4), "receives  key (machine_id: text), columns ("),
+            (
+                at(4, 4),
+                "gives     key (machine_id: text), columns (n: int), one row per key",
+            ),
+            (
+                at(5, 30),
+                "`nope`: no column of the table this stage receives",
+            ),
+            (
+                at(5, 37),
+                "`n`: a column of the table this stage receives: int",
+            ),
+            (at(5, 4), "(failed)"),
+            (at(5, 4), "gives     unknown"),
+            (at(3, 12), "`readings`: a store declared at 2:7"),
+            (at(3, 12), "source `readings` at 3:10 in view `v`"),
+            (
+                Target::Name("readings.temperature".into()),
+                "a column of `readings`: real, may be missing",
+            ),
+            (
+                Target::Name("readings.machine_id".into()),
+                "a key column of `readings`: text",
+            ),
+            (Target::Name("Reading".into()), "a unit declared at 1:6"),
+        ] {
+            let text = inspect(&analysis, &src, &target).expect("found").text;
+            assert!(text.contains(needle), "`{needle}` not in:\n{text}");
+        }
+        for (target, needle) in [
+            (Target::Name("nope".into()), "no declaration `nope`"),
+            (Target::Name("readings.nope".into()), "has no column `nope`"),
+        ] {
+            let why = inspect(&analysis, &src, &target).expect_err("not found");
+            assert!(why.contains(needle), "`{needle}` not in: {why}");
+        }
     }
 }

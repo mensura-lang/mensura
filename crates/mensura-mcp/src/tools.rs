@@ -128,6 +128,37 @@ pub fn describe(program: &Program, names: &[String], stages: bool) -> Result<Out
     Ok(Output { text, data })
 }
 
+/// `inspect`: the facts at a position (1-based line and column) or of a
+/// name (`table` or `table.column`).
+pub fn inspect(
+    program: &Program,
+    at: Option<(usize, usize)>,
+    name: Option<String>,
+) -> Result<Output, Refusal> {
+    let analysis = facts::analyze(&program.src);
+    let target = match (at, name) {
+        (Some((line, column)), None) => {
+            facts::Target::Offset(facts::offset_of(&program.src, line, column).ok_or_else(
+                || Refusal(format!("the program has no line {line}, column {column}")),
+            )?)
+        }
+        (None, Some(name)) => facts::Target::Name(name),
+        _ => {
+            return Err(Refusal(
+                "give exactly one of a `line` and `column`, or a `name`".into(),
+            ));
+        }
+    };
+    let found = facts::inspect(&analysis, &program.src, &target).map_err(Refusal)?;
+    let mut data = found.data;
+    data["version"] = json!(facts::VERSION);
+    data["ok"] = json!(analysis.ok());
+    Ok(Output {
+        text: found.text,
+        data,
+    })
+}
+
 /// `docs_search`: the sections that match a query.
 pub fn docs_search(query: &str) -> Output {
     let hits = docs::search(query, 10);
@@ -233,6 +264,20 @@ mod tests {
         );
         assert!(Program::from_args(None, None).is_err());
         assert!(Program::from_args(Some("a".into()), Some("b".into())).is_err());
+    }
+
+    #[test]
+    fn inspect_takes_a_diagnostics_position() {
+        let program = source(PROGRAM);
+        let line = check(&program).data["diagnostics"][0]["line"]
+            .as_u64()
+            .expect("a line");
+        let out = inspect(&program, Some((line as usize, 16)), None).expect("a stage");
+        assert!(out.text.contains("lacks completeness"), "{}", out.text);
+        assert_eq!(out.data["stage"]["operation"], "map_bags");
+        assert!(inspect(&program, None, Some("s".into())).is_ok());
+        assert!(inspect(&program, None, None).is_err());
+        assert!(inspect(&program, Some((99, 1)), None).is_err());
     }
 
     #[test]

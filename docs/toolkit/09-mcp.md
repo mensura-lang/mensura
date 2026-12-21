@@ -105,11 +105,15 @@ It reports:
   `assume`, with its span; `closed`; a completed grid or an exhaustive
   axis; or a claim at a coarser key carried back to it.  A report can
   then say what it assumed.
-- **Every name at a position**: what it refers to (a unit, store,
-  registry, view, column, enum, function, or local binding), where it is
-  declared, and its type with the facts above.  This needs the resolver
-  to record, for each name it resolves, the declaration it found; the
-  language server's go-to-definition will read the same index.
+- **Every name at a position**: what it refers to, where it is
+  declared, and its type with the facts above.  A top-level name (a
+  unit, store, registry, shape, enum, view, partition, import, or
+  constant) is found among the program's declarations; a field after a
+  `.` inside a stage, among the columns of the table the stage receives
+  or gives.  A local binding (a lambda parameter, a `let` in a block) is
+  not covered yet: that needs the resolver to record, for each name it
+  resolves, the declaration it found, and the language server's
+  go-to-definition will read the same index.
 
 `resolve` computes the table types today and keeps only a view's columns
 and cardinality.  The layer's first step is to keep each view's checked
@@ -341,8 +345,9 @@ missing from the server.
 3.  The facts layer's tables part, `mensura describe`, and
     `mensura check --json`.
 4.  `mensura-mcp` with `check`, `describe`, the docs, and the resources.
-5.  The resolver's name index, `inspect`, and the language server's
-    hover and inlay hints on it.
+5.  `inspect`, and the language server's hover and inlay hints on it.
+    The resolver's name index, for local bindings and go-to-definition,
+    follows.
 6.  `run` and `scaffold`.
 
 Each step is usable on its own, and the first three help a person at the

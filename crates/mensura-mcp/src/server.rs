@@ -27,6 +27,8 @@ before writing: it lists every form of the language and links to the pages \
 that explain each one.  `docs_search` finds the page for a topic.
 - `check` every change, and act on the diagnostics: they say what to write.  \
 A pipeline error notes the table its stage received.
+- `inspect` the position a diagnostic names: it shows the table the stage \
+there receives and gives, and what each name there is.
 - `describe` a view to confirm its key, columns, rows per key, and \
 completeness; with `stages`, it shows the table after each stage, also for a \
 view that does not check.
@@ -51,6 +53,20 @@ pub struct DescribeArgs {
     pub names: Option<Vec<String>>,
     /// Include each view's stages: the table after each stage.
     pub stages: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectArgs {
+    /// A Mensura source file to read.  Give this or `source`.
+    pub path: Option<String>,
+    /// The program text.  Give this or `path`.
+    pub source: Option<String>,
+    /// A 1-based line, with `column`: such as a diagnostic's position.
+    pub line: Option<usize>,
+    /// A 1-based column, in characters, with `line`.
+    pub column: Option<usize>,
+    /// Instead of a position: a table, or a column as `table.column`.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -118,6 +134,26 @@ impl Server {
                 args.stages.unwrap_or(false),
             )
         }))
+    }
+
+    /// The facts at a position of a Mensura program, such as a diagnostic's:
+    /// the pipeline stage there, with the table it receives and the table it
+    /// gives, and what the name there refers to.  Or the facts of a name: a
+    /// table, or a column as `table.column`.  Works on a program that does
+    /// not check.
+    #[tool]
+    fn inspect(&self, Parameters(args): Parameters<InspectArgs>) -> CallToolResult {
+        let at = match (args.line, args.column) {
+            (Some(l), Some(c)) => Some((l, c)),
+            (None, None) => None,
+            _ => {
+                return result(Err(Refusal("give `line` and `column` together".into())));
+            }
+        };
+        result(
+            Program::from_args(args.path, args.source)
+                .and_then(|p| tools::inspect(&p, at, args.name)),
+        )
     }
 
     /// Search the Mensura book.  Returns the matching sections, each with
@@ -223,7 +259,7 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        for name in ["check", "describe", "docs_search", "docs_read"] {
+        for name in ["check", "describe", "inspect", "docs_search", "docs_read"] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }
     }
