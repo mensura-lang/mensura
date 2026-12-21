@@ -319,7 +319,8 @@ for each column: its field name, its inferred type, the rows where it
 is empty, and whether its values repeat (how many values, and the most
 rows one of them is on).  It lists the pairs of columns whose values
 together never repeat, when neither does alone, at most three.  Then
-it states the decisions the second step takes.  It writes nothing.
+it states the decisions the second step takes, and what each wrong
+key loses (below).  It writes nothing.
 
 ### The decisions
 
@@ -327,7 +328,16 @@ it states the decisions the second step takes.  It writes nothing.
   (`--key`, by field name or header), or the record's position
   (`--by-position`), for a file whose rows are the entities, such as a
   log.  A key column must have a value on every row, and must not be
-  `real`.
+  `real`.  The key is a claim about meaning, all the columns that
+  identify and only those, and each way of getting it wrong loses a
+  check: a position key makes every row a new entity, so a duplicated
+  or conflicting row is never caught; a key missing a column rejects
+  rows that are fine; and a key with a column that does not identify
+  (an attribute) splits a conflict into two entities, so it is not
+  caught either.  The help and the profile say so, as consequences,
+  not as advice.  The profile says which columns repeat but proposes
+  no key: a column whose values do not repeat may be unique by
+  accident.
 - **Rows per key**: `one` (`attr`) or `several` (`attr*`).  `one` is
   refused when a key value repeats in the file, naming it and the
   records it is on.  `several` is refused with `--by-position`, under

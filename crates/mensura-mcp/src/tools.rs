@@ -390,7 +390,12 @@ A file cannot say what it means.  Call `scaffold` again with, for each \
 table: `key`, the columns that identify the entity a row is about (or \
 `by_position: true` when each record is an entity, as in a log); `rows`, \
 \"one\" or \"several\" rows per key; and `complete`, true when the file \
-lists every entity there is.";
+lists every entity there is.  The key is the columns that identify what a \
+row is about, all of them and only them.  A position key makes every row a \
+new entity, so a duplicated or conflicting row is never caught; a key \
+missing a column rejects rows that are fine; a key with a column that does \
+not identify splits a conflict into two entities, so it is never caught \
+either.";
 
 /// `scaffold`: without the decisions, what each table holds; with them,
 /// its store declaration and the bindings that load it.

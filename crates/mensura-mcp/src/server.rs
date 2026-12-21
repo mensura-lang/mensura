@@ -37,6 +37,12 @@ view that does not check.
 - `run` a program that checks over a few rows to see its views' values.  \
 For data you have as CSV, `scaffold` shows what each file holds; call it \
 again with what the file means to get its store.
+- A table's key, in `scaffold` or written by hand, is the columns that \
+identify what a row is about, all of them and only them.  A position key, or \
+`attr*` over a unit with no fields, never catches a duplicated or conflicting \
+row; a key missing a column rejects rows that are fine; a key with a column \
+that does not identify splits a conflict into two entities, so it is never \
+caught.
 
 Give a program as `path`, a file to read, or as `source`, its text.";
 
@@ -120,11 +126,14 @@ pub struct ScaffoldTableArg {
     pub path: Option<String>,
     /// The CSV text.  Give this or `path`.
     pub csv: Option<String>,
-    /// The columns that identify the entity a row is about, by field name
-    /// or header.
+    /// The columns that identify the entity a row is about, all of them
+    /// and only them, by field name or header.  A missing column rejects
+    /// rows that are fine; a column that does not identify splits a
+    /// conflict into two entities, so it is never caught.
     pub key: Option<Vec<String>>,
-    /// Key each row by its position in the file instead: each record is an
-    /// entity, as in a log.
+    /// Key each row by its position in the file instead: each record is a
+    /// new entity, as in a log, so a duplicated or conflicting row is never
+    /// caught.
     pub by_position: Option<bool>,
     /// How many rows an entity may have: "one" or "several".
     pub rows: Option<RowsArg>,
@@ -295,6 +304,11 @@ impl Server {
     /// with what each table means (its `key`, `rows` per key, and whether
     /// it is `complete`), it checks those answers against the data and
     /// writes the declaration, and the bindings when `run` needs them.
+    /// The key is the columns that identify what a row is about, all of
+    /// them and only them: a position key never catches a duplicated or
+    /// conflicting row, a key missing a column rejects rows that are
+    /// fine, and a key with a column that does not identify never catches
+    /// a conflict.
     #[tool]
     fn scaffold(&self, Parameters(args): Parameters<ScaffoldArgs>) -> CallToolResult {
         result(scaffold_tables(args.tables).and_then(tools::scaffold))
