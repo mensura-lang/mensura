@@ -94,7 +94,8 @@ It reports:
   registry, its `lateness` contracts (a bound on an `instant` in the
   largest of d, h, min, s, and ms that divides it, and in milliseconds,
   with the unit named, in the JSON); for a view, the part of a
-  partition it is in, and the splits its values depend on.  A store
+  partition it is in, the splits its values depend on, whether its rows
+  are final, and what it assumes (below).  A store
   lists its key and columns as declared.  A view lists its key in the
   order its pipeline gives it (its source's key, then each key column
   a stage adds), and its columns by name.  Storage and export put a
@@ -106,11 +107,38 @@ It reports:
   stage.  It answers the question a rejection raises, "where did
   completeness go?", by pointing at the `demote` that cleared it.
 - **How a table is complete.**  Read off the stages, not tracked by the
-  checker: the stage at which the fact last became true is its origin.
-  The answer is one of: one row per key; a registry at its own key; an
-  `assume`, with its span; `closed`; a completed grid or an exhaustive
-  axis; or a claim at a coarser key carried back to it.  A report can
-  then say what it assumed.
+  checker.  Walking back from a view's result, the stage at which the
+  fact last became true is its origin: a stage whose input lacked it, or
+  a source.  A source that is a view continues into that view's own
+  stages, so the origin is named where it is, in whichever view.  The
+  origin is one of: one row per key (a store with one row per key, or a
+  stage that leaves one row per key); a registry at its own key, by
+  mechanism; `closed`; `dense`; or an `assume`, with its span.  After
+  the origin come the steps that kept the fact while changing what it
+  is about: a `dense` that completed the grid, and each key move, with
+  what it moved over (the completed grid, an exhaustive axis, one row
+  per key, or a fact at a coarser key).  A key move over a coarser key
+  carries back a fact recorded where the table was last complete, so
+  the walk goes on from there to that fact's origin.  A view that is
+  not complete has no origin.  A reducing `map_bags` leaves one row per
+  key, but its rows are only as good as the bags it folded, so the walk
+  passes it and names where those bags became complete.
+- **Whether a view's rows are final**: a rerun after more data arrives
+  adds rows and changes none.  `closed` establishes it (closed windows
+  are final) when the rows it closes only grow: a registry's, or a
+  final view's, through stages that place or regroup rows without
+  reading another table (`window`, `demote`, `promote`, `filter`,
+  `flat_map`, `assume`).  It is kept by the stages that compute each
+  row from a settled bag or row of the same key, `filter`, `flat_map`,
+  `map_bags`, `promote`, and `assume`, and by `dense`, whose filled rows
+  are stable under append for the same population.  Anything else ends
+  it: a coarsening `demote` merges settled bags into one that still
+  grows, and a `lookup` reads a table that may change.  The answer
+  names the `closed` stage, or says the rows are not known to be final.
+- **What a view assumes**: every `assume` in its stages and in the
+  views it reads, through a source or a `lookup`, each with its claim
+  and its position.  A report can then say what it assumed, whether or
+  not the claim is the origin of the view's completeness.
 - **Every name at a position**: what it refers to, where it is
   declared, and its type with the facts above.  A top-level name (a
   unit, store, registry, shape, enum, view, partition, import, or
@@ -120,6 +148,16 @@ It reports:
   not covered yet: that needs the resolver to record, for each name it
   resolves, the declaration it found, and the language server's
   go-to-definition will read the same index.
+
+In the JSON, a table's `complete_by` is the list of steps, origin
+first, each an object with `by` (`"one row per key"`, `"registry"`,
+`"closed"`, `"dense"`, `"assume"`, `"key move"`, or `"stage"` for any
+other stage); a step at a stage has the stage's `text`, its `view`, and
+its position, a step at a source has its `table`, and a key move has
+`over` (`"grid"`, `"exhaustive axis"`, `"one row per key"`, `"coarser
+key"`) when it moved over something.  The list is empty when the table
+is not complete.  A view also has `final`, a boolean, with `final_by`,
+the `closed` step or `null`, and `assumes`, a list of steps.
 
 `resolve` computes the table types today and keeps only a view's columns
 and cardinality.  The layer's first step is to keep each view's checked
