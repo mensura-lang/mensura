@@ -540,7 +540,16 @@ fn dispatch_op(
                 "last",
                 "dense",
             ];
-            let hint = suffix(other, OPS.iter().map(|s| s.to_string()));
+            // A name from SQL or a dataframe library points at the lookups,
+            // which attach a table by its own key (issue #243).
+            let hint = if matches!(other, "join" | "merge" | "left_join") {
+                "; to attach columns from a table by its key, use `lookup` \
+                 (a row with no match gets missing values) or `lookup_total` \
+                 (every row must match)"
+                    .to_string()
+            } else {
+                suffix(other, OPS.iter().map(|s| s.to_string()))
+            };
             Err(error(
                 format!("unsupported operation `{other}`{hint}"),
                 span,
@@ -3150,6 +3159,19 @@ mod tests {
                 pipe_ty(&s, piped),
                 "`{bare}` vs `{piped}`"
             );
+        }
+    }
+
+    #[test]
+    fn a_dataframe_join_name_points_at_lookup() {
+        let s = sample_sources();
+        for (src, needle) in [
+            ("readings |> join machines", "use `lookup`"),
+            ("readings |> join machines", "`lookup_total`"),
+            ("readings |> merge machines", "use `lookup`"),
+            ("readings |> left_join machines", "use `lookup`"),
+        ] {
+            assert_rejects(&s, src, needle);
         }
     }
 
