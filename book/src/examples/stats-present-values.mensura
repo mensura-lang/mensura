@@ -1,0 +1,38 @@
+import stats
+
+unit Machine {
+  id: text
+}
+store machines {
+  unit { Machine }
+  attr { site: text }
+}
+
+// A registry is the whole bag of each machine, and a filter keeps what
+// remains whole, so the reducer needs no `assume { complete }`.
+registry readings {
+  unit { Machine }
+  attr* {
+    taken_at: instant
+    temperature: real?
+  }
+}
+
+// One row per machine that has at least one temperature.
+view mean_present {
+  readings
+  |> filter |_, r| not (r.temperature is missing)
+  |> map_bags |_, b| (.mean = stats.mean b.temperature)
+}
+
+// One row per machine; `mean` is missing where it had no temperature.
+view per_machine {
+  machines |> lookup mean_present |k, _| (.id = k.id)
+}
+
+// One row per reading, with its machine's mean beside it.
+view deviation {
+  readings
+  |> lookup mean_present |k, _| (.id = k.id)
+  |> flat_map |_, r| (...r, .deviation = r.temperature - r.mean)
+}

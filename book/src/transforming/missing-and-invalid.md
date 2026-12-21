@@ -88,7 +88,9 @@ the `then` branch, and `or` does the same in the `else` branch:
 A `filter` narrows the rows it keeps the same way, so a column it tests is
 not optional after it: `rising` in the example keeps the rows where
 `(r.level > r.previous) ?? false` holds, which have a `previous`, so its
-`previous` column is total.
+`previous` column is total.  This is how a statistic skips missing values:
+see [Over the present values
+only](statistics.md#over-the-present-values-only).
 
 A test on a computed value removes nothing, since there is no name to
 narrow.  Compute the value into a column first, as `whole_only` does in the
