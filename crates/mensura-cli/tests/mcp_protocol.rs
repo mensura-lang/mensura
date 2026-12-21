@@ -54,7 +54,15 @@ fn a_session_initializes_lists_checks_and_reads() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    for name in ["check", "describe", "docs_search", "docs_read"] {
+    for name in [
+        "check",
+        "describe",
+        "inspect",
+        "run",
+        "scaffold",
+        "docs_search",
+        "docs_read",
+    ] {
         assert!(tools.contains(&name), "{name}: {tools:?}");
     }
     let check = &responses[&3]["result"];

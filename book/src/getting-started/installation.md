@@ -93,8 +93,9 @@ It gives an agent this book, a page or a section at a time, and the checker as
 tools: `check` reports a program's errors, `describe` what the checker knows
 about each table, as `mensura describe` prints it, and `inspect` what it knows
 at one position, such as an error's: the stage there, with the table it
-receives and gives.  Add the `mensura mcp`
-command to your agent's MCP servers.  A tool takes a program as a file path or
-as its text.
+receives and gives.  `run` runs a program over a few rows of CSV, in memory,
+and `scaffold` drafts stores for CSV data, as `mensura run` and `mensura
+scaffold` do.  Add the `mensura mcp` command to your agent's MCP servers.  A
+tool takes a program as a file path or as its text.
 
 With the toolchain in place, write your [first store](first-store.md).
