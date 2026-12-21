@@ -330,11 +330,21 @@ becomes a hole *inside* the machine's bag.  So the claim is made where
 the fold happens: the `assume` sits after the `demote`, at the key the
 reducer folds.  The obligation is the reducer's, exactly as above.
 
+`demote ts` names the column that leaves the key.  `group_by machine`
+names the key that stays instead, and is the same stage here: the
+checker works out that `ts` leaves.  Stating the key you want keeps the
+stage right when the input's key grows, say by a window upstream.  The
+key columns `group_by` keeps stay in their order, and any attribute it
+names joins the key after them, as with `promote`.  A `group_by` either
+removes key columns or adds attributes, not both; for both, write two
+stages.  It groups by columns only: to group by a computed value,
+compute it as a column in a `flat_map` first.
+
 ## A statistic of the whole table
 
-Demote every key field and the whole table becomes one bag.  The result
-has no key at all: it is **keyless**, and a keyless table has a single
-fiber, so a reducer over it gives at most one row.
+`group_by ()` makes the whole table one bag, whatever its key.  The
+result has no key at all: it is **keyless**, and a keyless table has a
+single fiber, so a reducer over it gives at most one row.
 
 ```mensura
 {{#include ../examples/view-whole-table.mensura}}
@@ -348,8 +358,8 @@ silently assumes everywhere else.
 
 Over an empty `orders` there is no bag to reduce, so `amount_summary`
 has **no row**, not a row of missing values: the count of an empty table
-is no row rather than `0`.  A composite key needs each field named, as
-`demote cohort id`.
+is no row rather than `0`.  `demote` of every key field, as
+`demote cohort id`, is the same stage.
 
 Every row can read a keyless table with a lookup that names no key; see
 [Looking up a whole-table statistic](../splitting/lookup.md#looking-up-a-whole-table-statistic).

@@ -8,6 +8,193 @@ use crate::table::{Cardinality, Column, Completeness, Lineage, TableType};
 
 use super::{PipeTy, error, expect_table, is_group_prefix, te};
 
+/// The key move a `group_by` target stands for (ADR 0084): the columns
+/// that leave the key, or the attributes that join it, in the order
+/// `demote` and `promote` take them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyMove {
+    Demote(Vec<String>),
+    Promote(Vec<String>),
+}
+
+/// Why a `group_by` target names no single key move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupByError {
+    /// The target name at this position is not a column.
+    Unknown(usize),
+    /// The target name at this position repeats an earlier one.
+    Repeated(usize),
+    /// The target is the current key.
+    Unchanged,
+    /// The target leaves out these key columns and adds these attributes.
+    Mixed {
+        dropped: Vec<String>,
+        added: Vec<String>,
+    },
+}
+
+/// The move from a table's `key`, with attributes `attrs`, to the key
+/// `target`: shared by the checker and the runtime, so both read a
+/// `group_by` as the same `demote` or `promote` (ADR 0084).
+pub fn group_by_move(
+    key: &[&str],
+    attrs: &[&str],
+    target: &[&str],
+) -> Result<KeyMove, GroupByError> {
+    for (i, name) in target.iter().enumerate() {
+        if target[..i].contains(name) {
+            return Err(GroupByError::Repeated(i));
+        }
+        if !key.contains(name) && !attrs.contains(name) {
+            return Err(GroupByError::Unknown(i));
+        }
+    }
+    let dropped: Vec<String> = key
+        .iter()
+        .filter(|c| !target.contains(c))
+        .map(|c| c.to_string())
+        .collect();
+    let added: Vec<String> = target
+        .iter()
+        .filter(|c| !key.contains(c))
+        .map(|c| c.to_string())
+        .collect();
+    match (dropped.is_empty(), added.is_empty()) {
+        (true, true) => Err(GroupByError::Unchanged),
+        (false, true) => Ok(KeyMove::Demote(dropped)),
+        (true, false) => Ok(KeyMove::Promote(added)),
+        (false, false) => Err(GroupByError::Mixed { dropped, added }),
+    }
+}
+
+/// `group_by cols` (ADR 0084): the target's names, or none for `()`, and
+/// the span of each.  Anything else is a computed key, which is rejected
+/// with the way to compute it as a column first.
+pub(super) fn group_by_target<'a>(
+    args: &[&'a Expr],
+    span: Span,
+) -> Result<Vec<(&'a str, Span)>, Vec<TypeError>> {
+    match args {
+        [] => Err(error(
+            "`group_by` needs the target key: column names, or `()` for the \
+             empty key",
+            span,
+        )),
+        [arg] if matches!(&arg.kind, ExprKind::Record(items) if items.is_empty()) => Ok(Vec::new()),
+        _ => {
+            let mut names = Vec::new();
+            let mut errs = Vec::new();
+            for arg in args {
+                match &arg.kind {
+                    ExprKind::Name(name) => names.push((name.as_str(), arg.span)),
+                    _ => errs.push(not_a_column_name(
+                        arg,
+                        "`group_by` takes column names, or `()` alone for the \
+                         empty key; to group by a computed value, compute it as a \
+                         column in a `flat_map` first, then group by that column",
+                    )),
+                }
+            }
+            if errs.is_empty() {
+                Ok(names)
+            } else {
+                Err(errs)
+            }
+        }
+    }
+}
+
+/// The `group_by` diagnostics, in words, at the target names' spans.
+pub(super) fn group_by_error(
+    table: &TableType,
+    target: &[(&str, Span)],
+    err: GroupByError,
+    span: Span,
+) -> TypeError {
+    let group = |name: &str| {
+        is_group_prefix(&table.content.key, name) || is_group_prefix(&table.content.columns, name)
+    };
+    match err {
+        GroupByError::Unknown(i) => {
+            let (name, at) = target[i];
+            if group(name) {
+                te(group_message(name), at)
+            } else {
+                let cols = table.content.key.iter().chain(&table.content.columns);
+                let hint = crate::suggest::suffix(name, cols.map(|c| c.name.clone()));
+                te(format!("unknown column `{name}`{hint}"), at)
+            }
+        }
+        GroupByError::Repeated(i) => {
+            let (name, at) = target[i];
+            te(format!("`group_by` names `{name}` more than once"), at)
+        }
+        GroupByError::Unchanged => te(
+            "`group_by` names the table's current key, so nothing moves; \
+             remove the stage",
+            span,
+        ),
+        GroupByError::Mixed { dropped, added } => {
+            let names: Vec<&str> = target.iter().map(|(n, _)| *n).collect();
+            te(
+                format!(
+                    "`group_by` would both move {} out of the key and {} into \
+                     it; write two stages: `demote {} |> group_by {}`",
+                    quoted(&dropped),
+                    quoted(&added),
+                    dropped.join(" "),
+                    names.join(" "),
+                ),
+                span,
+            )
+        }
+    }
+}
+
+/// The deferral of key moves on a flattened compound component (ADR 0032).
+pub(super) fn group_message(name: &str) -> String {
+    format!(
+        "`{name}` is a unit-reference group; key moves on its components are \
+         not yet supported"
+    )
+}
+
+/// A key-move argument written as a dotted name (`machine.id`): the
+/// flattened column of a unit reference, whose moves are deferred with
+/// the group's (ADR 0032).  `None` for any other expression.
+pub(super) fn dotted_component(arg: &Expr) -> Option<String> {
+    match &arg.kind {
+        ExprKind::Name(name) => Some(name.to_string()),
+        ExprKind::Member(base, field) => {
+            dotted_component(base).map(|base| format!("{base}.{}", field.name))
+        }
+        _ => None,
+    }
+}
+
+/// The deferral for a dotted component, or the operation's own message
+/// for any other argument that is not a column name.
+pub(super) fn not_a_column_name(arg: &Expr, otherwise: &str) -> TypeError {
+    match &arg.kind {
+        ExprKind::Member(..) => match dotted_component(arg) {
+            Some(dotted) => te(
+                format!(
+                    "`{dotted}` is a component of a unit reference; key moves \
+                     on its components are not yet supported"
+                ),
+                arg.span,
+            ),
+            None => te(otherwise.to_string(), arg.span),
+        },
+        _ => te(otherwise.to_string(), arg.span),
+    }
+}
+
+fn quoted(cols: &[String]) -> String {
+    let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
+    names.join(", ")
+}
+
 /// `promote cols` (section 6.3, Tier A): promote each named column into the
 /// key. A column must be total to enter the key (ADR 0013, and the
 /// `demote_promote` inverse-domain side condition, ADR 0024); lineage is
@@ -44,7 +231,7 @@ pub(super) fn op_promote(
     let mut cols: Vec<(&str, Span)> = Vec::new();
     for arg in args {
         let ExprKind::Name(col) = &arg.kind else {
-            errs.push(te("`promote` expects column names", arg.span));
+            errs.push(not_a_column_name(arg, "`promote` expects column names"));
             continue;
         };
         cols.push((col, arg.span));
@@ -155,7 +342,7 @@ pub(super) fn op_demote(
     let mut to_drop: Vec<String> = Vec::new();
     for arg in args {
         let ExprKind::Name(col) = &arg.kind else {
-            errs.push(te("`demote` expects column names", arg.span));
+            errs.push(not_a_column_name(arg, "`demote` expects column names"));
             continue;
         };
         if !table.content.key.iter().any(|c| &c.name == col) {

@@ -78,7 +78,7 @@ both rows.
 | 0064 | A repeated key is a load error unless the binding sets `collapse` | Accepted; amends 0058 |
 | 0065 | `lookup_total` requires a match: an unmatched row fails the view | Accepted; amends 0025 |
 | 0066 | A lookup is aligned along the fields its key record copies (`.f = k.f`) | Accepted; amends 0048, 0051; diagnostic narrowed by 0067 |
-| 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic |
+| 0067 | A table may have an empty key (a view, or a store of `unit U {}`): at most one row, looked up with no key function | Accepted; amends 0051, 0066's diagnostic; extended by 0084 |
 | 0068 | Reals may start or end with their dot; `parse[T!]` reads what each `format` spec writes, plus grouping `{:,}` | Accepted; amends 0057; amended by 0073 |
 | 0069 | `fold_by`: an ordered fold by a data key, with any `T -> T -> T` combiner; `unicode.join` | Accepted; `first_by`/`last_by` bindings per 0080 |
 | 0070 | Loader `skip_lines` and `has_header`; a header that is not unique bound only by a checked `position` | Accepted; extends 0058 |
@@ -95,3 +95,4 @@ both rows.
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
 | 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Accepted; amends 0015 |
 | 0083 | Completeness at a coarser key survives a refine, reduce, coarsen round trip | Accepted; amends 0035 |
+| 0084 | `group_by` states the target key; the checker derives the `demote` or `promote` | Accepted; extends 0067 |

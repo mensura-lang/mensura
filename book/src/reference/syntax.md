@@ -102,6 +102,9 @@ The stages:
 - `map_bags |k, b| record`: reduce or scan each bag.
 - `promote column ...`: move columns into the key.
 - `demote column ...`: move columns out of the key.
+- `group_by column ...`: make the named columns the key, moving the
+  others out or the named attributes in; `group_by ()` gives the empty
+  key.
 - `lookup table |k, r| key_record`: read another table at a key.
 - `lookup_total table |k, r| key_record`: the same, where every row must
   find one.
@@ -129,12 +132,13 @@ and `map_bags |k, b| ()` gives each key once.  To drop rows, use
 `filter`; its condition may not be missing, so state what a missing one
 decides with `?? false` or `?? true`.
 
-A table may have no key.  `demote` of every key column gives one bag of
-all the rows, and a reducer over it gives one row.  A lookup into a
-table with no key takes no key function: every row reads that one row.
+A table may have no key.  `group_by ()`, or `demote` of every key
+column, gives one bag of all the rows, and a reducer over it gives one
+row.  A lookup into a table with no key takes no key function: every
+row reads that one row.
 
 ```mensura,ignore
-view whole { t |> demote k1 k2 |> assume { complete } |> map_bags |_, b| (.m = stats.mean b.x) }
+view whole { t |> group_by () |> assume { complete } |> map_bags |_, b| (.m = stats.mean b.x) }
 view v { t |> lookup_total whole }
 ```
 
