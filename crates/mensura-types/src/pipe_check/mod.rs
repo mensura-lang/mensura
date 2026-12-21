@@ -38,7 +38,10 @@ use assume::op_assume;
 use bags::op_map_bags;
 use dense::op_dense;
 use join::{JoinKind, op_join};
-use keys::{op_demote, op_pivot, op_promote, op_unpivot};
+pub use keys::{GroupByError, KeyMove, group_by_move};
+use keys::{
+    group_by_error, group_by_target, group_message, op_demote, op_pivot, op_promote, op_unpivot,
+};
 pub use partition::{CheckedPartition, type_partition, view_demands};
 use propagate::propagate_reach;
 use rows::{op_filter, op_flat_map};
@@ -547,6 +550,9 @@ fn dispatch_op(
     input: PipeTy,
     span: Span,
 ) -> Result<PipeTy, Vec<TypeError>> {
+    if op == "group_by" {
+        return group_by(sources, args, input, span);
+    }
     // Reach is computed centrally (ADR 0048): every handler carries its
     // input's, and the rules below replace it, so one place holds them all.
     let before = match &input {
@@ -575,9 +581,10 @@ fn dispatch_op(
             // pointed diagnostic ("no `map` in Mensura: `flat_map` receives a
             // row, `map_bags` receives the bag") instead of the generic
             // edit-distance suggestion below.
-            const OPS: [&str; 16] = [
+            const OPS: [&str; 17] = [
                 "promote",
                 "demote",
+                "group_by",
                 "flat_map",
                 "filter",
                 "map_bags",
@@ -654,6 +661,58 @@ fn dispatch_op(
         "map_bags" | "assume" | "dense" | "demote" => result,
         _ => clear_grid_facts(result),
     })
+}
+
+/// `group_by cols` (ADR 0084): a derived form, checked as the `demote` or
+/// `promote` its target implies from the input's key, so every rule of
+/// that stage (reach, gradings, completeness) runs as its own.
+fn group_by(
+    sources: &Sources,
+    args: &[&Expr],
+    input: PipeTy,
+    span: Span,
+) -> Result<PipeTy, Vec<TypeError>> {
+    let target = group_by_target(args, span)?;
+    let PipeTy::Table(table) = &input else {
+        return Err(error("expected a single table, found a pair", span));
+    };
+    let key = key_columns(table);
+    let attrs: Vec<&str> = table
+        .content
+        .columns
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    let names: Vec<&str> = target.iter().map(|(n, _)| *n).collect();
+    let key_refs: Vec<&str> = key.iter().map(String::as_str).collect();
+    let (inner, moved) = match group_by_move(&key_refs, &attrs, &names) {
+        Ok(KeyMove::Demote(cols)) => ("demote", cols),
+        Ok(KeyMove::Promote(cols)) => ("promote", cols),
+        Err(e) => return Err(vec![group_by_error(table, &target, e, span)]),
+    };
+    // A flattened compound component moves only with its group, which
+    // the key moves defer (ADR 0032).
+    if let Some(col) = moved.iter().find(|c| c.contains('.')) {
+        let group = col.split('.').next().unwrap_or(col);
+        return Err(error(group_message(group), span));
+    }
+    // A promoted column is written, so its diagnostics point at it; a
+    // demoted one is not, so they point at the operation.
+    let at = |col: &str| {
+        target
+            .iter()
+            .find(|(n, _)| *n == col)
+            .map_or(span, |(_, s)| *s)
+    };
+    let exprs: Vec<Expr> = moved
+        .iter()
+        .map(|c| Expr {
+            kind: ExprKind::Name(c.clone()),
+            span: at(c),
+        })
+        .collect();
+    let refs: Vec<&Expr> = exprs.iter().collect();
+    dispatch_op(sources, inner, &refs, input, span)
 }
 
 /// The identity of a `split` site: its stage's source position, which
@@ -1238,6 +1297,21 @@ mod tests {
                 "more than once",
             ),
             ("readings |> assume { whatever }", "assume"),
+            // `group_by` states the target key (ADR 0084).
+            ("readings |> group_by", "needs the target key"),
+            ("readings |> group_by ts", "nothing moves"),
+            ("readings |> group_by bogus", "unknown column `bogus`"),
+            ("readings |> group_by ts machine machine", "more than once"),
+            (
+                "readings |> group_by (ts + 1)",
+                "compute it as a column in a `flat_map`",
+            ),
+            (
+                "readings |> promote machine |> group_by machine flag",
+                "write two stages",
+            ),
+            // The derived stage's own rules and diagnostics apply.
+            ("readings |> group_by ts note", "to be total"),
         ] {
             assert_rejects(&s, src, needle);
         }

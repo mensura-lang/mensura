@@ -36,7 +36,7 @@ mod work;
 use bags::eval_map_bags;
 use dense::eval_dense;
 use join::{JoinKind, eval_join};
-use keys::{eval_demote, eval_pivot, eval_promote, eval_unpivot};
+use keys::{eval_demote, eval_group_by, eval_pivot, eval_promote, eval_unpivot};
 pub use materialize::{DroppedOutput, Materialized, RunError, materialize_views};
 use rows::{eval_filter, eval_flat_map};
 use split::{eval_bind, eval_split};
@@ -519,6 +519,7 @@ fn apply_op(
         "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
         "assume" => Ok(TableVal::Table(expect_table(input)?)),
         "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
+        "group_by" => Ok(TableVal::Table(eval_group_by(expect_table(input)?, args)?)),
         "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
         "closed" => Ok(TableVal::Table(eval_closed(
             expect_table(input)?,
@@ -2152,6 +2153,45 @@ mod tests {
                 Value::Int(7),
             ]]
         );
+    }
+
+    #[test]
+    fn group_by_gives_the_rows_of_the_move_it_derives() {
+        // ADR 0084: `group_by` is a derived form, the `demote` or
+        // `promote` its target implies from the input's key.
+        let schema = r#"
+            unit Triple {
+              a: text
+              b: text
+              c: text
+            }
+            store t {
+              unit { Triple }
+              attr { x: int  y: text }
+            }
+        "#;
+        let text = |s: &str| Value::Text(s.into());
+        let data = [(
+            "t",
+            vec![
+                vec![text("a1"), text("b1"), text("c1"), Value::Int(7), text("p")],
+                vec![text("a1"), text("b2"), text("c1"), Value::Int(8), text("q")],
+                vec![text("a2"), text("b1"), text("c2"), Value::Int(9), text("p")],
+            ],
+        )];
+        for (grouped, moved) in [
+            ("t |> group_by b", "t |> demote a c"),
+            ("t |> group_by c a", "t |> demote b"),
+            ("t |> group_by ()", "t |> demote a b c"),
+            ("t |> group_by a b c y", "t |> promote y"),
+            (
+                "t |> demote b |> group_by a c b",
+                "t |> demote b |> promote b",
+            ),
+        ] {
+            let rows = |body: &str| eval_over(schema, &format!("view v {{ {body} }}"), &data);
+            assert_eq!(rows(grouped), rows(moved), "{grouped}");
+        }
     }
 
     #[test]

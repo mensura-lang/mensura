@@ -711,6 +711,25 @@ struct Walk<'a> {
     visiting: &'a mut Vec<usize>,
 }
 
+/// The operation a stage acts as: a `group_by` is reported as written but
+/// is the `demote` or `promote` it derived (ADR 0084), told apart by
+/// whether its key shrank or grew.
+fn acts_as<'a>(trace: &Trace, stage: &Stage, op: &'a str) -> &'a str {
+    if op != "group_by" {
+        return op;
+    }
+    let key_len = |p: &PipeTy| first_table(p).content.key.len();
+    let before = stage
+        .inputs
+        .first()
+        .and_then(|&i| trace.stages[i].output.as_ref());
+    match (before, stage.output.as_ref()) {
+        (Some(b), Some(a)) if key_len(a) < key_len(b) => "demote",
+        (Some(b), Some(a)) if key_len(a) > key_len(b) => "promote",
+        _ => op,
+    }
+}
+
 fn complete_out(trace: &Trace, i: usize) -> bool {
     trace.stages[i]
         .output
@@ -796,7 +815,7 @@ impl Walk<'_> {
                     steps.extend(from.into_iter().rev());
                     break;
                 }
-                StageKind::Op(op) => op.as_str(),
+                StageKind::Op(op) => acts_as(trace, stage, op),
             };
             let input_complete =
                 !stage.inputs.is_empty() && stage.inputs.iter().all(|&i| complete_out(trace, i));
@@ -868,7 +887,7 @@ impl Walk<'_> {
             let stage = &trace.stages[cur];
             match &stage.kind {
                 StageKind::Source(name) => return self.named(name).final_by,
-                StageKind::Op(op) => match (op.as_str(), &stage.inputs[..]) {
+                StageKind::Op(op) => match (acts_as(trace, stage, op), &stage.inputs[..]) {
                     ("closed", &[input]) if self.appends(trace, input) => {
                         return Some(Step {
                             by: By::Closed,
@@ -904,7 +923,7 @@ impl Walk<'_> {
                         _ => false,
                     };
                 }
-                StageKind::Op(op) => match (op.as_str(), &stage.inputs[..]) {
+                StageKind::Op(op) => match (acts_as(trace, stage, op), &stage.inputs[..]) {
                     (
                         "filter" | "flat_map" | "window" | "demote" | "promote" | "assume",
                         &[input],

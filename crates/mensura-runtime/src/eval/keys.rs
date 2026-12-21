@@ -2,12 +2,47 @@
 
 use std::collections::BTreeMap;
 
-use mensura_syntax::{Expr, ExprKind};
+use mensura_syntax::{Expr, ExprKind, Span};
 use mensura_types::ColumnType;
+use mensura_types::pipe_check::{KeyMove, group_by_move};
 
 use crate::value::{Row, Value};
 
 use super::{Col, EvalError, KeyVal, SourceTable, col, err, internal, key_of};
+
+/// `group_by cols` (ADR 0084): the `demote` or `promote` the target
+/// implies from the table's key, computed by the checker's own rule.
+pub(super) fn eval_group_by(table: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
+    let mut target = Vec::new();
+    for arg in args {
+        match &arg.kind {
+            ExprKind::Name(name) => target.push(name.as_str()),
+            ExprKind::Record(items) if items.is_empty() => {}
+            _ => return internal("`group_by` expects column names or `()`"),
+        }
+    }
+    let key: Vec<&str> = table.key.iter().map(|c| c.name.as_str()).collect();
+    let attrs: Vec<&str> = table.attrs.iter().map(|c| c.name.as_str()).collect();
+    let (demote, moved) = match group_by_move(&key, &attrs, &target) {
+        Ok(KeyMove::Demote(cols)) => (true, cols),
+        Ok(KeyMove::Promote(cols)) => (false, cols),
+        Err(_) => return internal("`group_by` with no single key move"),
+    };
+    // The runtime reads only the names; the span is never reported.
+    let exprs: Vec<Expr> = moved
+        .into_iter()
+        .map(|c| Expr {
+            kind: ExprKind::Name(c),
+            span: Span::new(0, 0),
+        })
+        .collect();
+    let refs: Vec<&Expr> = exprs.iter().collect();
+    if demote {
+        eval_demote(table, &refs)
+    } else {
+        eval_promote(table, &refs)
+    }
+}
 
 /// `promote cols` (section 6.3): promote the named attribute columns into
 /// the key, in argument order.
