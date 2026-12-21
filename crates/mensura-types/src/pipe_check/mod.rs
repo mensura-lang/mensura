@@ -1483,6 +1483,34 @@ mod tests {
     }
 
     #[test]
+    fn an_unlabelled_unit_key_names_its_group() {
+        // A table keyed by a unit reference holds it under a group, so the
+        // reference itself must be labelled with the group's name.
+        let by_home = from_cols(
+            "by_home",
+            "Home",
+            vec![
+                scol("home.code", ColumnType::Text, ColumnRole::Key, false),
+                scol("n", ColumnType::Int, ColumnRole::Attr, false),
+            ],
+        );
+        let s = record_key_sources().with("by_home", by_home);
+        for (src, needle) in [
+            (
+                "homes |> lookup by_home |_, r| r.home",
+                "write `(.home = r.home)`",
+            ),
+            (
+                "homes |> lookup by_home |_, r| { let h = r.home; h }",
+                "write `(.home = h)`",
+            ),
+        ] {
+            assert_rejects(&s, src, needle);
+        }
+        pipe_ty(&s, "homes |> lookup by_home |_, r| (.home = r.home)").expect("labelled");
+    }
+
+    #[test]
     fn a_lookup_key_record_must_be_exactly_the_right_key() {
         let s = record_key_sources();
         // A prefix: the plain missing field gets the `demote` hint.

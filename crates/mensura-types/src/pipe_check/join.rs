@@ -96,7 +96,7 @@ pub(super) fn op_join(
             // A block body is read through to its key record (ADR 0072).
             let (inner, body) = peel_block(&ctx, body)?;
             let key_ty = type_key(inner.as_ref().unwrap_or(&ctx), body)?;
-            check_join_key(&key_ty, right_name, right, body.span)?;
+            check_join_key(&key_ty, right_name, right, body)?;
         }
         None if !right.content.key.is_empty() => {
             let record = key_heads(right)
@@ -245,8 +245,9 @@ fn check_join_key(
     key_ty: &Ty,
     right_name: &str,
     right: &TableType,
-    span: Span,
+    body: &Expr,
 ) -> Result<(), Vec<TypeError>> {
+    let span = body.span;
     let fields = key_heads(right);
     let listed = fields
         .iter()
@@ -271,6 +272,34 @@ fn check_join_key(
     let mut given = BTreeMap::new();
     let mut errs = Vec::new();
     flatten_key(key_ty, "", &mut given, &mut errs, span);
+
+    // A unit value given bare, such as `k.machine`, is a record of the
+    // unit's own key fields; when the right table holds that unit under a
+    // group, name the group rather than report its fields one by one.
+    if errs.is_empty()
+        && let Some(group) = unlabelled_group(&given, right)
+    {
+        let value = dotted(body).unwrap_or_else(|| "...".to_string());
+        let record = fields
+            .iter()
+            .map(|f| {
+                if *f == group {
+                    format!(".{f} = {value}")
+                } else {
+                    format!(".{f} = ...")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(error(
+            format!(
+                "a lookup key is a record naming the key fields of `{right_name}`, \
+                 and this value gives the fields of its `{group}` key field \
+                 without the name: write `({record})`"
+            ),
+            span,
+        ));
+    }
 
     let columns: BTreeMap<&str, &ColumnType> = right
         .content
@@ -348,6 +377,45 @@ fn check_join_key(
         errs.push(te(message, span));
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// The right key's group whose fields the key record gives unlabelled: the
+/// record's paths are exactly the group's columns with `group.` removed,
+/// and none of them is a key column as it stands.
+fn unlabelled_group<'a>(
+    given: &BTreeMap<String, (ColumnType, Optionality)>,
+    right: &'a TableType,
+) -> Option<&'a str> {
+    if given.is_empty()
+        || right
+            .content
+            .key
+            .iter()
+            .any(|c| given.contains_key(&c.name))
+    {
+        return None;
+    }
+    key_heads(right).into_iter().find(|head| {
+        let prefix = format!("{head}.");
+        let inner: Vec<&str> = right
+            .content
+            .key
+            .iter()
+            .filter_map(|c| c.name.strip_prefix(prefix.as_str()))
+            .collect();
+        !inner.is_empty()
+            && inner.len() == given.len()
+            && inner.iter().all(|f| given.contains_key(*f))
+    })
+}
+
+/// The source text of a name or a member path, such as `k.machine`.
+fn dotted(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name.clone()),
+        ExprKind::Member(inner, field) => Some(format!("{}.{}", dotted(inner)?, field.name)),
+        _ => None,
+    }
 }
 
 /// The key record's field names: each key column, a unit reference's
