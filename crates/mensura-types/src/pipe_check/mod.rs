@@ -28,6 +28,7 @@ mod partition;
 mod propagate;
 mod rows;
 mod split;
+pub mod trace;
 mod view;
 mod windows;
 
@@ -40,7 +41,8 @@ pub use partition::{CheckedPartition, type_partition, view_demands};
 use propagate::propagate_reach;
 use rows::{op_filter, op_flat_map};
 use split::{op_split, op_union};
-pub use view::{type_view, type_view_body};
+use trace::{Checked, Fact, Stage, StageKind, Status, Trace};
+pub use view::{trace_view, type_view, type_view_body};
 use windows::{op_closed, op_last, op_window};
 
 // The names the tests reach through `use super::*`.
@@ -88,6 +90,9 @@ pub struct Sources {
     /// The checked partitions, by name, for a view's demands (ADR 0050).
     /// Their parts are bound in `bound` as `name.part`.
     partitions: BTreeMap<String, PartitionInfo>,
+    /// For each `let` name of the view body being checked, the stages of
+    /// its [`Trace`] that computed it.
+    origins: BTreeMap<String, Vec<usize>>,
 }
 
 /// What a view's demands need to know of a checked partition (ADR 0050):
@@ -149,12 +154,17 @@ impl Sources {
 
     /// Bind a name to any pipeline value (used by a view body's `let`, which may
     /// hold a `split` pair as well as a table).
-    fn bind(&mut self, name: &str, pipe: PipeTy) {
+    fn bind(&mut self, name: &str, pipe: PipeTy, from: Vec<usize>) {
         self.bound.insert(name.to_string(), pipe);
+        self.origins.insert(name.to_string(), from);
     }
 
     fn get(&self, name: &str) -> Option<&PipeTy> {
         self.bound.get(name)
+    }
+
+    fn origin(&self, name: &str) -> Option<&[usize]> {
+        self.origins.get(name).map(Vec::as_slice)
     }
 
     /// The keyless `store` whose rows `table` is, when it is keyless and
@@ -232,36 +242,81 @@ fn error(message: impl Into<String>, span: Span) -> Vec<TypeError> {
 
 /// Type a pipeline expression, collecting all diagnostics.
 pub fn type_pipeline(sources: &Sources, expr: &Expr) -> Result<PipeTy, Vec<TypeError>> {
+    let checked = check_pipeline(sources, expr, &mut Trace::default());
+    match checked.out {
+        Some(out) if checked.errs.is_empty() => Ok(out),
+        _ => Err(checked.errs),
+    }
+}
+
+/// Type a pipeline expression, recording its stages in `trace`.  The
+/// result's type is kept past a stage that fails only for want of a fact
+/// (see [`trace`]), with that stage's error among the result's errors.
+fn check_pipeline(sources: &Sources, expr: &Expr, trace: &mut Trace) -> Checked {
+    let read = |name: &str, trace: &mut Trace| -> Checked {
+        let Some(pipe) = sources.get(name) else {
+            let message = if sources.ambient.contains_key(name) {
+                format!("`{name}` is a constant, not a table")
+            } else {
+                sources.unknown(name)
+            };
+            return Checked::failed(error(message, expr.span));
+        };
+        // A `let` name continues the stages that computed it.
+        let from = match sources.origin(name) {
+            Some(from) => from.to_vec(),
+            None => vec![trace.push(Stage {
+                kind: StageKind::Source(name.to_string()),
+                span: expr.span,
+                inputs: Vec::new(),
+                output: Some(pipe.clone()),
+                status: Status::Checked,
+            })],
+        };
+        Checked {
+            out: Some(pipe.clone()),
+            from,
+            errs: Vec::new(),
+        }
+    };
     match &expr.kind {
-        ExprKind::Name(name) => match sources.get(name) {
-            Some(pipe) => Ok(pipe.clone()),
-            None if sources.ambient.contains_key(name) => Err(error(
-                format!("`{name}` is a constant, not a table"),
-                expr.span,
-            )),
-            None => Err(error(sources.unknown(name), expr.span)),
-        },
+        ExprKind::Name(name) => read(name, trace),
         // A part of a partition, `by_patient.train` (ADR 0050).
         ExprKind::Member(..) if table_name(expr).is_some() => {
             let name = table_name(expr).unwrap_or_default();
-            match sources.get(&name) {
-                Some(pipe) => Ok(pipe.clone()),
-                None => Err(error(sources.unknown(&name), expr.span)),
+            if sources.get(&name).is_none() {
+                return Checked::failed(error(sources.unknown(&name), expr.span));
             }
+            read(&name, trace)
         }
         ExprKind::Tuple(items) if items.len() == 2 => {
-            let a =
-                type_pipeline(sources, &items[0]).and_then(|p| expect_table(p, items[0].span))?;
-            let b =
-                type_pipeline(sources, &items[1]).and_then(|p| expect_table(p, items[1].span))?;
-            Ok(PipeTy::Pair(a, b))
+            let mut errs = Vec::new();
+            let mut from = Vec::new();
+            let mut sides = Vec::new();
+            for item in items {
+                let side = check_pipeline(sources, item, trace);
+                errs.extend(side.errs);
+                from.extend(side.from);
+                sides.push(side.out.and_then(|p| match expect_table(p, item.span) {
+                    Ok(t) => Some(t),
+                    Err(e) => {
+                        errs.extend(e);
+                        None
+                    }
+                }));
+            }
+            let out = match (sides.remove(0), sides.remove(0)) {
+                (Some(a), Some(b)) => Some(PipeTy::Pair(a, b)),
+                _ => None,
+            };
+            Checked { out, from, errs }
         }
         ExprKind::Binary(BinOp::Pipe, lhs, rhs) => {
-            let input = type_pipeline(sources, lhs)?;
-            apply_application(sources, rhs, Some(input))
+            let input = check_pipeline(sources, lhs, trace);
+            apply_application(sources, rhs, Some(input), trace)
         }
-        ExprKind::App(..) => apply_application(sources, expr, None),
-        _ => Err(error("not a pipeline expression", expr.span)),
+        ExprKind::App(..) => apply_application(sources, expr, None, trace),
+        _ => Checked::failed(error("not a pipeline expression", expr.span)),
     }
 }
 
@@ -311,11 +366,14 @@ fn expect_table(pipe: PipeTy, span: Span) -> Result<TableType, Vec<TypeError>> {
 fn apply_application(
     sources: &Sources,
     op_expr: &Expr,
-    piped: Option<PipeTy>,
-) -> Result<PipeTy, Vec<TypeError>> {
+    piped: Option<Checked>,
+    trace: &mut Trace,
+) -> Checked {
     let (head, mut args) = flatten_app(op_expr);
     let ExprKind::Name(op) = &head.kind else {
-        return Err(error("expected a pipeline operation", op_expr.span));
+        let mut errs = piped.map(|p| p.errs).unwrap_or_default();
+        errs.extend(error("expected a pipeline operation", op_expr.span));
+        return Checked::failed(errs);
     };
     let input = match piped {
         Some(input) => input,
@@ -325,12 +383,74 @@ fn apply_application(
             // form is partial application (ADR 0018, open question 2), not yet
             // supported.
             let Some(last) = args.pop() else {
-                return Err(error("a pipeline operation needs an input", head.span));
+                return Checked::failed(error("a pipeline operation needs an input", head.span));
             };
-            type_pipeline(sources, last)?
+            check_pipeline(sources, last, trace)
         }
     };
-    dispatch_op(sources, op, &args, input, head.span)
+    let span = Span::new(
+        head.span.start,
+        args.last().map_or(head.span.end, |a| a.span.end),
+    );
+    let Checked {
+        out: input,
+        from,
+        mut errs,
+    } = input;
+    let stage = |output, status| Stage {
+        kind: StageKind::Op(op.clone()),
+        span,
+        inputs: from.clone(),
+        output,
+        status,
+    };
+    let Some(input) = input else {
+        let at = trace.push(stage(None, Status::NotChecked));
+        return Checked {
+            out: None,
+            from: vec![at],
+            errs,
+        };
+    };
+    let (out, status) = match dispatch_op(sources, op, &args, input.clone(), head.span) {
+        Ok(out) => (Some(out), Status::Checked),
+        Err(mut stage_errs) => {
+            // The facts that would let the stage through: the fewest of
+            // those its input lacks.
+            let lacking: Vec<Fact> = Fact::ALL
+                .into_iter()
+                .filter(|f| !f.holds_on(&input))
+                .collect();
+            let mut tries: Vec<Vec<Fact>> = lacking.iter().map(|f| vec![*f]).collect();
+            if lacking.len() > 1 {
+                tries.push(lacking.clone());
+            }
+            let granted = tries.into_iter().find_map(|facts| {
+                let mut granted = input.clone();
+                for f in &facts {
+                    f.grant_on(&mut granted);
+                }
+                dispatch_op(sources, op, &args, granted, head.span)
+                    .ok()
+                    .map(|out| (facts, out))
+            });
+            let missing = granted.as_ref().map_or(&[][..], |(f, _)| &f[..]);
+            if let Some(first) = stage_errs.first_mut() {
+                first.notes.extend(trace.notes(op, &from, &input, missing));
+            }
+            errs.extend(stage_errs);
+            match granted {
+                Some((facts, out)) => (Some(out), Status::Unmet(facts)),
+                None => (None, Status::Failed),
+            }
+        }
+    };
+    let at = trace.push(stage(out.clone(), status));
+    Checked {
+        out,
+        from: vec![at],
+        errs,
+    }
 }
 
 /// Dispatch a resolved pipeline operation to its handler.  Shared by the pipe
@@ -2809,6 +2929,126 @@ mod tests {
             let errs = type_view(&s, &view_body(src)).expect_err(src);
             assert_eq!(errs.len(), 1, "{src}: {errs:?}");
         }
+    }
+
+    /// Every error's message, followed by its notes' messages.
+    fn messages(errs: &[TypeError]) -> Vec<String> {
+        errs.iter()
+            .flat_map(|e| {
+                std::iter::once(e.message.clone()).chain(e.notes.iter().map(|n| n.message.clone()))
+            })
+            .collect()
+    }
+
+    // docs/toolkit/09-mcp.md, "Partway types": a stage error carries the
+    // table its stage received and, for completeness, where it was lost;
+    // a stage short of a fact still has an output, which the stages after
+    // it are checked against.
+    #[test]
+    fn stage_errors_show_the_table_they_received() {
+        let s = sample_sources();
+        let by_machine = "readings |> promote machine |> demote ts";
+        let partial = table_of(
+            pipe_ty(
+                &s,
+                &format!("{by_machine} |> flat_map |_, r| (.temp = r.temperature)"),
+            )
+            .expect("a bag"),
+        );
+        let s = s.with("partial", partial);
+        for (src, needle) in [
+            (
+                "readings |> flat_map |_, r| (.x = r.nope)",
+                "`flat_map` receives this table: key (ts: int), columns (",
+            ),
+            ("readings |> flat_map |_, r| (.x = r.nope)", "note: text?"),
+            (
+                "readings |> flat_map |_, r| (.x = r.nope)",
+                "one row per key",
+            ),
+            (
+                &format!("{by_machine} |> map_bags |_, b| (.n = #b)"),
+                "a bag per key, not complete; it stopped being complete at this stage",
+            ),
+            // Lost a stage earlier than the one that received it.
+            (
+                &format!(
+                    "{by_machine} |> flat_map |_, r| (.t = r.temperature) \
+                     |> map_bags |_, b| (.n = #b)"
+                ),
+                "the table stopped being complete at this stage",
+            ),
+            (
+                "partial |> map_bags |_, b| (.n = #b)",
+                "`partial` is not known to be complete at its key",
+            ),
+            // The stage after a missing fact is checked too.
+            (
+                &format!(
+                    "{by_machine} |> map_bags |_, b| (.n = #b) |> flat_map |_, r| (.m = r.nope)"
+                ),
+                "needs completeness",
+            ),
+            (
+                &format!(
+                    "{by_machine} |> map_bags |_, b| (.n = #b) |> flat_map |_, r| (.m = r.nope)"
+                ),
+                "unknown column `nope`",
+            ),
+            (
+                &format!(
+                    "{by_machine} |> map_bags |_, b| (.n = #b) |> flat_map |_, r| (.m = r.nope)"
+                ),
+                "`flat_map` receives this table: key (machine: text), columns (n: int)",
+            ),
+        ] {
+            let errs = pipe_ty(&s, src).expect_err(src);
+            let all = messages(&errs);
+            assert!(
+                all.iter().any(|m| m.contains(needle)),
+                "`{needle}` not found for `{src}`: {all:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_keeps_its_stage_types_when_it_fails() {
+        use trace::{StageKind, Status};
+        let s = sample_sources();
+        let body = view_body(
+            "view v { let m = readings |> promote machine |> demote ts \
+             |> map_bags |_, b| (.n = #b); \
+             m |> flat_map |_, r| (.x = r.nope) |> demote machine }",
+        );
+        let (typed, trace) = trace_view(&s, &body);
+        assert!(typed.is_err());
+        let stages: Vec<_> = trace
+            .stages
+            .iter()
+            .map(|st| {
+                let name = match &st.kind {
+                    StageKind::Source(n) | StageKind::Op(n) => n.clone(),
+                };
+                (name, st.status.clone(), st.output.is_some())
+            })
+            .collect();
+        assert_eq!(
+            stages,
+            vec![
+                ("readings".to_string(), Status::Checked, true),
+                ("promote".to_string(), Status::Checked, true),
+                ("demote".to_string(), Status::Checked, true),
+                (
+                    "map_bags".to_string(),
+                    Status::Unmet(vec![trace::Fact::Complete]),
+                    true
+                ),
+                ("flat_map".to_string(), Status::Failed, false),
+                ("demote".to_string(), Status::NotChecked, false),
+            ]
+        );
+        // The `let` name continues the stages that computed it.
+        assert_eq!(trace.stages[4].inputs, vec![3]);
     }
 
     #[test]

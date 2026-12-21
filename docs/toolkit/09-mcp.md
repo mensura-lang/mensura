@@ -131,30 +131,36 @@ checker therefore keeps them.
     span and its output type to the view's trace, so a view that fails
     at stage *n* still has the types after stages 1 to *n - 1*.  The
     trace is kept on success and on failure alike.
-2.  **Every stage error carries the type that reached it.**  The
-    diagnostic gains a note with the input table's key, columns, and
-    facts, and, when the error is about a fact (completeness,
-    tie-freedom, confinement), the stage that last changed that fact:
+2.  **Every stage error carries the type that reached it.**  The first
+    error of a failing stage gains a note, at the stage that produced its
+    input, with that table's key, columns, cardinality, and completeness;
+    when the stage lacks completeness, the note says where the table
+    stopped having it, or a second note points there when that is
+    further back:
 
     ```
-    error: a reducing `map_bags` needs completeness over the current key
-      --> mode.mensura:21:15
-    note: the table here: key (machine_id), a bag, not complete;
-          completeness was cleared by `demote status` at 20:15
+    error: a reducing `map_bags` needs completeness over the current key ...
+      --> counts.mensura:13:15
+    note: `map_bags` receives this table: key (machine_id: text), columns
+          (temperature: real, taken_at: instant), a bag per key, not
+          complete; it stopped being complete at this stage
+      --> counts.mensura:12:15
     ```
 
     This is the default in `mensura check`, not an option: the note is
     short, and it is the part of the error that says where to look.
 3.  **A failed obligation does not end the trace.**  When a stage fails
-    only because a fact is missing (a reducer without completeness, an
-    order that may tie, a split that may leak), its output type is still
-    determined.  The checker reports the error and continues with that
-    type, marked as resting on an unmet obligation, so the stages after
-    it keep their types and further errors.  A stage whose output type
-    is unknown (an unknown column, a type mismatch) ends the trace, and
-    its later stages are reported as not checked.  This follows the
-    principle of a language server that always has a meaningful partial
-    program to report on [1].
+    only because its input lacks a fact (completeness for a reducer,
+    tie-freedom for an order), its output type is still determined: it
+    is the output the stage has when the fact is granted.  On a failure,
+    the checker checks the stage again with each fact its input lacks
+    granted, the fewest first; if one passes, it reports the original
+    error and continues with that output, the stage marked as resting on
+    the unmet facts, so the stages after it keep their types and further
+    errors.  A stage no granted fact lets through (an unknown column, a
+    type mismatch) ends the trace, and its later stages are recorded as
+    not checked.  This follows the principle of a language server that
+    always has a meaningful partial program to report on [1].
 4.  **Every surface shows the trace.**  `mensura describe --stages` and
     the `describe` tool print it for each view, a failed view included,
     marked at the failing stage; `inspect` at a position inside a
@@ -372,10 +378,6 @@ command line as much as an agent.
 
 ## Open questions
 
-- **Which errors leave the output type known.**  Partway types (3)
-  separates a failed obligation from an unknown output type.  The list
-  of each stage's errors on either side is settled stage by stage when
-  the trace is implemented, with a test per stage.
 - **A view that reads a failing view.**  Its sources then have a type
   resting on an unmet obligation.  Checking it against that type
   reports its own errors too, at the cost of errors that may vanish once
