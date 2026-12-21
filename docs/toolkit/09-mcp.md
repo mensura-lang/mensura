@@ -208,7 +208,10 @@ for HTTP.
 ## Tools
 
 Each tool returns a short text summary for the model and the same
-result as structured content, with an output schema.  Positions are
+result as structured content.  The structured content has no declared
+output schema yet: it is the facts layer's JSON, which `mensura
+describe --json` prints too, and a schema waits until that shape
+settles with the agent projection of M7.6.  Positions are
 1-based line and column, columns in Unicode scalar values.  A program
 argument is `path` or `source`, exactly one.
 

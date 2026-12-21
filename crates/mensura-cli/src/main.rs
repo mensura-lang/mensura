@@ -18,6 +18,7 @@
 //!   (`docs/toolkit/07-deploying.md`).
 //! - `token` -- generate a bearer token and its digest (ADR 0046).
 //! - `health` -- probe a running instance's readiness (ADR 0046).
+//! - `mcp`   -- run the MCP server over stdio (`docs/toolkit/09-mcp.md`).
 //! - `lsp`   -- run the language server over stdio.
 
 use std::collections::BTreeMap;
@@ -188,6 +189,9 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         timeout: u64,
     },
+    /// Run the MCP server over stdio: the book, the checker, and the facts
+    /// it knows about a program, for agents.
+    Mcp,
     /// Run the language server, speaking LSP over stdio.
     Lsp,
 }
@@ -270,6 +274,7 @@ fn main() -> ExitCode {
         Command::Deploy { config, out } => cmd_deploy(&config, out.as_deref()),
         Command::Token => cmd_token(),
         Command::Health { address, timeout } => cmd_health(&address, timeout),
+        Command::Mcp => cmd_mcp(),
         Command::Lsp => cmd_lsp(),
     }
 }
@@ -354,6 +359,16 @@ fn cmd_health(address: &str, timeout: u64) -> ExitCode {
         }
         Err(e) => {
             eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_mcp() -> ExitCode {
+    match mensura_mcp::run_stdio() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: MCP server: {e}");
             ExitCode::FAILURE
         }
     }

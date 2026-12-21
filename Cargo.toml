@@ -9,6 +9,7 @@ members = [
     "crates/mensura-mdbook",
     "crates/mensura-serve",
     "crates/mensura-deploy",
+    "crates/mensura-mcp",
     "crates/mensura-cli",
 ]
 
@@ -26,6 +27,7 @@ mensura-highlight = { path = "crates/mensura-highlight", version = "0.1.0" }
 mensura-lsp = { path = "crates/mensura-lsp", version = "0.1.0" }
 mensura-serve = { path = "crates/mensura-serve", version = "0.1.0" }
 mensura-deploy = { path = "crates/mensura-deploy", version = "0.1.0" }
+mensura-mcp = { path = "crates/mensura-mcp", version = "0.1.0" }
 unicode-xid = "=0.2.6"  # Unicode 16.0.0, recorded in docs/toolkit/05-ingestion.md
 # Strings are NFC, and code points unassigned in the pinned Unicode version
 # are rejected (ADR 0054).  The two crates must implement the same Unicode
@@ -55,3 +57,5 @@ csv = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
 tower = { version = "0.5", features = ["util"] }
+# The MCP server (docs/toolkit/09-mcp.md): the official SDK, over stdio.
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-io"] }
