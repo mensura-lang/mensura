@@ -217,6 +217,48 @@ pub(crate) fn bundled(name: &str) -> Option<&'static Result<ModuleEnv, Vec<Strin
     Some(SLOTS[i].get_or_init(|| load(name, src)))
 }
 
+/// A bundled module's binding as written: its definition, from `let` to
+/// the closing brace, and the first sentence of the comment just above it,
+/// if there is one.  `None` when the module has no such `let`.
+pub(crate) fn member_source(module: &str, name: &str) -> Option<(String, Option<String>)> {
+    let lines: Vec<&str> = source(module)?.lines().collect();
+    let names = |l: &str| {
+        let l = l.trim_start();
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        l.strip_prefix("let ")
+            .and_then(|rest| rest.trim_start().strip_prefix(name))
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    let start = lines.iter().position(|l| names(l))?;
+    let mut depth = 0i32;
+    let mut definition = Vec::new();
+    for line in &lines[start..] {
+        definition.push(line.trim());
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        if depth <= 0 {
+            break;
+        }
+    }
+    let comment: Vec<&str> = lines[..start]
+        .iter()
+        .rev()
+        .map_while(|l| l.trim().strip_prefix("//"))
+        .collect();
+    let comment = comment
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let first = match comment.find(". ") {
+        Some(i) => &comment[..=i],
+        None => comment.as_str(),
+    };
+    // A sentence citing a design record is for maintainers.
+    let doc = (!first.is_empty() && !first.contains("ADR")).then(|| first.to_string());
+    Some((definition.join("\n"), doc))
+}
+
 /// The modules a source imports, read without resolving anything.
 fn imports_of(src: &str) -> Vec<String> {
     let Ok(tokens) = tokenize_bundled(src) else {

@@ -135,7 +135,7 @@ pub fn describe(program: &Program, names: &[String], stages: bool) -> Result<Out
 }
 
 /// `inspect`: the facts at a position (1-based line and column) or of a
-/// name (`table` or `table.column`).
+/// name (a declaration, `table.column`, or `module.member`).
 pub fn inspect(
     program: &Program,
     at: Option<(usize, usize)>,

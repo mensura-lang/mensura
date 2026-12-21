@@ -177,7 +177,8 @@ pub struct InspectArgs {
     pub line: Option<usize>,
     /// A 1-based column, in characters, with `line`.
     pub column: Option<usize>,
-    /// Instead of a position: a table, or a column as `table.column`.
+    /// Instead of a position: a declaration, a column as `table.column`,
+    /// or a member of an imported module as `module.member`.
     pub name: Option<String>,
 }
 
@@ -251,8 +252,8 @@ impl Server {
     /// The facts at a position of a Mensura program, such as a diagnostic's:
     /// the pipeline stage there, with the table it receives and the table it
     /// gives, and what the name there refers to.  Or the facts of a name: a
-    /// table, or a column as `table.column`.  Works on a program that does
-    /// not check.
+    /// declaration, a column as `table.column`, or a member of an imported
+    /// module as `module.member`.  Works on a program that does not check.
     #[tool]
     fn inspect(&self, Parameters(args): Parameters<InspectArgs>) -> CallToolResult {
         let at = match (args.line, args.column) {
