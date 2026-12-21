@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mensura_syntax::{BinOp, Expr, ExprKind, Span, flatten_app};
 
-use crate::expr_check::{Context, Optionality, Ty, TypeError, failure_origin, type_expr};
+use crate::expr_check::{
+    CompletenessRemedy, Context, Optionality, Ty, TypeError, failure_origin, type_expr,
+};
 use crate::model::ColumnType;
 use crate::refs::table_name;
 use crate::suggest::suffix;
@@ -43,7 +45,7 @@ use rows::{op_filter, op_flat_map};
 use split::{op_split, op_union};
 use trace::{Checked, Fact, Stage, StageKind, Status, Trace};
 pub use view::{trace_view, type_view, type_view_body};
-use windows::{op_closed, op_last, op_window};
+use windows::{closing_window, op_closed, op_last, op_window};
 
 // The names the tests reach through `use super::*`.
 #[cfg(test)]
@@ -172,7 +174,7 @@ impl Sources {
     /// missing completeness (ADR 0076).  A keyed source demoted to no key
     /// is not one: a registry's fact would not survive the `demote`
     /// (ADR 0035).
-    pub(crate) fn keyless_store(&self, table: &TableType) -> Option<String> {
+    fn keyless_store(&self, table: &TableType) -> Option<String> {
         let roots = &table.qualifiers.reach.row_roots;
         let [root] = roots.iter().collect::<Vec<_>>()[..] else {
             return None;
@@ -183,6 +185,19 @@ impl Sources {
             && source.qualifiers.completeness == crate::table::Completeness::Incomplete
             && source.qualifiers.reach.row_roots == *roots)
             .then(|| root.clone())
+    }
+
+    /// How `table`'s missing completeness is best established at a stage
+    /// that demands it: a mechanism when one would discharge the demand
+    /// there, `assume { complete }` otherwise.
+    pub(crate) fn completeness_remedy(&self, table: &TableType) -> CompletenessRemedy {
+        if let Some(store) = self.keyless_store(table) {
+            return CompletenessRemedy::Registry(store);
+        }
+        match closing_window(table) {
+            Some(window) => CompletenessRemedy::Closed(window),
+            None => CompletenessRemedy::Assume,
+        }
     }
 
     /// The part, as `partition.part`, every row of `table` lies in, when
@@ -3849,6 +3864,67 @@ mod tests {
                 "`{needle}` not found for `{src}`: {:?}",
                 errs.iter().map(|e| &e.message).collect::<Vec<_>>()
             );
+        }
+    }
+
+    /// A completeness demand over an open window grid leads with `closed`
+    /// exactly when inserting it before the demanding stage would check;
+    /// otherwise the hint stays `assume { complete }` and never names a
+    /// stage that would then fail.
+    #[test]
+    fn a_completeness_demand_suggests_closed_only_where_it_checks() {
+        let contracted = windowed_sources(true);
+        let bare = windowed_sources(false);
+        let grid = "readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute)";
+        let closed = "insert `closed` before this stage";
+        let assume = "after any `demote`";
+        for (s, rest, needle) in [
+            (
+                &contracted,
+                "|> demote taken_at |> map_bags |k, b| (.peak = bag.max b.temperature)",
+                closed,
+            ),
+            (&contracted, "|> demote taken_at |> last taken_at", closed),
+            // A demand inside the body carries the same remedy.
+            (
+                &contracted,
+                "|> demote taken_at |> map_bags |k, b| \
+                 (.run = series.running_max (|r| r.temperature) (|r| r.taken_at) b)",
+                closed,
+            ),
+            // No contract: `closed` would be rejected.
+            (
+                &bare,
+                "|> demote taken_at |> map_bags |k, b| (.peak = bag.max b.temperature)",
+                assume,
+            ),
+            // The watermark grain left the key: `closed` would be rejected.
+            (
+                &contracted,
+                "|> demote taken_at machine_id |> map_bags |k, b| (.peak = bag.max b.temperature)",
+                assume,
+            ),
+            // Closed, then coarsened: closing twice is rejected.
+            (
+                &contracted,
+                "|> demote taken_at |> closed |> demote w \
+                 |> map_bags |k, b| (.peak = bag.max b.temperature)",
+                assume,
+            ),
+        ] {
+            let src = format!("{grid} {rest}");
+            let errs = pipe_ty(s, &src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "`{needle}` not found for `{src}`: {:?}",
+                errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+            if needle == closed {
+                let fixed = src.replacen("|> demote taken_at", "|> demote taken_at |> closed", 1);
+                pipe_ty(s, &fixed).unwrap_or_else(|e| panic!("`{fixed}` checks: {e:?}"));
+            } else {
+                assert!(errs.iter().all(|e| !e.message.contains(closed)), "{src}");
+            }
         }
     }
 

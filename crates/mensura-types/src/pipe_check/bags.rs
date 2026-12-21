@@ -39,9 +39,9 @@ pub(super) fn op_map_bags(
 ) -> Result<PipeTy, Vec<TypeError>> {
     let table = expect_table(input, span)?;
     let (params, body) = lambda_params(args, "map_bags", 2, span)?;
-    let keyless_store = sources.keyless_store(&table);
+    let remedy = sources.completeness_remedy(&table);
     let mut ctx = Context::bag(&sources.ambient, params[0], params[1], &table);
-    ctx.mark_keyless_store(keyless_store.clone());
+    ctx.mark_remedy(remedy.clone());
     // A block body is read through to its result (ADR 0072).
     let (inner, body) = peel_block(&ctx, body)?;
     let ctx = inner.unwrap_or(ctx);
@@ -55,7 +55,7 @@ pub(super) fn op_map_bags(
             format!(
                 "a reducing `map_bags` needs completeness over the current key \
                  (a fold over a partial bag is silently wrong); {}",
-                completeness_remedy(keyless_store.as_deref())
+                completeness_remedy(&remedy)
             ),
             span,
         ));

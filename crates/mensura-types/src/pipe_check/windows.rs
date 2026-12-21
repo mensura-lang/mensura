@@ -6,7 +6,7 @@ use crate::expr_check::{
     FiberFacts, TypeError, completeness_remedy, identity_hint, tie_free, tie_remedy,
 };
 use crate::model::ColumnType;
-use crate::table::{Arranged, Cardinality, Column, Completeness, WindowFact};
+use crate::table::{Arranged, Cardinality, Column, Completeness, TableType, WindowFact};
 
 use super::{PipeTy, Sources, error, expect_table, is_group_prefix, te};
 
@@ -336,7 +336,7 @@ pub(super) fn op_last(
                 "`last` reduces each fiber to one row, which is silently wrong \
                  on a partial bag, so it needs completeness over the current \
                  key; {}",
-                completeness_remedy(sources.keyless_store(&table).as_deref())
+                completeness_remedy(&sources.completeness_remedy(&table))
             ),
             span,
         ));
@@ -497,6 +497,29 @@ pub(super) fn op_closed(
     // reads when it completes the grid (ADR 0038 decision 3).
     table.qualifiers.windows.mark_closed(&window);
     Ok(PipeTy::Table(table))
+}
+
+/// The window column `closed` would close if inserted where `table` stands,
+/// when the stage would check there and establish completeness.  Decided by
+/// running the stage itself, so a completeness diagnostic suggests `closed`
+/// exactly when the suggestion would check, and never a stage that would
+/// then fail on its own rules.  A table already complete has nothing to
+/// establish, so it gets no suggestion.
+pub(super) fn closing_window(table: &TableType) -> Option<String> {
+    if table.qualifiers.completeness == Completeness::Complete {
+        return None;
+    }
+    let closed = op_closed(PipeTy::Table(table.clone()), &[], Span::new(0, 0)).ok()?;
+    let PipeTy::Table(closed) = closed else {
+        return None;
+    };
+    let key = closed.key_names();
+    closed
+        .qualifiers
+        .windows
+        .columns()
+        .find(|w| key.contains(*w))
+        .cloned()
 }
 
 /// One `window` extent: a const expression of the point's difference type

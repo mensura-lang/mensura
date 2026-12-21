@@ -1172,10 +1172,26 @@ pub struct FiberFacts {
     /// The columns an order may end in: orderable and total (a failure is
     /// never a column).
     pub orderable: BTreeSet<String>,
-    /// The keyless `store` the table reads whole, if it does, so a missing
-    /// completeness is best fixed at its declaration.  Set by the caller,
-    /// which knows the sources.
-    pub keyless_store: Option<String>,
+    /// How a missing completeness is best established here.  Set by the
+    /// caller, which knows the sources.
+    pub remedy: CompletenessRemedy,
+}
+
+/// The establishment a completeness diagnostic leads with: a mechanism when
+/// one would discharge the demand at that point, `assume { complete }`
+/// otherwise.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CompletenessRemedy {
+    /// No mechanism applies: the claim is `assume { complete }`.
+    #[default]
+    Assume,
+    /// The table is a keyless `store` read whole, so declaring it a
+    /// `registry` makes the fact hold by mechanism (ADR 0076).
+    Registry(String),
+    /// The table is windowed by this column over a point with a `lateness`
+    /// contract, and `closed` inserted before the demanding stage checks
+    /// and establishes the fact (ADR 0037 decision 4).
+    Closed(String),
 }
 
 impl FiberFacts {
@@ -1199,7 +1215,7 @@ impl FiberFacts {
                 .filter(|c| c.domain.is_orderable() && table.qualifiers.totality.is_total(&c.name))
                 .map(|c| c.name.clone())
                 .collect(),
-            keyless_store: None,
+            remedy: CompletenessRemedy::Assume,
         }
     }
 
@@ -1322,11 +1338,11 @@ impl Context {
         }
     }
 
-    /// Mark the fiber in scope as a keyless `store`'s, for the
-    /// completeness remedy.
-    pub(crate) fn mark_keyless_store(&mut self, store: Option<String>) {
+    /// Record how the fiber in scope's completeness is best established,
+    /// for the completeness diagnostics.
+    pub(crate) fn mark_remedy(&mut self, remedy: CompletenessRemedy) {
         if let Some(facts) = &mut self.fiber_facts {
-            facts.keyless_store = store;
+            facts.remedy = remedy;
         }
     }
 
@@ -4095,7 +4111,7 @@ fn require_whole_fiber(ctx: &Context, what: &str, span: Span) -> Result<(), Vec<
             format!(
                 "{what} weighs each element against the whole bag, so it \
                  needs completeness over the current key like any reducer; {}",
-                completeness_remedy(facts.keyless_store.as_deref())
+                completeness_remedy(&facts.remedy)
             ),
             span,
         )]),
@@ -4226,27 +4242,35 @@ fn require_complete_fiber(
              itself), so it needs completeness over the current key like any \
              reducer; {}",
             row.spelling,
-            completeness_remedy(facts.keyless_store.as_deref())
+            completeness_remedy(&facts.remedy)
         ),
         span,
     )])
 }
 
-/// How to establish the completeness a reducer demands.  Over a keyless
-/// `store` read whole, declaring it a `registry` makes the fact hold by
-/// mechanism (ADR 0076); elsewhere the claim is `assume { complete }`,
+/// How to establish the completeness a reducer demands.  A mechanism leads
+/// when one applies: over a keyless `store` read whole, declaring it a
+/// `registry` (ADR 0076); over a window on a contracted point, `closed`
+/// (ADR 0037 decision 4).  Elsewhere the claim is `assume { complete }`,
 /// after any `demote`, since a registry's fact does not survive a
 /// coarsening (ADR 0035).
-pub(crate) fn completeness_remedy(keyless_store: Option<&str>) -> String {
-    match keyless_store {
-        Some(store) => format!(
+pub(crate) fn completeness_remedy(remedy: &CompletenessRemedy) -> String {
+    match remedy {
+        CompletenessRemedy::Registry(store) => format!(
             "`{store}` is a keyless `store`, so declare it a `registry` \
              instead, which is complete by mechanism, or else establish \
              completeness with `assume {{ complete }}` first"
         ),
+        CompletenessRemedy::Closed(window) => format!(
+            "`{window}` windows a point with a `lateness` contract, so insert \
+             `closed` before this stage, which drops the windows that can \
+             still receive a row and makes the rest complete by mechanism, \
+             or else establish completeness with `assume {{ complete }}` \
+             first, which claims the still-open windows whole too"
+        ),
         // ADR 0083: a claim survives a `demote` back to the key it was
         // made at, so "after any `demote`" is advice, not the only form.
-        None => "establish it with `assume { complete }` first, after any \
+        CompletenessRemedy::Assume => "establish it with `assume { complete }` first, after any \
                  `demote` (a claim does not survive a coarsening below the \
                  key it was made at)"
             .to_string(),

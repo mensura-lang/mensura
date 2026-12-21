@@ -356,3 +356,32 @@ Two views, one number each, and no `assume` anywhere in either:
 
 Neither is expressible in a schema, and both are the sort of thing a dashboard
 usually gets wrong quietly.
+
+## Errors you may see
+
+- ``a reducing `map_bags` needs completeness over the current key ...;
+  `w` windows a point with a `lateness` contract, so insert `closed`
+  before this stage ...``: the windows are over a contracted point, so
+  `closed` placed just before the reducer establishes the fact by
+  mechanism.  The message names `closed` only where that stage would check
+  at that point.  `assume { complete }` remains the fallback, and it
+  claims the window still filling whole too.  The same remedy follows
+  `last` and a scan that contains its reduction.
+- ``... establish it with `assume { complete }` first, after any
+  `demote` ...``: no mechanism applies here, for instance because the
+  source declares no `lateness`, or the watermark grain has left the key.
+- ``` `closed` needs a `lateness` contract on `taken_at` ```: the source
+  declares no bound, so there is no mechanism.  Declare one on the
+  registry, or claim completeness visibly with `assume { complete }`.
+- ``` `closed` needs `taken_at` in the fiber, not in the key ```: write
+  `demote taken_at` before `closed`, so each window's points are grouped
+  into it.
+- ``` `closed` needs the contract's watermark grain in the key ```: a
+  `demote` dropped a column of the grain.  Keep the grain in the key
+  through `closed`, since a watermark is per grain.
+- ``` `closed` tests each window against its own points, and `taken_at`
+  is no longer a column here ```: a reduction consumed the point, so move
+  `closed` before the `map_bags`.
+- ``` `w`'s grid is already closed ```: drop the second `closed`.
+- ``` `dense` bounds the grid above by closedness, so `closed` must run
+  upstream ```: insert `closed` before the reducer that precedes `dense`.
