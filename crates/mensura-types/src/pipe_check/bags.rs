@@ -69,6 +69,10 @@ pub(super) fn op_map_bags(
             cardinality,
             totality,
             completeness: table.qualifiers.completeness,
+            // Both shapes run over whole groups and emit nothing for an
+            // absent one, so a fact at a coarser key survives (ADR 0083,
+            // `Mensura.demote_fiberMap_fiberCompleteWrt`).
+            complete_at: table.qualifiers.complete_at,
             exhaustive: table.qualifiers.exhaustive,
             functional: Functional::new(),
             arranged: Arranged::Unclaimed,

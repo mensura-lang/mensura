@@ -790,8 +790,13 @@ coarse fiber, so a genuine `demote` clears the qualifier and the
 establishment step belongs after it.  A coarsening along `exhaustive`
 axes is not genuine in that sense and keeps the fact (ADR 0035 decision
 6); a coarsening of a window column whose grid `dense` completed keeps it
-for the same kind of reason (ADR 0038 decision 4).  Those two are the only
-cases where a reducer below the establishing key needs no discharge.  Over a `singletons` input the
+for the same kind of reason (ADR 0038 decision 4).  A coarsening back
+to a key the fact was established at keeps it too
+(`docs/decisions/0083-completeness-at-a-coarser-key.md`): established
+before a `promote`, the fact survives the `promote`, a reducer at the
+finer key, and the `demote` back, since the rows were whole at that key.
+Those three are the only cases where a reducer below the establishing key
+needs no discharge.  Over a `singletons` input the
 reducer's obligation discharges trivially, so the ordinary aggregation
 over a plain store stays ceremony-free.  The M1 surface for establishing
 and consuming the fact is ratified in

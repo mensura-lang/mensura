@@ -1232,7 +1232,10 @@ Completeness: re-derived from the graded cardinality (ADR 0035): a result
 graded `singletons` is `Complete` (a present singleton fiber is whole,
 `fiberCompleteWrt_of_functional`), and a `bag` result preserves the
 incoming fact (refining the key partitions each fiber by row content, and
-a whole fiber partitions into whole sub-fibers).  Lineage: preserved.
+a whole fiber partitions into whole sub-fibers, `promote_fiberCompleteWrt`).
+A complete input also records its key as a **coarse completeness fact**
+(ADR 0083): the table stays complete at that key, and a later `demote`
+back to it recovers the fact.  Lineage: preserved.
 Tier A (`promote_splitSafe`, `promote_preservesDisjoint`).
 
 **`demote cols`** drops key components into the non-key part.  Content:
@@ -1248,7 +1251,13 @@ turns an absent fine key into a gap inside a coarse fiber
 `demote_completeWrt` remains true but is not the tracked fact), except
 where every demoted column is an `exhaustive` axis (section 6.6), which
 rules those absences out and keeps the fact
-(`demote_fiberCompleteWrt_of_exhaustive`).  A
+(`demote_fiberCompleteWrt_of_exhaustive`), and except where the new key
+contains a coarse completeness fact recorded by an earlier `promote`
+(ADR 0083, `fiberCompleteWrt_of_demote`): grouping the same rows by that
+set gives whole bags.  The coarse facts the new key does not contain are
+dropped.  They survive only `promote`, `demote`, `map_bags` (any strict
+fiber map keeps them, `demote_fiberMap_fiberCompleteWrt`), and `assume`;
+every other operation clears them.  A
 `demote` with no downstream reducer is still admitted with no discharge;
 a reducer over the coarsened bag establishes the fact *after* the
 `demote` (section 8).

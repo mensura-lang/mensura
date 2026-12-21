@@ -166,6 +166,7 @@ pub(super) fn op_join(
             cardinality,
             totality,
             completeness,
+            complete_at: Default::default(),
             exhaustive: match kind {
                 JoinKind::Left => left.qualifiers.exhaustive,
                 JoinKind::Total => Exhaustive::new(),

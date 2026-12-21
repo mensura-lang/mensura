@@ -112,6 +112,15 @@ enrollments
 |> map_bags |k, b| (.total = bag.sum b.credits)         // consume
 ```
 
+A claim made at one key also holds at any finer key, and it survives a
+trip there and back: claimed at the student, it holds after a `promote
+term`, a reduction per student and term, and the `demote term` back to the
+student, because every student's rows were whole to begin with.  A claim
+made at the finer key does not survive the trip back, since it allows a
+whole term to be missing.  See [the most frequent
+value](../transforming/statistics.md#the-most-frequent-value) for one in
+use.
+
 One case discharges for free: a reduction over a default store's own key
 needs no fact at all, because at most one row per key means a present bag
 is already whole; only a coarsened key, or a bag store, can hold a partial

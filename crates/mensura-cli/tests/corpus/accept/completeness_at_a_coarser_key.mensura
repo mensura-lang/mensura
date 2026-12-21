@@ -1,0 +1,24 @@
+// Accepted: a completeness claim at the machine survives the promote, the
+// count at (machine, status), and the demote back to the machine, so the
+// row at the largest count needs no second claim.
+
+enum Status ordered { "idle" "running" "fault" }
+
+unit Reading {
+  machine_id: text
+  taken_at:   instant
+}
+
+registry readings {
+  unit { Reading }
+  attr { status: Status }
+}
+
+view usual_status {
+  readings |> demote taken_at
+           |> assume { complete }
+           |> promote status
+           |> map_bags |_, b| (.n = #b)
+           |> demote status
+           |> last (n, desc status)
+}
