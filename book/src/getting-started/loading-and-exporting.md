@@ -77,10 +77,10 @@ what the file holds:
 ```console
 $ mensura scaffold data/survey.csv
 `data/survey.csv`: 3 rows
-  respondent    text      no value repeats
-  age           int       no value repeats
-  weekly_hours  real      no value repeats
-  commute_mode  text      empty on 1 row; no value repeats
+  respondent (header "Respondent")      text      no value repeats
+  age (header "Age")                    int       no value repeats
+  weekly_hours (header "Weekly Hours")  real      no value repeats
+  commute_mode (header "Commute Mode")  text      empty on 1 row; no value repeats
 
 A file cannot say what it means.  Declare one file by saying:
   --key <columns> | --by-position   what identifies the entity a row is about
@@ -98,25 +98,26 @@ $ mensura scaffold data/survey.csv --key respondent --rows one --partial --bindi
 // From `data/survey.csv`: 3 rows, keyed by `respondent`, one row per key.
 // `commute_mode` is optional: it is empty on 1 row.
 unit Respondent {
-  respondent: text
+  respondent: text  // header "Respondent"
 }
 
 store survey {
   unit { Respondent }
   attr {
-    age: int
-    weekly_hours: real
-    commute_mode: text?
+    age: int             // header "Age"
+    weekly_hours: real   // header "Weekly Hours"
+    commute_mode: text?  // header "Commute Mode"
   }
 }
 note: wrote load.toml; save the declarations and run them with `mensura run <file> --load load.toml`
 ```
 
-The headers were `Respondent`, `Age`, `Weekly Hours`, and `Commute Mode`.
 Each field takes its header's name in lowercase, with `_` for spaces and
 punctuation, and a field named so finds its column with no bindings
 ([When the files do not match the names](#when-the-files-do-not-match-the-names)).
-A column with an empty cell is optional.
+Where the two are spelled apart, both the profile and the declaration show
+the header as the file writes it, so the field `weekly_hours` is still the
+column `Weekly Hours`.  A column with an empty cell is optional.
 
 - **`--key`** names the columns that identify the entity, by field name or
   header, separated by commas.  For a file whose rows are themselves the

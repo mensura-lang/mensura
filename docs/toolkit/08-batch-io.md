@@ -317,9 +317,13 @@ scaffolding asks, and checks the answers the data can refute.
 Without the decisions, `scaffold` prints, for each file, its rows and,
 for each column: its field name, its inferred type, the rows where it
 is empty, and whether its values repeat (how many values, and the most
-rows one of them is on).  It lists the pairs of columns whose values
-together never repeat, when neither does alone, at most three.  Then
-it states the decisions the second step takes.  It writes nothing.
+rows one of them is on).  A field whose name is not its header spelled
+exactly shows the header beside it, quoted as in a bindings file
+(`urltoimage (header "urlToImage")`), so the file's own spelling stays
+in view of whoever reports or binds the column.  It lists the pairs of
+columns whose values together never repeat, when neither does alone, at
+most three.  Then it states the decisions the second step takes.  It
+writes nothing.
 
 ### The decisions
 
@@ -356,7 +360,11 @@ prints nothing until every decision holds.
   such as `2019`, gets the prefix `column_`, and a blank header the name
   `column_<n>` by position; both are then bound by `header`.  A header
   that repeats is bound by `header` and `position`, and two headers that
-  normalize alike are each bound by `header`.
+  normalize alike are each bound by `header`.  A field, key fields
+  included, whose name is not its header spelled exactly carries the
+  header in a comment on its line (`urltoimage: text?  // header
+  "urlToImage"`).  The comment is for the reader; binding does not read
+  it.
 - **The type** of a field is the first of `bool`, `int`, `real`,
   `date`, `datetime`, and `instant` whose grammar reads every present
   cell, and `text` otherwise.  An integer written with a leading zero

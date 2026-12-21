@@ -343,10 +343,12 @@ Store declarations from data, in the two steps of `mensura scaffold`
   or `by_position`, `rows` (`"one"` or `"several"`), `complete`, and
   optionally `unit`.
 - Result, without the decisions: each file's profile, and the
-  decisions to give.  With them, for every table: the declarations,
-  and the bindings when `run` needs them (a position key, a header that
-  does not name its field).  A table with some decisions but not all,
-  or an answer the data refutes, is refused with the reason.
+  decisions to give.  Each column of the structured profile carries
+  its `field` and its `header` as the file spells it.  With them, for
+  every table: the declarations, and the bindings when `run` needs them
+  (a position key, a header that does not name its field).  A table
+  with some decisions but not all, or an answer the data refutes, is
+  refused with the reason.
 
 A first version drafted every store keyed by position, with no
 decisions.  On ten DABench questions with Haiku and five runs each, 39
