@@ -68,6 +68,38 @@ stages after it and reports their errors too.  A stage whose result is
 unknown, such as one that reads a column the table does not have, ends its
 pipeline.
 
+## `mensura describe`
+
+`describe` prints what the checker knows about each table: its key, its
+columns, how many rows it has per key, and whether each key's rows are all
+there, with the reason.  Name tables to describe only those.  Here is the
+`counts` view once `|> assume { complete }` follows its `demote`:
+
+```console
+$ mensura describe counts.mensura counts --stages
+view counts
+  key       machine_id: text
+  columns   n: int
+  rows      one row per key
+  complete  yes, one row per key
+  reads     readings
+  stages
+    12:3    readings
+      key (machine_id: text, taken_at: instant), columns (temperature: real), one row per key
+    12:15   demote taken_at
+      key (machine_id: text), a bag per key, not complete
+    13:15   assume { complete }
+      a bag per key, complete
+    14:15   map_bags |_, b| (.n = #b)
+      +n: int, -taken_at, -temperature, one row per key
+```
+
+`--stages` adds the table after each stage, as what changed from the stage
+before.  A program that does not check is described as far as the checker got:
+a failing view shows its stages up to the one that failed.  `--json` prints
+the same facts as JSON, and `mensura check --json` prints the errors as JSON,
+for tools that read them.
+
 ## `mensura run`
 
 `run` first checks the program, then creates each store in a database.  A store

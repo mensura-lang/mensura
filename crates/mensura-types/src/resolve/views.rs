@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use mensura_syntax::{Block, Expr, ExprKind, Ident, PartitionDecl, Stmt, ViewDecl};
 
+use crate::facts::TableFacts;
 use crate::model::{Column, ColumnRole, Schema, ViewPlan};
-use crate::pipe_check::{Sources, type_view, view_demands};
+use crate::pipe_check::{Sources, trace_view, view_demands};
 use crate::refs::{rename_part_refs, table_references};
 use crate::table::TableType;
 
@@ -27,7 +28,7 @@ pub(super) fn check_views(
     resolved_shapes: &HashMap<&str, ResolvedShape>,
     flat_units: &FlatUnits,
     errors: &mut Vec<ResolveError>,
-) -> Vec<ViewPlan> {
+) -> (Vec<ViewPlan>, Vec<TableFacts>) {
     let Declarations {
         units,
         store_names,
@@ -50,6 +51,7 @@ pub(super) fn check_views(
         subst,
     } = env;
     let mut view_plans = Vec::new();
+    let mut facts = Vec::new();
     if !views.is_empty() || !partitions.is_empty() {
         // Expression sites inside view bodies see the ambient environment:
         // the intrinsics, the top-level consts, and the imported modules.
@@ -109,18 +111,33 @@ pub(super) fn check_views(
                 for p in pending.iter().filter(|p| p.source.name == v.name.name) {
                     fail_parts(p, &mut failed_parts);
                 }
+                facts.push(TableFacts::of_view(v, None, None, None));
                 continue;
             }
             // The literals the check reads as `real` (ADR 0074).
-            let (typed, adapted) = crate::adapt::recording(|| type_view(&sources, &v.body));
+            let ((typed, trace), adapted) =
+                crate::adapt::recording(|| trace_view(&sources, &v.body));
+            // The output type, kept for the facts even when a demand fails.
+            let mut output_type = None;
             let typed = typed.and_then(|output| {
                 let errs = view_demands(&sources, &output, v.part.as_ref(), v.name.span);
+                output_type = Some(output.clone());
                 if errs.is_empty() {
                     Ok(output)
                 } else {
                     Err(errs)
                 }
             });
+            let checked = typed.is_ok();
+            let part = output_type.as_ref().and_then(|t| sources.part_of(t));
+            let output_type = output_type.map(|mut t| {
+                t.content = t.content.canonical();
+                t
+            });
+            let mut view_facts =
+                TableFacts::of_view(v, Some(checked), output_type, Some((trace, part)));
+            view_facts.partitions = sources.partition_splits();
+            facts.push(view_facts);
             match typed {
                 Ok(mut output) => {
                     // A view output has no single written column order, so
@@ -165,7 +182,7 @@ pub(super) fn check_views(
             }
         }
     }
-    view_plans
+    (view_plans, facts)
 }
 
 /// Check a partition against the sources typed so far and bind its parts,

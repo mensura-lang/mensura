@@ -174,8 +174,8 @@ short; the full type at a stage is one `inspect` away.
 
 - **`mensura check <file>`** adds the note of Partway types (2) to every
   stage error.  `--json` prints the diagnostics as JSON, each with its
-  message, its start and end as line and column, its notes, and the
-  trace of the view it belongs to.
+  message, its start and end as line and column, and its notes.  The
+  trace of a failing view is `describe`'s, not repeated per diagnostic.
 - **`mensura describe <file> [name...]`** prints the facts of every
   table, or of the named ones, as text.  `--stages` adds each view's
   trace, and `--json` prints the same data as JSON.  It describes a

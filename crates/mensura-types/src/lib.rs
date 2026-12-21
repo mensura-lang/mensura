@@ -10,6 +10,7 @@ mod blocks;
 pub mod calendar;
 mod consts;
 pub mod expr_check;
+pub mod facts;
 mod lower;
 pub mod math;
 pub mod model;
@@ -34,7 +35,7 @@ pub use model::{
 };
 pub use pipe_check::{PipeTy, Sources, type_pipeline, type_view, type_view_body};
 pub use reach::{Group, Reach, SplitReach, Touched};
-pub use resolve::{ResolveError, resolve};
+pub use resolve::{ResolveError, resolve, resolve_with_facts};
 pub use table::{
     Branch, Cardinality, Completeness, Content, Exhaustive, Lineage, Qualifiers, Side, SplitId,
     TableType, Totality,

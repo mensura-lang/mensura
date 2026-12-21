@@ -81,7 +81,21 @@ impl From<TypeError> for ResolveError {
 /// store and one [`ViewPlan`](crate::model::ViewPlan) per view, or every
 /// error found along the way.
 pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> {
+    resolve_with_facts(program).0
+}
+
+/// [`resolve`], with the facts of every table the resolver reached
+/// (`docs/toolkit/09-mcp.md`, "The facts layer"): every store and registry
+/// that resolved, and every view, whether it checked, failed, or was not
+/// checked because a table it reads failed.
+pub fn resolve_with_facts(
+    program: &Program,
+) -> (
+    Result<ResolvedProgram, Vec<ResolveError>>,
+    Vec<crate::facts::TableFacts>,
+) {
     let mut errors = Vec::new();
+    let mut facts = Vec::new();
 
     let decls = collect_declarations(program, &mut errors);
     check_dim_aliases(&decls, &mut errors);
@@ -98,7 +112,8 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
 
     let resolved_shapes = resolve_shapes(&decls, &mut errors);
     let schemas = resolve_schemas(&decls, &resolved_shapes, &flat_units, &env, &mut errors);
-    let view_plans = check_views(
+    facts.extend(schemas.iter().map(crate::facts::TableFacts::of_store));
+    let (view_plans, view_facts) = check_views(
         &decls,
         &tables,
         &schemas,
@@ -107,8 +122,9 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         &flat_units,
         &mut errors,
     );
+    facts.extend(view_facts);
 
-    if errors.is_empty() {
+    let resolved = if errors.is_empty() {
         Ok(ResolvedProgram {
             schemas,
             views: view_plans,
@@ -116,7 +132,8 @@ pub fn resolve(program: &Program) -> Result<ResolvedProgram, Vec<ResolveError>> 
         })
     } else {
         Err(errors)
-    }
+    };
+    (resolved, facts)
 }
 
 /// Every top-level declaration of a program, by kind.

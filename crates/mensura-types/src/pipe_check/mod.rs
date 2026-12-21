@@ -185,6 +185,23 @@ impl Sources {
             .then(|| root.clone())
     }
 
+    /// The part, as `partition.part`, every row of `table` lies in, when
+    /// some partition's split carries it (ADR 0050).
+    pub fn part_of(&self, table: &TableType) -> Option<String> {
+        self.partitions.iter().find_map(|(name, info)| {
+            let side = table.qualifiers.reach.splits.get(&info.id)?.supported?;
+            Some(format!("{name}.{}", info.part_at(side)))
+        })
+    }
+
+    /// Each bound partition's split, with its name and parts.
+    pub fn partition_splits(&self) -> Vec<(SplitId, String, Vec<String>)> {
+        self.partitions
+            .iter()
+            .map(|(name, info)| (info.id, name.clone(), info.parts.clone()))
+            .collect()
+    }
+
     /// Whether `name` is a source table, so a partition may divide it.
     pub fn table(&self, name: &str) -> Option<&TableType> {
         match self.bound.get(name) {

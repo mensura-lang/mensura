@@ -106,6 +106,7 @@ fn trace_view_body(
             Stmt::Expr(e) if i == last => {
                 let checked = check_pipeline(&env, e, trace);
                 errs.extend(checked.errs);
+                trace.result = checked.from;
                 result = checked.out;
             }
             Stmt::Expr(e) => {

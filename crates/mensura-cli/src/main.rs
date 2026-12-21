@@ -31,6 +31,7 @@ use mensura_runtime::{
 };
 use mensura_syntax::diagnostic::{self, line_col};
 use mensura_syntax::{Span, parse, tokenize};
+use mensura_types::facts;
 
 #[derive(Parser)]
 #[command(name = "mensura", about = "The Mensura toolchain", version)]
@@ -50,6 +51,24 @@ enum Command {
     Check {
         /// The Mensura source file to check.
         file: PathBuf,
+        /// Print the diagnostics as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print what the checker knows about each table: its key, columns,
+    /// rows per key, and whether and how it is complete.  A program that
+    /// does not check is described as far as the checker got.
+    Describe {
+        /// The Mensura source file to describe.
+        file: PathBuf,
+        /// The tables to describe; every table when none is named.
+        names: Vec<String>,
+        /// Add each view's stages: the table after each one.
+        #[arg(long)]
+        stages: bool,
+        /// Print the facts, and any diagnostics, as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Typecheck a program, create its stores in a database, and
     /// materialize its views.
@@ -177,7 +196,13 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Lex { file } => cmd_lex(&file),
-        Command::Check { file } => cmd_check(&file),
+        Command::Check { file, json } => cmd_check(&file, json),
+        Command::Describe {
+            file,
+            names,
+            stages,
+            json,
+        } => cmd_describe(&file, &names, stages, json),
         Command::Run {
             file,
             db,
@@ -363,15 +388,76 @@ fn cmd_lex(path: &Path) -> ExitCode {
     }
 }
 
-fn cmd_check(path: &Path) -> ExitCode {
+fn cmd_check(path: &Path, json: bool) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
+    if json {
+        let analysis = facts::analyze(&src);
+        let out = serde_json::json!({
+            "version": facts::VERSION,
+            "ok": analysis.ok(),
+            "diagnostics": facts::diagnostics_json(&src, &analysis.diagnostics),
+        });
+        println!("{out:#}");
+        return exit_ok(analysis.ok());
+    }
     // A well-typed program prints nothing: the exit code is the answer.
     match frontend(path, &src) {
         Ok(_) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,
     }
+}
+
+fn exit_ok(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Print the facts of a program's tables (`docs/toolkit/09-mcp.md`), as
+/// far as the checker got.  Diagnostics go to stderr, or into the JSON.
+fn cmd_describe(path: &Path, names: &[String], stages: bool, json: bool) -> ExitCode {
+    let Some(src) = read_source(path) else {
+        return ExitCode::FAILURE;
+    };
+    let analysis = facts::analyze(&src);
+    let mut tables = Vec::new();
+    for name in names {
+        match analysis.table(name) {
+            Some(t) => tables.push(t),
+            None => {
+                eprintln!("error: no table `{name}` in {}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if names.is_empty() {
+        tables = analysis.tables.iter().collect();
+    }
+    if json {
+        let out = serde_json::json!({
+            "version": facts::VERSION,
+            "ok": analysis.ok(),
+            "diagnostics": facts::diagnostics_json(&src, &analysis.diagnostics),
+            "tables": facts::tables_json(&src, &tables, stages),
+        });
+        println!("{out:#}");
+    } else {
+        for d in &analysis.diagnostics {
+            report(path, &src, &d.message, d.span);
+            for note in &d.notes {
+                eprintln!(
+                    "{}",
+                    diagnostic::render_note(path, &src, &note.message, note.span)
+                );
+            }
+        }
+        print!("{}", facts::render_text(&src, &tables, stages));
+    }
+    exit_ok(analysis.ok())
 }
 
 fn cmd_run(path: &Path, db_path: &Path, on_drop: OnDrop) -> ExitCode {

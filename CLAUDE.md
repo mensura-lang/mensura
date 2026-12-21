@@ -55,6 +55,8 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
   `docs/toolkit/05-ingestion.md`.
 - `mensura-cli`: the `mensura` binary.  `mensura lex <file>` dumps tokens;
   `mensura check <file>` typechecks without touching a database;
+  `mensura describe <file>` prints each table's facts and each view's
+  stages, from `mensura_types::facts` (`docs/toolkit/09-mcp.md`);
   `mensura run <file> [--db <path>]` typechecks and creates the stores
   (`--db` defaults to an in-memory database), or with `--data <dir>` or
   `--load <toml>` runs the program over CSV files with no database
