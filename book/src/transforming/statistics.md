@@ -148,7 +148,46 @@ same value however its rows were ordered or split, and a sum like
 A statistic never skips a missing value silently.  Over an optional column
 it is an error, and the program says what a missing value should count as
 before reducing, for example
-`stats.mean (map (|v| v ?? 0.0) b.temperature)`.  An `int` column works
+`stats.mean (map (|v| v ?? 0.0) b.temperature)`, or drops the rows that
+have no value, [below](#over-the-present-values-only).  An `int` column works
 as it is with `stats.mean` and `stats.median`, whose division reads it as
 `real`: `stats.mean b.cycles`.  The other statistics take it converted:
 `stats.var_samp (map (|c| cast[real] c) b.cycles)`.
+
+## Over the present values only
+
+Many tools skip a missing value by default: pandas' `mean` is over the
+values that are there.  In Mensura the skip is a stage of its own.  A
+`filter` drops the rows with no value, and the column it tests is total
+after it, so the statistic takes it as it is:
+
+```mensura
+{{#include ../examples/stats-present-values.mensura}}
+```
+
+`readings` is a registry, so each machine's bag is whole, and a filter
+keeps what remains of it whole: `mean_present` needs no `assume`.  Over a
+store, write `assume { complete }` after the filter, as for any reducer.
+
+The statistic is then over the rows that have a value, not over all the
+rows.  A mean of the present temperatures is not a mean of the readings,
+and the program says which one it computes by where the filter stands.
+
+A machine whose temperatures are all missing loses every row to the
+filter, so `mean_present` has no row for it at all.  Look it up from the
+table you want the answer for, with `lookup`, and the gap comes back as
+a missing `mean`:
+
+- `per_machine` looks up from the machine population: one row per
+  machine, as pandas' `groupby(...).mean()` gives.
+- `deviation` looks up from the readings themselves: one row per
+  reading, as `groupby(...).transform("mean")` gives.
+
+Do not write `lookup_total` here.  It requires a match for every row, so
+the first machine with no temperature stops the view with an error naming
+it.
+
+A filter drops whole rows, so statistics that skip different columns
+come from different pipelines: the mean temperature over the rows with a
+temperature, and the mean vibration over the rows with a vibration, are
+two filters and two views.
