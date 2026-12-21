@@ -246,11 +246,15 @@ The facts of every table in a program, as far as the checker got.
 The facts of one name.
 
 - Arguments: the program, and either a `line` and `column` or a
-  `name` (a table, or `table.column`).
+  `name` (a declaration, `table.column`, or `module.member` of an
+  imported module).
 - Result: what the name refers to, where it is declared (with the
-  declaration's line), and its type and facts.  At a position inside a
-  pipeline, the result also gives the table type entering and leaving
-  the enclosing stage, in a view that fails as well as one that checks.
+  declaration's line), and its type and facts.  A member of a bundled
+  module comes with its definition and the first sentence of its
+  comment.  At a position inside a pipeline, the result also gives the
+  table type entering and leaving the enclosing stage, in a view that
+  fails as well as one that checks.  A label in a record literal names
+  a column the stage gives, not one it receives.
 
 `inspect` is what an agent calls on a diagnostic's position: the
 diagnostic says what is wrong, and `inspect` shows the facts at that

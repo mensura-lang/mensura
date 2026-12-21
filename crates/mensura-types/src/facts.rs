@@ -242,7 +242,8 @@ pub fn analyze(src: &str) -> Analysis {
 }
 
 /// What [`inspect`] looks at: a position (a byte offset into the source)
-/// or a name, `table` or `table.column`.
+/// or a name: a declaration, `table.column`, or `module.member` of an
+/// imported module.
 #[derive(Clone, Debug)]
 pub enum Target {
     Offset(usize),
@@ -300,20 +301,74 @@ fn stage_at(analysis: &Analysis, offset: usize) -> Option<(&TableFacts, &Trace, 
     best
 }
 
-/// The identifier at `offset`, and whether a `.` precedes it.
-fn ident_at(src: &str, offset: usize) -> Option<(String, Span, bool)> {
+/// Where an identifier stands, by the tokens before it.
+enum Place {
+    /// Alone: a declaration, a parameter, or a column.
+    Bare,
+    /// After `name.`: a member of a module, or a field of a record.
+    Of(String),
+    /// After a `.` that follows a closing bracket: a field of a record.
+    Field,
+    /// After a `.` that opens a record literal's entry: a label.
+    Label,
+}
+
+/// The identifier at `offset`, and where it stands.
+fn ident_at(src: &str, offset: usize) -> Option<(String, Span, Place)> {
+    use mensura_syntax::TokenKind;
     let tokens = mensura_syntax::tokenize(src).ok()?;
     let i = tokens.iter().position(|t| {
-        t.span.start <= offset
-            && offset <= t.span.end
-            && matches!(t.kind, mensura_syntax::TokenKind::Ident(_))
+        t.span.start <= offset && offset <= t.span.end && matches!(t.kind, TokenKind::Ident(_))
     })?;
     let t = &tokens[i];
-    let mensura_syntax::TokenKind::Ident(name) = &t.kind else {
+    let TokenKind::Ident(name) = &t.kind else {
         return None;
     };
-    let dotted = i > 0 && tokens[i - 1].kind == mensura_syntax::TokenKind::Dot;
-    Some((name.clone(), t.span, dotted))
+    let kind = |back: usize| i.checked_sub(back).map(|j| &tokens[j].kind);
+    let place = match (kind(2), kind(1)) {
+        (Some(TokenKind::Ident(of)), Some(TokenKind::Dot)) => Place::Of(of.clone()),
+        (Some(TokenKind::RParen | TokenKind::RBracket), Some(TokenKind::Dot)) => Place::Field,
+        (_, Some(TokenKind::Dot)) => Place::Label,
+        _ => Place::Bare,
+    };
+    Some((name.clone(), t.span, place))
+}
+
+/// `module.member` when `module` is a bundled module the program imports:
+/// what the member is, as [`inspect`] says it.
+fn module_member(analysis: &Analysis, module: &str, member: &str) -> Option<(String, Value)> {
+    if analysis.declaration(module)?.kind != "import" {
+        return None;
+    }
+    let Some(Ok(env)) = crate::modules::bundled(module) else {
+        return None;
+    };
+    let qualified = format!("{module}.{member}");
+    let Some(value) = env.values.get(member) else {
+        return Some((
+            format!("`{qualified}`: {}", env.missing_member(module, member)),
+            json!({ "name": qualified, "refers_to": null }),
+        ));
+    };
+    let ty = value.describe();
+    let mut text = format!("`{qualified}`: a {ty} of the bundled module `{module}`");
+    let mut data = json!({
+        "name": qualified,
+        "refers_to": "module member",
+        "module": module,
+        "type": ty,
+    });
+    if let Some((definition, doc)) = crate::modules::member_source(module, member) {
+        if let Some(doc) = &doc {
+            text.push_str(&format!("\n  {doc}"));
+            data["doc"] = json!(doc);
+        }
+        for line in definition.lines() {
+            text.push_str(&format!("\n  {line}"));
+        }
+        data["definition"] = json!(definition);
+    }
+    Some((text, data))
 }
 
 fn column_of<'a>(t: &'a TableType, name: &str) -> Option<&'a crate::table::Column> {
@@ -354,7 +409,12 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
     };
     let declared = |name: &str| -> Option<(String, Value)> {
         let d = analysis.declaration(name)?;
-        let mut text = format!("`{name}`: a {} declared at {}", d.kind, pos(d.span));
+        let article = if matches!(d.kind, "import" | "enum") {
+            "an"
+        } else {
+            "a"
+        };
+        let mut text = format!("`{name}`: {article} {} declared at {}", d.kind, pos(d.span));
         let mut data = with_position(src, d.span, json!({ "name": name, "refers_to": d.kind }));
         if let Some(f) = analysis.table(name) {
             text.push('\n');
@@ -365,6 +425,11 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
     };
     match target {
         Target::Name(name) => {
+            if let Some((module, member)) = name.split_once('.')
+                && let Some((text, data)) = module_member(analysis, module, member)
+            {
+                return Ok(Inspection { text, data });
+            }
             if let Some((table, column)) = name.split_once('.')
                 && let Some(t) = analysis.table(table).and_then(|f| f.table.as_ref())
             {
@@ -399,7 +464,7 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
             let mut data = json!({});
             let stage = stage_at(analysis, *offset);
             let ident = ident_at(src, *offset);
-            if let Some((name, span, dotted)) = &ident {
+            if let Some((name, span, place)) = &ident {
                 let input = stage.and_then(|(_, trace, s)| {
                     let i = *s.inputs.first()?;
                     trace.stages[i].output.as_ref().map(first_table)
@@ -421,7 +486,7 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
                         }),
                     ))
                 };
-                let found = if *dotted {
+                let field = || {
                     as_column(input, "this stage receives")
                         .or_else(|| as_column(output, "this stage gives"))
                         .or_else(|| {
@@ -435,8 +500,17 @@ pub fn inspect(analysis: &Analysis, src: &str, target: &Target) -> Result<Inspec
                                 )
                             })
                         })
-                } else {
-                    declared(name).or_else(|| as_column(input, "this stage receives"))
+                };
+                let found = match place {
+                    Place::Of(of) => module_member(analysis, of, name).or_else(field),
+                    Place::Field => field(),
+                    // A label names a column the stage makes, which the
+                    // table it receives need not have.
+                    Place::Label => as_column(output, "this stage gives")
+                        .or_else(|| as_column(input, "this stage receives")),
+                    Place::Bare => {
+                        declared(name).or_else(|| as_column(input, "this stage receives"))
+                    }
                 };
                 if let Some((t, mut d)) = found {
                     text.push(t);
@@ -1111,6 +1185,48 @@ mod tests {
         ] {
             let why = inspect(&analysis, &src, &target).expect_err("not found");
             assert!(why.contains(needle), "`{needle}` not in: {why}");
+        }
+    }
+
+    // docs/toolkit/09-mcp.md, `inspect`: a member of an imported module is
+    // that member, not a column; a label is a column the stage gives.
+    #[test]
+    fn inspect_tells_a_module_member_and_a_label_from_a_column() {
+        let src = format!(
+            "{READINGS}import series\n\
+             view v {{ readings |> demote taken_at\n\
+             |> map_bags |_, b| (.prev = series.lag (|r| r.status) (|r| r.taken_at) b) }}"
+        );
+        let analysis = analyze(&src);
+        assert!(analysis.ok(), "{:?}", analysis.diagnostics);
+        let at = |line, col| Target::Offset(offset_of(&src, line, col).expect("in the source"));
+        for (target, needle) in [
+            (
+                at(5, 37),
+                "`series.lag`: a function of the bundled module `series`",
+            ),
+            (at(5, 37), "The previous row's value."),
+            (at(5, 37), "export let lag {"),
+            (at(5, 30), "`series`: an import declared at 3:8"),
+            (
+                at(5, 23),
+                "`prev`: a column of the table this stage gives: text",
+            ),
+            (
+                at(5, 49),
+                "`status`: a column of the table this stage receives",
+            ),
+            (
+                Target::Name("series.lead".into()),
+                "`series.lead`: a function of the bundled module `series`",
+            ),
+            (
+                Target::Name("series.nope".into()),
+                "module `series` has no member `nope`",
+            ),
+        ] {
+            let text = inspect(&analysis, &src, &target).expect("found").text;
+            assert!(text.contains(needle), "`{needle}` not in:\n{text}");
         }
     }
 }
