@@ -1,0 +1,15 @@
+[package]
+name = "mensura-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The Mensura MCP server: the book, the checker, and the facts it knows, for agents."
+
+[dependencies]
+mensura-syntax = { workspace = true }
+mensura-types = { workspace = true }
+rmcp = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }

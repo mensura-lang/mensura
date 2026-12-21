@@ -68,7 +68,8 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
   (`docs/toolkit/06-serving.md`); `mensura deploy <deploy.toml>` compiles
   a deploy configuration into a compose bundle, with `mensura token` and
   `mensura health` beside it (`docs/toolkit/07-deploying.md`);
-  `mensura lsp` runs the language server over stdio.
+  `mensura lsp` runs the language server over stdio, and `mensura mcp`
+  the MCP server.
 - `mensura-serve`: the service of ADR 0045: the runtime configuration,
   bearer principals and scopes, the HTTP projection of `append`, `read`,
   `advance_floor`, and `health`, and the materializer, over the runtime's
@@ -78,6 +79,9 @@ The toolchain is a Rust workspace under `crates/`.  The pipeline is
   generator; a pure compiler whose every runtime configuration is
   validated by `serve`'s own loader.  The root `Dockerfile` builds the
   toolchain image CI publishes.
+- `mensura-mcp`: the MCP server for agents (`docs/toolkit/09-mcp.md`):
+  `check`, `describe`, and the book (embedded at build time) as tools and
+  resources, over the facts layer `mensura_types::facts`.
 - `mensura-lsp`, `mensura-highlight`, `mensura-mdbook`: the language server
   backend, the shared source-classification layer for highlighting, and the
   mdBook preprocessor that highlights and check-gates the `book/` code

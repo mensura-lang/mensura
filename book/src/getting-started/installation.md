@@ -84,4 +84,13 @@ in this book.  Point your editor's generic LSP client at the `mensura lsp`
 command for `.mensura` files.  The server's scope is documented in
 `docs/toolkit/02-lsp.md`.
 
+## Agent support
+
+`mensura mcp` is a Model Context Protocol server over stdio, for coding agents.
+It gives an agent this book, a page or a section at a time, and the checker as
+tools: `check` reports a program's errors, and `describe` what the checker
+knows about each table, as `mensura describe` prints it.  Add the `mensura mcp`
+command to your agent's MCP servers.  A tool takes a program as a file path or
+as its text.
+
 With the toolchain in place, write your [first store](first-store.md).
