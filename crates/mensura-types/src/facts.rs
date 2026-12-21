@@ -711,14 +711,14 @@ struct Walk<'a> {
     visiting: &'a mut Vec<usize>,
 }
 
-/// A mixed `group_by`: a `demote`, then a `promote` (ADR 0084).
+/// A mixed `rekey`: a `demote`, then a `promote` (ADR 0084).
 const DEMOTE_PROMOTE: &str = "demote then promote";
 
-/// The operation a stage acts as: a `group_by` is reported as written but
+/// The operation a stage acts as: a `rekey` is reported as written but
 /// is the `demote`, the `promote`, or both that it derived (ADR 0084),
 /// told apart by the key columns it moved.
 fn acts_as<'a>(trace: &Trace, stage: &Stage, op: &'a str) -> &'a str {
-    if op != "group_by" {
+    if op != "rekey" {
         return op;
     }
     match key_moves(trace, stage) {
@@ -746,10 +746,10 @@ fn key_moves(trace: &Trace, stage: &Stage) -> Option<(Vec<String>, Vec<String>)>
     Some((names(before, &now), names(after, &was)))
 }
 
-/// What a `group_by` stage did as the stages it derived, as
+/// What a `rekey` stage did as the stages it derived, as
 /// `demote a |> promote b`: `None` for any other stage.
 fn derived_moves(trace: &Trace, stage: &Stage) -> Option<String> {
-    if !matches!(&stage.kind, StageKind::Op(op) if op == "group_by") {
+    if !matches!(&stage.kind, StageKind::Op(op) if op == "rekey") {
         return None;
     }
     let (out, into) = key_moves(trace, stage)?;
@@ -1651,19 +1651,19 @@ mod tests {
                 "view kept\n  key       zone: text, bay: int\n  columns   amps: real, load: real",
             ),
             (cells, "view again\n  key       zone: text, bay: int"),
-            // `group_by` does not reorder: the kept key columns keep their
+            // `rekey` does not reorder: the kept key columns keep their
             // source order whatever order the target lists them in, and
             // promoted columns follow in the order written (ADR 0084).
             (
                 "unit Slot { zone: text  bay: int  row: int }\n\
                  store slots { unit { Slot }  attr { tag: text  code: int } }\n\
-                 view coarse { slots |> group_by bay zone }",
+                 view coarse { slots |> rekey bay zone }",
                 "view coarse\n  key       zone: text, bay: int\n",
             ),
             (
                 "unit Slot { zone: text  bay: int }\n\
                  store slots { unit { Slot }  attr { tag: text  code: int } }\n\
-                 view finer { slots |> group_by bay zone tag code }",
+                 view finer { slots |> rekey bay zone tag code }",
                 "view finer\n  key       zone: text, bay: int, tag: text, code: int\n",
             ),
             ("", "store readings"),
@@ -1840,17 +1840,17 @@ mod tests {
         assert_eq!(json("rate")["final"], false);
     }
 
-    // A mixed `group_by` is its `demote`, then its `promote` (ADR 0084):
+    // A mixed `rekey` is its `demote`, then its `promote` (ADR 0084):
     // its stage says so, and its facts are those of the two stages, even
     // where the key keeps its length.
     #[test]
-    fn a_mixed_group_by_reads_as_its_two_moves() {
+    fn a_mixed_rekey_reads_as_its_two_moves() {
         let src = "import si\n\
              unit Reading { machine_id: text  taken_at: instant }\n\
              registry readings { unit { Reading }  attr { status: text  temperature: real }  \
              lateness { taken_at: 10.0 * si.minute } }\n\
              view mixed { readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
-             |> group_by machine_id w status |> closed |> map_bags |k, b| (.n = #b) }\n\
+             |> rekey machine_id w status |> closed |> map_bags |k, b| (.n = #b) }\n\
              view explicit { readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
              |> demote taken_at |> promote status |> closed |> map_bags |k, b| (.n = #b) }\n";
         let analysis = analyze(src);

@@ -46,7 +46,7 @@ view counts {
 
 ```console
 $ mensura check counts.mensura
-error: a reducing `map_bags` needs completeness over the current key (a fold over a partial bag is silently wrong); establish it with `assume { complete }` first, after any `demote` or `group_by` that moves key columns out (a claim does not survive a coarsening below the key it was made at)
+error: a reducing `map_bags` needs completeness over the current key (a fold over a partial bag is silently wrong); establish it with `assume { complete }` first, after any `demote` or `rekey` that moves key columns out (a claim does not survive a coarsening below the key it was made at)
   --> counts.mensura:13:15
    |
 13 |            |> map_bags |_, b| (.n = #b)

@@ -103,7 +103,7 @@ It reports:
 - **Every view's stages**: the table type after each stage of its
   pipeline, with the stage's span, and what changed from the stage
   before: a column added or dropped, the key moved, a fact gained or
-  lost.  A `group_by` stage also names the moves it stands for, as
+  lost.  A `rekey` stage also names the moves it stands for, as
   `demote a |> promote b`.  This is the view's equivalent of a proof
   state, read stage by stage.  It answers the question a rejection
   raises, "where did completeness go?", by pointing at the `demote`

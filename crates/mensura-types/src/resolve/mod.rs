@@ -1157,7 +1157,7 @@ mod tests {
 
     // Key moves on a flattened compound component are deferred (ADR 0032),
     // whichever stage asks for them: `demote` and `promote` by name or by
-    // dotted component, and `group_by` (ADR 0084) through the move it
+    // dotted component, and `rekey` (ADR 0084) through the move it
     // derives, including a target that would drop the group's columns.
     #[test]
     fn compound_component_key_moves_are_deferred() {
@@ -1171,10 +1171,10 @@ mod tests {
             ("readings |> demote machine", group),
             ("readings |> demote machine.id", component),
             ("readings |> promote machine.id", component),
-            ("readings |> group_by machine", group),
-            ("readings |> group_by ts", group),
-            ("readings |> group_by ()", group),
-            ("readings |> group_by machine.id", component),
+            ("readings |> rekey machine", group),
+            ("readings |> rekey ts", group),
+            ("readings |> rekey ()", group),
+            ("readings |> rekey machine.id", component),
         ]
         .into_iter()
         .map(|(body, needles)| (format!("{decls}\nview t {{ {body} }}"), needles))

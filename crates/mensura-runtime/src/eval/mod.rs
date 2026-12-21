@@ -36,7 +36,7 @@ mod work;
 use bags::eval_map_bags;
 use dense::eval_dense;
 use join::{JoinKind, eval_join};
-use keys::{eval_demote, eval_group_by, eval_pivot, eval_promote, eval_unpivot};
+use keys::{eval_demote, eval_pivot, eval_promote, eval_rekey, eval_unpivot};
 pub use materialize::{DroppedOutput, Materialized, RunError, materialize_views};
 use rows::{eval_filter, eval_flat_map};
 use split::{eval_bind, eval_split};
@@ -519,7 +519,7 @@ fn apply_op(
         "assume" if matches!(input, TableVal::Pair(..)) => Ok(input),
         "assume" => Ok(TableVal::Table(expect_table(input)?)),
         "demote" => Ok(TableVal::Table(eval_demote(expect_table(input)?, args)?)),
-        "group_by" => Ok(TableVal::Table(eval_group_by(expect_table(input)?, args)?)),
+        "rekey" => Ok(TableVal::Table(eval_rekey(expect_table(input)?, args)?)),
         "window" => Ok(TableVal::Table(eval_window(expect_table(input)?, args)?)),
         "closed" => Ok(TableVal::Table(eval_closed(
             expect_table(input)?,
@@ -2156,8 +2156,8 @@ mod tests {
     }
 
     #[test]
-    fn group_by_gives_the_rows_of_the_move_it_derives() {
-        // ADR 0084: `group_by` is a derived form, the `demote`, the
+    fn rekey_gives_the_rows_of_the_move_it_derives() {
+        // ADR 0084: `rekey` is a derived form, the `demote`, the
         // `promote`, or both that its target implies from the input's key.
         let schema = r#"
             unit Triple {
@@ -2180,18 +2180,15 @@ mod tests {
             ],
         )];
         for (grouped, moved) in [
-            ("t |> group_by b", "t |> demote a c"),
-            ("t |> group_by c a", "t |> demote b"),
-            ("t |> group_by ()", "t |> demote a b c"),
-            ("t |> group_by a b c y", "t |> promote y"),
-            (
-                "t |> demote b |> group_by a c b",
-                "t |> demote b |> promote b",
-            ),
+            ("t |> rekey b", "t |> demote a c"),
+            ("t |> rekey c a", "t |> demote b"),
+            ("t |> rekey ()", "t |> demote a b c"),
+            ("t |> rekey a b c y", "t |> promote y"),
+            ("t |> demote b |> rekey a c b", "t |> demote b |> promote b"),
             // A mixed target: the demote, then the promote.
-            ("t |> group_by y", "t |> demote a b c |> promote y"),
-            ("t |> group_by y a", "t |> demote b c |> promote y"),
-            ("t |> group_by y x a", "t |> demote b c |> promote y x"),
+            ("t |> rekey y", "t |> demote a b c |> promote y"),
+            ("t |> rekey y a", "t |> demote b c |> promote y"),
+            ("t |> rekey y x a", "t |> demote b c |> promote y x"),
         ] {
             let rows = |body: &str| eval_over(schema, &format!("view v {{ {body} }}"), &data);
             assert_eq!(rows(grouped), rows(moved), "{grouped}");

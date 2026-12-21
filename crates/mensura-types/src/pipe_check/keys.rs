@@ -8,7 +8,7 @@ use crate::table::{Cardinality, Column, Completeness, Lineage, TableType};
 
 use super::{PipeTy, error, expect_table, is_group_prefix, te};
 
-/// The key move a `group_by` target stands for (ADR 0084): the columns
+/// The key move a `rekey` target stands for (ADR 0084): the columns
 /// that leave the key, the attributes that join it, or both, in the order
 /// `demote` and `promote` take them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,9 +23,9 @@ pub enum KeyMove {
     },
 }
 
-/// Why a `group_by` target names no key move.
+/// Why a `rekey` target names no key move.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GroupByError {
+pub enum RekeyError {
     /// The target name at this position is not a column.
     Unknown(usize),
     /// The target name at this position repeats an earlier one.
@@ -36,18 +36,14 @@ pub enum GroupByError {
 
 /// The move from a table's `key`, with attributes `attrs`, to the key
 /// `target`: shared by the checker and the runtime, so both read a
-/// `group_by` as the same `demote`, `promote`, or both (ADR 0084).
-pub fn group_by_move(
-    key: &[&str],
-    attrs: &[&str],
-    target: &[&str],
-) -> Result<KeyMove, GroupByError> {
+/// `rekey` as the same `demote`, `promote`, or both (ADR 0084).
+pub fn rekey_move(key: &[&str], attrs: &[&str], target: &[&str]) -> Result<KeyMove, RekeyError> {
     for (i, name) in target.iter().enumerate() {
         if target[..i].contains(name) {
-            return Err(GroupByError::Repeated(i));
+            return Err(RekeyError::Repeated(i));
         }
         if !key.contains(name) && !attrs.contains(name) {
-            return Err(GroupByError::Unknown(i));
+            return Err(RekeyError::Unknown(i));
         }
     }
     let dropped: Vec<String> = key
@@ -61,7 +57,7 @@ pub fn group_by_move(
         .map(|c| c.to_string())
         .collect();
     match (dropped.is_empty(), added.is_empty()) {
-        (true, true) => Err(GroupByError::Unchanged),
+        (true, true) => Err(RekeyError::Unchanged),
         (false, true) => Ok(KeyMove::Demote(dropped)),
         (true, false) => Ok(KeyMove::Promote(added)),
         (false, false) => Ok(KeyMove::Both {
@@ -71,16 +67,16 @@ pub fn group_by_move(
     }
 }
 
-/// `group_by cols` (ADR 0084): the target's names, or none for `()`, and
+/// `rekey cols` (ADR 0084): the target's names, or none for `()`, and
 /// the span of each.  Anything else is a computed key, which is rejected
 /// with the way to compute it as a column first.
-pub(super) fn group_by_target<'a>(
+pub(super) fn rekey_target<'a>(
     args: &[&'a Expr],
     span: Span,
 ) -> Result<Vec<(&'a str, Span)>, Vec<TypeError>> {
     match args {
         [] => Err(error(
-            "`group_by` needs the target key: column names, or `()` for the \
+            "`rekey` needs the target key: column names, or `()` for the \
              empty key",
             span,
         )),
@@ -93,7 +89,7 @@ pub(super) fn group_by_target<'a>(
                     ExprKind::Name(name) => names.push((name.as_str(), arg.span)),
                     _ => errs.push(not_a_column_name(
                         arg,
-                        "`group_by` takes column names, or `()` alone for the \
+                        "`rekey` takes column names, or `()` alone for the \
                          empty key; to group by a computed value, compute it as a \
                          column in a `flat_map` first, then group by that column",
                     )),
@@ -108,18 +104,18 @@ pub(super) fn group_by_target<'a>(
     }
 }
 
-/// The `group_by` diagnostics, in words, at the target names' spans.
-pub(super) fn group_by_error(
+/// The `rekey` diagnostics, in words, at the target names' spans.
+pub(super) fn rekey_error(
     table: &TableType,
     target: &[(&str, Span)],
-    err: GroupByError,
+    err: RekeyError,
     span: Span,
 ) -> TypeError {
     let group = |name: &str| {
         is_group_prefix(&table.content.key, name) || is_group_prefix(&table.content.columns, name)
     };
     match err {
-        GroupByError::Unknown(i) => {
+        RekeyError::Unknown(i) => {
             let (name, at) = target[i];
             if group(name) {
                 te(group_message(name), at)
@@ -129,12 +125,12 @@ pub(super) fn group_by_error(
                 te(format!("unknown column `{name}`{hint}"), at)
             }
         }
-        GroupByError::Repeated(i) => {
+        RekeyError::Repeated(i) => {
             let (name, at) = target[i];
-            te(format!("`group_by` names `{name}` more than once"), at)
+            te(format!("`rekey` names `{name}` more than once"), at)
         }
-        GroupByError::Unchanged => te(
-            "`group_by` names the table's current key, so nothing moves; \
+        RekeyError::Unchanged => te(
+            "`rekey` names the table's current key, so nothing moves; \
              remove the stage",
             span,
         ),

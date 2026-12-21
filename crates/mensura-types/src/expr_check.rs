@@ -4271,7 +4271,7 @@ pub(crate) fn completeness_remedy(remedy: &CompletenessRemedy) -> String {
         // ADR 0083: a claim survives a `demote` back to the key it was
         // made at, so "after any `demote`" is advice, not the only form.
         CompletenessRemedy::Assume => "establish it with `assume { complete }` first, after any \
-                 `demote` or `group_by` that moves key columns out (a claim \
+                 `demote` or `rekey` that moves key columns out (a claim \
                  does not survive a coarsening below the key it was made at)"
             .to_string(),
     }

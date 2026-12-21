@@ -38,10 +38,8 @@ use assume::op_assume;
 use bags::op_map_bags;
 use dense::op_dense;
 use join::{JoinKind, op_join};
-pub use keys::{GroupByError, KeyMove, group_by_move};
-use keys::{
-    group_by_error, group_by_target, group_message, op_demote, op_pivot, op_promote, op_unpivot,
-};
+pub use keys::{KeyMove, RekeyError, rekey_move};
+use keys::{group_message, op_demote, op_pivot, op_promote, op_unpivot, rekey_error, rekey_target};
 pub use partition::{CheckedPartition, type_partition, view_demands};
 use propagate::propagate_reach;
 use rows::{op_filter, op_flat_map};
@@ -550,8 +548,8 @@ fn dispatch_op(
     input: PipeTy,
     span: Span,
 ) -> Result<PipeTy, Vec<TypeError>> {
-    if op == "group_by" {
-        return group_by(sources, args, input, span);
+    if op == "rekey" {
+        return rekey(sources, args, input, span);
     }
     // Reach is computed centrally (ADR 0048): every handler carries its
     // input's, and the rules below replace it, so one place holds them all.
@@ -584,7 +582,7 @@ fn dispatch_op(
             const OPS: [&str; 17] = [
                 "promote",
                 "demote",
-                "group_by",
+                "rekey",
                 "flat_map",
                 "filter",
                 "map_bags",
@@ -611,6 +609,12 @@ fn dispatch_op(
                 "; to attach columns from a table by its key, use `lookup` \
                  (a row with no match gets missing values) or `lookup_total` \
                  (every row must match)"
+                    .to_string()
+            } else if matches!(other, "group_by" | "groupby" | "group") {
+                // A grouping name points at `rekey` (ADR 0084).
+                "; to make columns the table's key, use `rekey` with the \
+                 columns of the new key (`rekey ()` for none); a reducing \
+                 `map_bags` then reduces each key's bag"
                     .to_string()
             } else {
                 suffix(other, OPS.iter().map(|s| s.to_string()))
@@ -663,17 +667,17 @@ fn dispatch_op(
     })
 }
 
-/// `group_by cols` (ADR 0084): a derived form, checked as the `demote`,
+/// `rekey cols` (ADR 0084): a derived form, checked as the `demote`,
 /// the `promote`, or both in that order, that its target implies from the
 /// input's key, so every rule of those stages (reach, gradings,
 /// completeness) runs as its own.
-fn group_by(
+fn rekey(
     sources: &Sources,
     args: &[&Expr],
     input: PipeTy,
     span: Span,
 ) -> Result<PipeTy, Vec<TypeError>> {
-    let target = group_by_target(args, span)?;
+    let target = rekey_target(args, span)?;
     let PipeTy::Table(table) = &input else {
         return Err(error("expected a single table, found a pair", span));
     };
@@ -686,11 +690,11 @@ fn group_by(
         .collect();
     let names: Vec<&str> = target.iter().map(|(n, _)| *n).collect();
     let key_refs: Vec<&str> = key.iter().map(String::as_str).collect();
-    let moves: Vec<(&str, Vec<String>)> = match group_by_move(&key_refs, &attrs, &names) {
+    let moves: Vec<(&str, Vec<String>)> = match rekey_move(&key_refs, &attrs, &names) {
         Ok(KeyMove::Demote(cols)) => vec![("demote", cols)],
         Ok(KeyMove::Promote(cols)) => vec![("promote", cols)],
         Ok(KeyMove::Both { demote, promote }) => vec![("demote", demote), ("promote", promote)],
-        Err(e) => return Err(vec![group_by_error(table, &target, e, span)]),
+        Err(e) => return Err(vec![rekey_error(table, &target, e, span)]),
     };
     // A flattened compound component moves only with its group, which
     // the key moves defer (ADR 0032).
@@ -708,7 +712,7 @@ fn group_by(
     };
     // A mixed target is the demote, then the promote, each checked as
     // its own stage would be.  Their errors name the derived stage, so a
-    // note says which one this `group_by` is.
+    // note says which one this `rekey` is.
     let derived = moves
         .iter()
         .map(|(op, cols)| format!("{op} {}", cols.join(" ")))
@@ -727,7 +731,7 @@ fn group_by(
         out = dispatch_op(sources, inner, &refs, out, span).map_err(|mut errs| {
             for e in &mut errs {
                 e.notes.push(Note {
-                    message: format!("this `group_by` is checked as `{derived}`"),
+                    message: format!("this `rekey` is checked as `{derived}`"),
                     span,
                 });
             }
@@ -1319,19 +1323,19 @@ mod tests {
                 "more than once",
             ),
             ("readings |> assume { whatever }", "assume"),
-            // `group_by` states the target key (ADR 0084).
-            ("readings |> group_by", "needs the target key"),
-            ("readings |> group_by ts", "nothing moves"),
-            ("readings |> group_by bogus", "unknown column `bogus`"),
-            ("readings |> group_by ts machine machine", "more than once"),
+            // `rekey` states the target key (ADR 0084).
+            ("readings |> rekey", "needs the target key"),
+            ("readings |> rekey ts", "nothing moves"),
+            ("readings |> rekey bogus", "unknown column `bogus`"),
+            ("readings |> rekey ts machine machine", "more than once"),
             (
-                "readings |> group_by (ts + 1)",
+                "readings |> rekey (ts + 1)",
                 "compute it as a column in a `flat_map`",
             ),
             // The derived stage's own rules and diagnostics apply, to
             // both halves of a mixed target.
-            ("readings |> group_by ts note", "to be total"),
-            ("readings |> group_by note", "to be total"),
+            ("readings |> rekey ts note", "to be total"),
+            ("readings |> rekey note", "to be total"),
         ] {
             assert_rejects(&s, src, needle);
         }
@@ -1340,15 +1344,15 @@ mod tests {
     // ADR 0084, as amended: a mixed target types as its `demote`, then
     // its `promote`.
     #[test]
-    fn a_mixed_group_by_is_the_demote_then_the_promote() {
+    fn a_mixed_rekey_is_the_demote_then_the_promote() {
         let s = sample_sources();
         for (mixed, explicit) in [
             (
-                "readings |> group_by machine",
+                "readings |> rekey machine",
                 "readings |> demote ts |> promote machine",
             ),
             (
-                "readings |> group_by flag machine",
+                "readings |> rekey flag machine",
                 "readings |> demote ts |> promote flag machine",
             ),
         ] {
@@ -3198,8 +3202,8 @@ mod tests {
             ),
             // A stage that lost it by moving key columns out says so.
             (
-                "readings |> group_by machine |> map_bags |_, b| (.n = #b)",
-                "`group_by` moved `ts` out of the key",
+                "readings |> rekey machine |> map_bags |_, b| (.n = #b)",
+                "`rekey` moved `ts` out of the key",
             ),
             (
                 &format!(
@@ -3208,9 +3212,9 @@ mod tests {
                 ),
                 "`demote` moved `ts` out of the key",
             ),
-            // An error of a derived stage names the `group_by`'s moves.
+            // An error of a derived stage names the `rekey`'s moves.
             (
-                "readings |> group_by note",
+                "readings |> rekey note",
                 "checked as `demote ts |> promote note`",
             ),
             // The stage after a missing fact is checked too.
@@ -3360,6 +3364,8 @@ mod tests {
             ("readings |> join machines", "`lookup_total`"),
             ("readings |> merge machines", "use `lookup`"),
             ("readings |> left_join machines", "use `lookup`"),
+            ("readings |> group_by machine", "use `rekey`"),
+            ("readings |> groupby machine", "use `rekey`"),
         ] {
             assert_rejects(&s, src, needle);
         }

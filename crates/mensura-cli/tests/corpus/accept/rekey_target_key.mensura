@@ -1,4 +1,4 @@
-// Accept: `group_by` states the target key and is checked as the move it
+// Accept: `rekey` states the target key and is checked as the move it
 // implies (ADR 0084): to a coarser key, to the empty key, as a promote,
 // which keeps one row per key, and as a demote then a promote.
 import stats
@@ -12,21 +12,21 @@ store readings {
   attr { kelvin: real  status: text }
 }
 view per_machine {
-  readings |> group_by machine
+  readings |> rekey machine
            |> assume { complete }
            |> map_bags |_, b| (.n = #b)
 }
 view whole {
-  readings |> group_by ()
+  readings |> rekey ()
            |> assume { complete }
            |> map_bags |_, b| (.mean_kelvin = stats.mean b.kelvin)
 }
 view by_status {
-  readings |> group_by machine ts status
+  readings |> rekey machine ts status
            |> map_bags |_, b| (.kelvin = stats.mean b.kelvin)
 }
 view per_status {
-  readings |> group_by status
+  readings |> rekey status
            |> assume { complete }
            |> map_bags |_, b| (.mean_kelvin = stats.mean b.kelvin)
 }

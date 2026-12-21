@@ -95,4 +95,4 @@ both rows.
 | 0081 | Casing is a style convention, not a compile error; tables and columns distinct regardless of case; type names do not shadow | Accepted; amends 0026 |
 | 0082 | `()` is the empty record; `filter` drops rows, `flat_map` never does | Accepted; amends 0015 |
 | 0083 | Completeness at a coarser key survives a refine, reduce, coarsen round trip | Accepted; amends 0035 |
-| 0084 | `group_by` states the target key; the checker derives the `demote`, the `promote`, or both in that order | Accepted; extends 0067; amended in place |
+| 0084 | `rekey` states the target key; the checker derives the `demote`, the `promote`, or both in that order | Accepted; extends 0067; amended in place |

@@ -4,31 +4,31 @@ use std::collections::BTreeMap;
 
 use mensura_syntax::{Expr, ExprKind, Span};
 use mensura_types::ColumnType;
-use mensura_types::pipe_check::{KeyMove, group_by_move};
+use mensura_types::pipe_check::{KeyMove, rekey_move};
 
 use crate::value::{Row, Value};
 
 use super::{Col, EvalError, KeyVal, SourceTable, col, err, internal, key_of};
 
-/// `group_by cols` (ADR 0084): the `demote`, `promote`, or both in that
+/// `rekey cols` (ADR 0084): the `demote`, `promote`, or both in that
 /// order, that the target implies from the table's key, computed by the
 /// checker's own rule.
-pub(super) fn eval_group_by(table: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
+pub(super) fn eval_rekey(table: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
     let mut target = Vec::new();
     for arg in args {
         match &arg.kind {
             ExprKind::Name(name) => target.push(name.as_str()),
             ExprKind::Record(items) if items.is_empty() => {}
-            _ => return internal("`group_by` expects column names or `()`"),
+            _ => return internal("`rekey` expects column names or `()`"),
         }
     }
     let key: Vec<&str> = table.key.iter().map(|c| c.name.as_str()).collect();
     let attrs: Vec<&str> = table.attrs.iter().map(|c| c.name.as_str()).collect();
-    let (demote, promote) = match group_by_move(&key, &attrs, &target) {
+    let (demote, promote) = match rekey_move(&key, &attrs, &target) {
         Ok(KeyMove::Demote(cols)) => (cols, Vec::new()),
         Ok(KeyMove::Promote(cols)) => (Vec::new(), cols),
         Ok(KeyMove::Both { demote, promote }) => (demote, promote),
-        Err(_) => return internal("`group_by` with no key move"),
+        Err(_) => return internal("`rekey` with no key move"),
     };
     // The runtime reads only the names; the span is never reported.
     let names = |cols: Vec<String>| -> Vec<Expr> {
