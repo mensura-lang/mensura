@@ -162,9 +162,13 @@ impl Trace {
             match self.lost(at, Fact::Complete) {
                 Some(Lost::At(i)) if i == at => {
                     received.push_str("; it stopped being complete at this stage");
+                    received.push_str(&self.coarsened(i));
                 }
                 Some(Lost::At(i)) => notes.push(Note {
-                    message: "the table stopped being complete at this stage".into(),
+                    message: format!(
+                        "the table stopped being complete at this stage{}",
+                        self.coarsened(i)
+                    ),
                     span: self.stages[i].span,
                 }),
                 Some(Lost::Never(i)) => {
@@ -192,6 +196,41 @@ impl Trace {
             },
         );
         notes
+    }
+
+    /// Why stage `i` lost completeness, when it moved key columns out of
+    /// the key: the fact is about the key it held at, and says nothing of
+    /// the coarser key's bags (ADR 0035).  Empty otherwise.
+    fn coarsened(&self, i: usize) -> String {
+        let stage = &self.stages[i];
+        let StageKind::Op(op) = &stage.kind else {
+            return String::new();
+        };
+        let table = |j: usize| match self.stages[j].output.as_ref() {
+            Some(PipeTy::Table(t)) => Some(t),
+            _ => None,
+        };
+        let (Some(input), Some(output)) = (stage.inputs.first().and_then(|&j| table(j)), table(i))
+        else {
+            return String::new();
+        };
+        let kept = output.key_names();
+        let moved: Vec<String> = input
+            .content
+            .key
+            .iter()
+            .filter(|c| !kept.contains(&c.name))
+            .map(|c| format!("`{}`", c.name))
+            .collect();
+        if moved.is_empty() {
+            return String::new();
+        }
+        format!(
+            ": `{op}` moved {} out of the key, and being complete at the old \
+             key says nothing of whether each bag at the new one holds every \
+             row",
+            moved.join(", ")
+        )
     }
 
     /// Walk back from stage `at`, whose output lacks `fact`, to the stage

@@ -1287,13 +1287,13 @@ keyless statistic keeps its input's split record through the `demote`
 and the reducer (`Pipe.stat_in_part` in `formal/Mensura/Keyless.lean`),
 so a statistic of a part is in that part.
 
-**`group_by cols`** (ADR 0084) states the target key and is typed as the
-move it implies: `demote` of the key columns outside the target when the
-target is a subset of the key, `promote` of the target's attributes when
-it is the key plus attributes.  Every rule above applies unchanged, and
-no new lemma is involved.  `group_by ()` is the empty key.  A target
-that both drops and adds, equals the current key, names a column twice
-or not at all, or is not a column name is rejected.
+**`rekey cols`** (ADR 0084) states the target key and is typed as the
+moves it implies: `demote` of the key columns outside the target, then
+`promote` of the target's attributes, either alone when the other moves
+nothing.  Every rule above applies unchanged to each, and no new lemma
+is involved.  `rekey ()` is the empty key.  A target that equals the
+current key, names a column twice or not at all, or is not a column
+name is rejected.
 
 ### 6.4  `lookup` / `lookup_total` (join a fixed table) -- Tier A
 

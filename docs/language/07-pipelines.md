@@ -268,29 +268,29 @@ orders |> demote id
        |> map_bags |_, b| (.mean_amount = stats.mean b.amount)
 ```
 
-### `group_by` - state the target key
+### `rekey` - state the target key
 
-`group_by c1 c2 ...` names the key the table should have, rather than
+`rekey c1 c2 ...` names the key the table should have, rather than
 the columns that move (`docs/decisions/0084-group-by-states-the-target-key.md`).
 It is a derived form: the checker computes the move from the input's
-key, `demote` of the key columns the target leaves out when the target
-is a subset of the key, or `promote` of the target's attributes when it
-is the key plus attributes, and checks that stage.  Every rule above,
-and every diagnostic, is the derived stage's.  `group_by ()` is the
-empty key.
+key, `demote` of the key columns the target leaves out, then `promote`
+of the attributes it names, and checks those stages; when one of the
+two moves nothing, the stage is the other alone.  Every rule above, and
+every diagnostic, is the derived stages'.  `rekey ()` is the empty
+key.
 
 ```
-readings |> group_by machine      // key (machine, taken_at) -> (machine)
-orders   |> group_by ()           // any key -> the empty key
-readings |> group_by machine taken_at status   // promote status
+readings |> rekey machine      // key (machine, taken_at) -> (machine)
+orders   |> rekey ()           // any key -> the empty key
+readings |> rekey machine taken_at status   // promote status
+readings |> rekey status       // demote machine taken_at, then promote status
 ```
 
 The kept key columns keep their order, and promoted columns follow in
-the order written.  A target that both drops key columns and adds
-attributes is an error (write two stages), as is a target equal to the
-current key, a name that is not a column or is written twice, and a
-computed key such as `group_by (r.x + 1)`: compute the column in a
-`flat_map`, then group by it.
+the order written.  A target equal to the current key is an error, as
+is a name that is not a column or is written twice, and a computed key
+such as `rekey (r.x + 1)`: compute the column in a `flat_map`, then
+group by it.
 
 ### `lookup` / `lookup_total` - join a fixed table
 

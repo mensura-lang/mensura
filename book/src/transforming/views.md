@@ -330,19 +330,20 @@ becomes a hole *inside* the machine's bag.  So the claim is made where
 the fold happens: the `assume` sits after the `demote`, at the key the
 reducer folds.  The obligation is the reducer's, exactly as above.
 
-`demote ts` names the column that leaves the key.  `group_by machine`
+`demote ts` names the column that leaves the key.  `rekey machine`
 names the key that stays instead, and is the same stage here: the
 checker works out that `ts` leaves.  Stating the key you want keeps the
 stage right when the input's key grows, say by a window upstream.  The
-key columns `group_by` keeps stay in their order, and any attribute it
-names joins the key after them, as with `promote`.  A `group_by` either
-removes key columns or adds attributes, not both; for both, write two
-stages.  It groups by columns only: to group by a computed value,
-compute it as a column in a `flat_map` first.
+key columns `rekey` keeps stay in their order, and any attribute it
+names joins the key after them, as with `promote`.  A `rekey` may do
+both: over a table keyed by `id`, `rekey category` moves `id` out of
+the key and then `category` in, so each category holds a bag of the
+rows that had it.  It groups by columns only: to group by a computed
+value, compute it as a column in a `flat_map` first.
 
 ## A statistic of the whole table
 
-`group_by ()` makes the whole table one bag, whatever its key.  The
+`rekey ()` makes the whole table one bag, whatever its key.  The
 result has no key at all: it is **keyless**, and a keyless table has a
 single fiber, so a reducer over it gives at most one row.
 
