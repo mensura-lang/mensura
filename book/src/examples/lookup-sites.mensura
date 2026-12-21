@@ -20,5 +20,5 @@ view located {
 }
 view located_only {
   machines |> lookup sites |_, r| (.code = r.site)
-           |> flat_map |_, r| if r.region is missing then () else r
+           |> filter |_, r| not (r.region is missing)
 }

@@ -36,6 +36,14 @@ def flatMap (φ : K → Row H σ → Multiset (Row H' σ')) (T : Table K H σ) :
     Table K H' σ' :=
   ⟨fun k => (T.rows k).bind (φ k)⟩
 
+/-- def:filtering: keep each row iff `p` holds.  The surface `filter` stage
+(ADR 0082), and the only `flatMap` the surface writes with a body that can
+be empty: a `flat_map` body yields at least one row, so every `flatMap` law
+applies here and the non-dropping lemmas of `Mensura.Rectangle` apply to
+every `flat_map`. -/
+def filter (p : K → Row H σ → Bool) : Table K H σ → Table K H σ :=
+  flatMap (fun k f => bif p k f then {f} else 0)
+
 /-- def:left-join against a fixed right table, sharing key columns `U` and
 adding columns `G` (disjoint from `H` via `⊕`, with the combined schema
 `Sum.elim σ τ`).  Each present left row is combined with every matching right

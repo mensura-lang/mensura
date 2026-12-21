@@ -3654,7 +3654,7 @@ fn accumulator_domain(mapped: &Ty, what: &str, span: Span) -> Result<ColumnType,
                 // ADR 0039; the filter narrows the field.
                 "{what} requires a total bag; this mapper may produce a missing value: \
                  drop the rows where it is missing upstream, as in \
-                 `flat_map |_, r| if r.x is missing then () else r`, after which \
+                 `filter |_, r| not (r.x is missing)`, after which \
                  `r.x` is total, or, to count a missing value as a stated default \
                  instead, write `r.x ?? default` upstream"
             ),
@@ -7760,7 +7760,7 @@ mod tests {
         // field; a default is the alternative.
         for (src, needle) in [
             ("bag.sum b.peak", "total bag"),
-            ("bag.sum b.peak", "if r.x is missing then () else r"),
+            ("bag.sum b.peak", "filter |_, r| not (r.x is missing)"),
             (
                 "fold `+` (|r| r.peak) b",
                 "drop the rows where it is missing",

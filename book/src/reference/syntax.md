@@ -97,7 +97,8 @@ In the lambdas below, `k` is the row's key, `r` is its other columns, and
 
 The stages:
 
-- `flat_map |k, r| record`: rewrite, filter, or expand rows.
+- `flat_map |k, r| record`: rewrite or expand rows; it never removes one.
+- `filter |k, r| condition`: keep the rows where the condition is `true`.
 - `map_bags |k, b| record`: reduce or scan each bag.
 - `promote column ...`: move columns into the key.
 - `demote column ...`: move columns out of the key.
@@ -117,8 +118,12 @@ The stages:
 - `assume { complete }`, `assume { arranged }`, `assume { confined }`:
   state a fact the checker cannot derive.
 
-A `flat_map` body returns one record, an `if` whose branches are a record
-and `()` to filter, or a collection `(record, record)` to expand.
+A `flat_map` body returns one record, an `if` whose branches are records
+with the same fields, or a collection `(record, record)` to expand.  `()`
+is the record with no fields: `flat_map |k, r| ()` keeps only the key,
+and `map_bags |k, b| ()` gives each key once.  To drop rows, use
+`filter`; its condition may not be missing, so state what a missing one
+decides with `?? false` or `?? true`.
 
 A table may have no key.  `demote` of every key column gives one bag of
 all the rows, and a reducer over it gives one row.  A lookup into a
@@ -131,6 +136,7 @@ view v { t |> lookup_total whole }
 
 See [Views](../transforming/views.md),
 [Reshaping rows with flat_map](../transforming/flat-map.md),
+[Keeping rows with filter](../transforming/filter.md),
 [Pivoting and unpivoting](../transforming/pivot.md),
 [Windows over time](../windows/over-time.md),
 [Finality and the grid](../windows/finality.md), and
@@ -219,7 +225,7 @@ invalid.  `<<` and `>>` are the smaller and the larger of two values, and
 `<:` and `:>` keep the left and the right.  Arithmetic mixes `int` and
 `real` in two places only: an integer literal beside a `real` reads as one
 (`r.rate * 100`, `r.peak ?? 0`), and `/` divides truly whatever its
-operands (`hits / total` is a `real`).  After `flat_map |_, r| if r.x is missing then () else r`,
+operands (`hits / total` is a `real`).  After `filter |_, r| not (r.x is missing)`,
 `r.x` is total in the stages that follow, so a reducer over it needs no
 `??`.  See [Missing and invalid values](../transforming/missing-and-invalid.md).
 

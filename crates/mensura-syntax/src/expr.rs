@@ -109,12 +109,13 @@ pub enum ExprKind {
         ret: Option<TypeExpr>,
         body: Box<Expr>,
     },
-    /// A positional tuple `(a, b, ...)`.  The empty tuple is `()`; a single
-    /// parenthesized expression `(e)` is grouping and is *not* represented as
-    /// a one-element tuple (it reduces to `e`).
+    /// A positional tuple `(a, b, ...)` of two or more elements.  `()` is
+    /// the empty record, and a single parenthesized expression `(e)` is
+    /// grouping (it reduces to `e`), so neither is a tuple.
     Tuple(Vec<Expr>),
     /// A labeled record `(.a = x, .b : T = y, ...r)`, whose items are
-    /// labeled fields and spreads (ADR 0043).
+    /// labeled fields and spreads (ADR 0043).  `()` is the record with no
+    /// items (ADR 0082).
     Record(Vec<RecordItem>),
     /// A statement block `{ let ...; assert ...; result }`.
     Block(Block),

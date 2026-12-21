@@ -17,5 +17,5 @@ store tickets {
 }
 
 view urgent {
-  tickets |> flat_map |_, r| if r.severity >= "medium" then r else ()
+  tickets |> filter |_, r| r.severity >= "medium"
 }

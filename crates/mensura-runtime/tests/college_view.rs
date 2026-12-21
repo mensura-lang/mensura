@@ -60,7 +60,7 @@ const COLLEGE: &str = r#"
     // `course.department.code` reads as `k.course.department.code`.
     view cs_grades {
       student_grades
-        |> flat_map |k, r| if k.course.department.code == "cs" then r else ()
+        |> filter |k, r| k.course.department.code == "cs"
     }
 
     // Whole-row forwarding over a unit-reference *attribute* group: `r`
@@ -68,7 +68,7 @@ const COLLEGE: &str = r#"
     // column in the output; the filter reads through the group.
     view coordinated_by_p1 {
       programs
-        |> flat_map |_, r| if r.coordinator.id == "p1" then r else ()
+        |> filter |_, r| r.coordinator.id == "p1"
     }
 "#;
 

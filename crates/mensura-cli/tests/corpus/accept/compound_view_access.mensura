@@ -45,5 +45,5 @@ store student_grades {
 
 view cs_grades {
   student_grades
-    |> flat_map |k, r| if k.course.department.code == "cs" then r else ()
+    |> filter |k, r| k.course.department.code == "cs"
 }

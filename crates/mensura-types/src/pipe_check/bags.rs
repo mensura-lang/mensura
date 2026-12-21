@@ -106,13 +106,9 @@ fn bag_record_content(
     let ExprKind::Record(items) = &body.kind else {
         return Err(error("`map_bags`'s lambda must return a record", body.span));
     };
+    // `()` has no fields: one row per present key, the distinct keys
+    // (ADR 0082 decision 1), an aggregate like any other.
     let fields = elaborate_record(ctx, items)?;
-    if fields.is_empty() {
-        return Err(error(
-            "`map_bags`'s record needs at least one field",
-            body.span,
-        ));
-    }
     let has_spread = items
         .iter()
         .any(|item| matches!(item, RecordItem::Spread { .. }));

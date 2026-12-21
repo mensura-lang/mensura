@@ -28,5 +28,5 @@ let Overheat { 39.5 }
 let Speed[T] { (length / time)[T] }
 
 view Feverish {
-  TempReadings |> flat_map |_, r| if r.Temp > Overheat then (.Temp = r.Temp) else ()
+  TempReadings |> filter |_, r| r.Temp > Overheat |> flat_map |_, r| (.Temp = r.Temp)
 }

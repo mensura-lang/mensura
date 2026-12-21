@@ -75,7 +75,7 @@ store machines : Commissioned {
 // so it filters without a `filter` primitive (ADR 0015).  Richer windowed
 // feature views arrive with streaming (M5).
 view attention_needed : Tabular[Machine] {
-  machines |> flat_map |_, r| if r.status == "degraded" then r else ()
+  machines |> filter |_, r| r.status == "degraded"
 }
 
 // Recurring observations keyed by identity plus time: each reading's time is
@@ -360,9 +360,9 @@ view reading_rate {
 
 // A comparison over an optional column is an optional boolean, so a filter
 // states the absent-row policy (ADR 0039 decision 3).  Here the policy is
-// the first branch: each machine's first reading has no predecessor and is
-// dropped.  The test narrows `r.previous` in the `else` branch (ADR 0059),
-// so the comparison is total and the view's `previous` column is too.
+// `?? false`: each machine's first reading has no predecessor and is
+// dropped.  A kept row's `r.previous` is present (ADR 0059), so the view's
+// `previous` column is total.
 view warming {
   readings
     |> demote taken_at
@@ -371,9 +371,7 @@ view warming {
          .temp     = b.temperature,
          .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b
        )
-    |> flat_map |_, r|
-         if r.previous is missing then ()
-         else if r.temp > r.previous then r else ()
+    |> filter |_, r| (r.temp > r.previous) ?? false
 }
 
 // Reducing folds each machine's readings, which is silently wrong on a
@@ -478,7 +476,7 @@ view newest_reading : Tabular[Machine] {
 // a duration) would be a compile error.  No shape claim: the output keeps
 // the reading identity `(machine_id, taken_at)`, not a `Machine` tabulation.
 view overheating {
-  readings |> flat_map |_, r| if too_hot r.temperature then r else ()
+  readings |> filter |_, r| too_hot r.temperature
 }
 
 // ---------------------------------------------------------------------------

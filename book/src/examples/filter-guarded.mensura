@@ -1,0 +1,12 @@
+unit Sensor {
+  id: text
+}
+store sensors {
+  unit { Sensor }
+  attr { level: real }
+}
+view inverted {
+  sensors
+    |> flat_map |_, r| (.inverse = if r.level > 0.0 then 1.0 / r.level else missing)
+    |> filter |_, r| not (r.inverse is missing)
+}

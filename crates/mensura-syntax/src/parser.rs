@@ -1487,7 +1487,8 @@ impl<'a> Parser<'a> {
 
     /// `paren = "(" ( record_body | tuple_body ) ")"`.  A leading `.` selects a
     /// record; otherwise a tuple body, whose single-element form `(e)` is plain
-    /// grouping and reduces to `e`.
+    /// grouping and reduces to `e`.  `()` is the record with no fields
+    /// (ADR 0082 decision 1), so a tuple always has two or more elements.
     fn parse_paren(&mut self) -> Result<Expr, ParseError> {
         let start = self.cur_span().start;
         self.pos += 1; // `(`
@@ -1495,7 +1496,7 @@ impl<'a> Parser<'a> {
             let end = self.cur_span().end;
             self.pos += 1;
             return Ok(Expr {
-                kind: ExprKind::Tuple(Vec::new()),
+                kind: ExprKind::Record(Vec::new()),
                 span: Span::new(start, end),
             });
         }
@@ -3106,7 +3107,8 @@ mod tests {
         // Grouping overrides precedence.
         assert_eq!(sexpr(&expr("(1 + 2) * 3")), "(* (+ 1 2) 3)");
         assert_eq!(sexpr(&expr("(a, b)")), "(tuple a b)");
-        assert_eq!(sexpr(&expr("()")), "(tuple )");
+        // `()` is the record with no fields, not an empty collection.
+        assert_eq!(sexpr(&expr("()")), "(record )");
     }
 
     #[test]

@@ -79,9 +79,8 @@ columns first, then attributes; ADR 0019).  `Missing` is the runtime image
 of ADR 0010's optional values and round-trips with SQL `NULL`; the checker
 guarantees a total column never holds it.
 
-The empty collection `()` that a `flat_map` body may return is **not** a
-`Value`.  It is a control outcome of body evaluation (drop this row), never
-a cell.
+A row a `filter` drops is never a `Value` either: its predicate decides
+whether the input row is kept, and the row is never a cell.
 
 ## The view boundary IR
 

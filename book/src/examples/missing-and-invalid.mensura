@@ -30,13 +30,12 @@ view cleaned {
 }
 
 view whole_only {
-  // Drop the rows whose level is not a whole number.  The cast is named,
-  // so the test narrows the name, and the kept rows need no default.
+  // Drop the rows whose level is not a whole number.  A failed cast
+  // becomes missing, the filter drops it, and on the kept rows `level` is
+  // present, so the column needs no default.
   readings
-    |> flat_map |_, r| {
-         let whole = cast[int!, exact] r.level;
-         if whole is invalid then () else (.level = whole)
-       }
+    |> flat_map |_, r| (.level = (cast[int!, exact] r.level) !! missing)
+    |> filter |_, r| not (r.level is missing)
 }
 
 view relative {
@@ -51,11 +50,9 @@ view relative {
 }
 
 view rising {
-  // Keep the rows that rose since the previous reading.  Past the test,
-  // `previous` is present: the comparison needs no default, and the
-  // output's `previous` column is not optional.
+  // Keep the rows that rose since the previous reading.  A row without a
+  // previous reading has no comparison, and `?? false` drops it, so on the
+  // kept rows `previous` is present: the output's column is not optional.
   readings
-    |> flat_map |_, r|
-         if r.previous is missing then ()
-         else if r.level > r.previous then r else ()
+    |> filter |_, r| (r.level > r.previous) ?? false
 }

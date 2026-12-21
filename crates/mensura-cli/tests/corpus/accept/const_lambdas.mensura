@@ -27,6 +27,6 @@ store readings {
 }
 
 view sized {
-  readings |> flat_map |_, r|
-    if twice add1 r.size > threet then r else ()
+  readings |> filter |_, r|
+    twice add1 r.size > threet
 }

@@ -22,5 +22,5 @@ view bad {
          .temp     = b.temperature,
          .previous = series.lag (|r| r.temperature) (|r| r.taken_at) b
        )
-    |> flat_map |_, r| if r.temp > r.previous then r else ()
+    |> flat_map |_, r| if r.temp > r.previous then (.rising = true) else (.rising = false)
 }

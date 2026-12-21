@@ -1060,7 +1060,7 @@ type to the same `Ty`, which is the result; if either branch is optional the
 result is optional.  A non-`bool` condition or mismatched branches is a type
 error.  The conditional is an ordinary value, valid in a field value
 (`.flag = if r.hot then 1 else 0`) and as a `flat_map` body branch
-(`if c then r else ()`).
+(`if c then (.x = 1) else (.x = 2)`).
 
 **Blocks** (ADR 0072).  `{ let x1 = e1; ...; let xn = en; t }` types as
 `t` in the context extended, in order, with each `xi : Ty(ei)`; a
@@ -1121,25 +1121,31 @@ cardinality, totality, completeness, and lineage.
 
 ```
 data |> flat_map |k, r| (.bmi = r.mass / r.height ^ 2.0)   // transform
-data |> flat_map |_, r| if r.degraded then r else ()       // filter
+data |> flat_map |k, r| ()                                 // the key alone
 data |> flat_map |k, r| r                                  // keep (identity)
 ```
 
 The key-first lambda receives the key `k` and value row `r` and returns a
-**collection of value rows** (the formal `Multiset`, ADR 0015): `()` drops the
-row, a bare row or record keeps one, `(a, b, ...)` expands to several (all
-sharing one schema), and `if c then ... else ...` branches between collections
-(a `()` branch adopts the other's schema).  Content: the non-key columns are
-the collection's row schema; the **key is preserved**, so an output record may
-not name a key column.  Cardinality: the **maximum collection size** -- `<=
-1` preserves the input bound (so filtering keeps `singletons`), `>= 2` yields
-`bag`.  Totality: as returned (optional if any contributing row's field is).
-Completeness: preserved.  Lineage: preserved.  Tier A (`flatMap_splitSafe`,
-`flatMap_unionHom`, `map_preservesDisjoint`).
+**collection of value rows** (the formal `Multiset`, ADR 0015): a bare row or
+record keeps one, `(a, b, ...)` expands to several (all sharing one schema),
+and `if c then ... else ...` branches between collections of one schema.
+`()` is the row with no attributes, so no body yields zero rows (ADR 0082):
+an `if` whose branches mix `()` with a row that has attributes is a schema
+mismatch, and one whose branches both yield `()` is rejected as keeping every
+row.  Content: the non-key columns are the collection's row schema; the
+**key is preserved**, so an output record may not name a key column.
+Cardinality: the **maximum collection size** -- `1` preserves the input bound,
+`>= 2` yields `bag`.  Totality: as returned (optional if any contributing
+row's field is).  Completeness: preserved.  Exhaustive: preserved, since every
+key stays present (`flatMap_exhaustive`).  Lineage: preserved.  Tier A
+(`flatMap_splitSafe`, `flatMap_unionHom`, `map_preservesDisjoint`).
 
-Because the body is the formal multiset, **filtering and row-expansion are the
-same primitive**: there is no `filter` primitive (`filterRows_splitSafe` is
-derived), and a named `filter` may later be sugar for `if c then r else ()`.
+**`filter`** (ADR 0082).  `data |> filter |k, r| p` keeps the rows where `p`,
+a *total* `bool` under the same boundary as an `if` condition, is `true`.
+Content, key, and cardinality carry; a column `p` guards is total on the kept
+rows (the facts of `p`'s `then` branch, section 5).  Completeness and lineage
+carry; exhaustive, functional gradings, windows, and arrangement reset, as for
+`flat_map`.  It is the formal `filter`, a `flatMap` (`filter_splitSafe`).
 
 **Spread.**  A record item `...e`, with `e : Record`, elaborates to one
 labeled field `.f = e.f` per top-level field `f` of `e`; a unit-reference
@@ -1766,7 +1772,8 @@ the full key.
 
 | op | content | card | total | complete | lineage | Tier | theorem |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `flat_map` | cols := row schema | pres. if max size `<= 1`, else `bag` | as ret. | pres. | carried | A | `flatMap_splitSafe` |
+| `flat_map` | cols := row schema | pres. if max size `1`, else `bag` | as ret. | pres. | carried | A | `flatMap_splitSafe` |
+| `filter` | unchanged | pres. | pres.; guarded columns total | pres. | carried | A | `filter_splitSafe` |
 | `map_bags` | cols := return | `singletons` or `bag` (per return) | as ret. | pres.; **demanded** by the reducing shape on a `bag` input | carried | A | `fiberMap_splitSafe`, `fiberCompleteWrt_of_functional` |
 | `promote` | cols join key | graded: pres.; a fitting grading promotes `bag` -> `singletons` | pres. | re-derived: `Complete` at graded `singletons`, pres. at `bag` | carried | A | `promote_splitSafe`, `promote_functional`, `fiberCompleteWrt_of_functional` |
 | `demote` | key cols -> non-key | graded: **-> bag** on a genuine coarsening; a round trip re-derives `singletons` | pres. | re-derived: **cleared** on a genuine coarsening, `Complete` at graded `singletons` or when every demoted column is an `exhaustive` axis | **dropped** | B | `demote_not_preservesDisjoint`, `demote_promote`, `fiberCompleteWrt_of_functional`, `demote_fiberCompleteWrt_of_exhaustive`; the clearing arm is conservative (ADR 0035) |
@@ -1801,7 +1808,10 @@ lineage tags:
 
 - composition: `SplitSafe.comp`, `SplitSafe.id`; definitions `SplitSafe`,
   `SplitInvariant`, `PreservesDisjoint`, `Disjoint`.
-- `flat_map`: `flatMap_splitSafe`, `map_preservesDisjoint`, `map_splitInvariant`.
+- `flat_map`: `flatMap_splitSafe`, `map_preservesDisjoint`, `map_splitInvariant`;
+  `flatMap_present_iff` and `flatMap_exhaustive` for its non-empty body.
+- `filter`: `filter_splitSafe` (a `flatMap`, so every `flat_map` theorem
+  above applies).
 - `promote` (`promote`): `promote_splitSafe`, `promote_preservesDisjoint`,
   `promote_splitInvariant`; the grading transport `promote_functional`
   (over the `Functional` definition of `Reshape.lean`, ADR 0024).
@@ -1846,7 +1856,7 @@ operations, and population-relative completeness:
 - `pivotAttr`: `pivotAttr_splitSafe`, `pivotAttr_reversible` (these back the
   bag-long alternative recorded, and not adopted, in ADR 0020; retained for
   a possible future fused attribute-position form).
-- sugar already proved Tier A: `filterRows_splitSafe`, `mutateCol_splitSafe`,
+- sugar already proved Tier A: `mutateCol_splitSafe`,
   `antiJoin_splitSafe`, `distinct_splitSafe` (these back named forms deferred in
   section 13, recorded here so implementers know the proofs exist).
 
@@ -1968,8 +1978,8 @@ suite itself is M1 work (`ROADMAP.md`, M1).
 
 - Summarize by an attribute (`07`): `promote machine |> map_bags |k, b| ...`,
   all Tier A, result `singletons` per key.
-- Filter with `flat_map` (ADR 0015): `map |_, r| if r.degraded then r else ()` keeps
-  or drops a row and stays `singletons`; `flat_map |k, r| (r, r)` expands to `bag`.
+- Filter (ADR 0082): `filter |_, r| r.degraded` keeps or drops a row and
+  stays `singletons`; `flat_map |k, r| (r, r)` expands to `bag`.
 - Coarsen, then establish at the folded key (`07`): `demote course
   |> assume { complete } |> map_bags ...` (the coarsening clears, the
   claim establishes at the retained key, the reducer consumes;
@@ -2006,9 +2016,11 @@ suite itself is M1 work (`ROADMAP.md`, M1).
   boolean reaching an `if` condition, or an optional mapper reaching a fold
   or scan, is rejected until discharged with `??`.
 - Comparison chaining (`a < b < c`); a mixed positional/labeled `( )`.
-- A `flat_map` body that names a key column in its output record, or one that
-  always drops (`flat_map |k, r| ()`, no schema to infer); an `if` with a non-`bool`
-  condition or branches of different type (ADR 0015).
+- A `flat_map` body that names a key column in its output record; an `if`
+  with a non-`bool` condition or branches of different type (ADR 0015),
+  including `if c then r else ()` over a row with attributes, and an `if`
+  whose branches both yield `()` (ADR 0082).  A `filter` predicate that is
+  not a total `bool`.
 - `pivot` of a `bag` input (a (key, name) cell may hold more than one
   value); `pivot` naming a non-key column (`promote` it first); and
   `unpivot` over attributes of differing domains (project first).
@@ -2040,14 +2052,14 @@ specified ahead of the milestone that needs it (`ROADMAP.md`, "specs first").
   (ADR 0010).
 - **Named sugar.**  `mutate`, `select`, `reduce`, and
   `tagged_union`/`tagged_split` are sugar over the primitives (their Tier-A
-  proofs exist, section 11) and get their own round.  `filter` is now derivable
-  as `flat_map |k, r| if c then r else ()` (ADR 0015), so it too is sugar, not a
-  primitive.  The window functions have **landed** rather than remaining sugar
+  proofs exist, section 11) and get their own round.  `filter` has landed
+  as a stage of its own (ADR 0082), the formal `filter`, a `flatMap`.  The
+  window functions have **landed** rather than remaining sugar
   to schedule: `rank` and `cumsum` are bindings in the bundled `series` module,
   backed by `scanFiber_splitSafe` (section 11).
-- **Expression features the fuller surfaces need.**  Row-dropping and
-  row-expanding `flat_map` now land (the `( )` collection and `if`/`then`/`else`, ADR
-  0015); bag-returning `map_bags` (windows) now has its ordering, named at the
+- **Expression features the fuller surfaces need.**  Row-expanding
+  `flat_map` lands (the `( )` collection and `if`/`then`/`else`, ADR 0015),
+  and row-dropping is `filter` (ADR 0082); bag-returning `map_bags` (windows) now has its ordering, named at the
   operator by a `scan`'s key argument (section 5.4).  The
   `const`/`var` record-field marker that ADR 0015 reserved is dropped by ADR
   0019, which drops the `const`/`var` concept altogether.

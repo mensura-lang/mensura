@@ -14,6 +14,7 @@ view priced {
   |> flat_map |_, r| {
        let gross = r.price * cast[real] r.quantity;
        let net = gross - r.discount;
-       if net <= 0.0 then () else (.gross = gross, .net = net, .saved = gross - net)
+       (.gross = gross, .net = net, .saved = gross - net)
      }
+  |> filter |_, r| r.net > 0.0
 }

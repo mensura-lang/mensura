@@ -96,8 +96,9 @@ pub(super) fn eval_map_bags(input: SourceTable, args: &[&Expr]) -> Result<Source
             }
         }
         match (aggregates.is_empty(), windows.is_empty()) {
-            // All aggregates: one row per key.
-            (false, true) => {
+            // All aggregates: one row per key; `()`, with none, is the key
+            // alone (ADR 0082).
+            (_, true) => {
                 let mut out = key;
                 out.extend(aggregates);
                 rows.push(out);

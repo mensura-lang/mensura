@@ -56,7 +56,7 @@ the two views hold:
 | m2 | s2 | 20 | south |
 
 There is no site `s9`, so `m3` finds nothing.  `lookup` keeps `m3` with its
-`region` missing, and the `flat_map` of `located_only` then drops the rows
+`region` missing, and the `filter` of `located_only` then drops the rows
 whose `region` is missing (see
 [Missing and invalid values](../transforming/missing-and-invalid.md)).
 `lookup_total` would refuse `m3` instead, as
@@ -159,7 +159,7 @@ A lookup that finds nothing is often a sign that the table looked into was
 computed from the wrong rows.  `lookup_total` says so at the first key it
 cannot find, rather than handing on a smaller table.  When some
 rows are expected to find nothing, write `lookup`, and either supply a
-value with `??` or drop those rows with a `flat_map`, as `located_only`
+value with `??` or drop those rows with a `filter`, as `located_only`
 does.  `--keep-going` finishes the run without the view (see
 [Loading and exporting](../getting-started/loading-and-exporting.md#when-a-result-is-too-large)).
 

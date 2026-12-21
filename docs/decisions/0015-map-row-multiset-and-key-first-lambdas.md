@@ -9,6 +9,9 @@ collection literal `( ... )`, and reserves a `const`/`var` record-field marker.
 Touches `mensura-syntax` (grammar, AST, parser), `mensura-types` (`expr_check`,
 `pipe_check`), and the examples/corpus/tests.  The implementation lands on the
 same branch/PR as this acceptance.
+Amended by `0082-filter-and-the-empty-record.md`: `()` is the empty record
+rather than the empty collection, so a `flat_map` body never drops a row, and
+dropping rows is a `filter` stage.
 
 Amended by `docs/decisions/0019-attr-blocks-and-store-const-var-annotations`:
 the `const`/`var` record-field marker reserved here is dropped, because

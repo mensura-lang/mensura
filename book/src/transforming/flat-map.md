@@ -2,11 +2,12 @@
 
 `flat_map` is the per-row workhorse.  Its key-first lambda receives the key and
 one value row and returns a **collection of value rows**: return one row to
-rewrite, return `()` to drop the row, or return several to expand it.  Rewrite,
-filter, and expand are therefore not three operations but three uses of one,
-because in Mensura a row maps to a *multiset* of rows, not to exactly one.  The
-name says so: each row's returned collection is flattened into the key's bag,
-just as `flat_map` does elsewhere.
+rewrite it, or several to expand it.  In Mensura a row maps to a *multiset* of
+rows, not to exactly one, and the name says so: each row's returned collection
+is flattened into the key's bag, just as `flat_map` does elsewhere.
+
+A `flat_map` never removes a row: every row it is given yields at least one.
+Removing rows is the job of [`filter`](filter.md).
 
 ## Rewrite: one row in, one row out
 
@@ -46,19 +47,20 @@ that share a field.
 A spread never touches the key: `r` holds only the row's non-key columns, and
 the key columns pass through as they always do.
 
-## Drop: filtering is flat_map returning nothing
+## Keys only: the empty record
 
-Returning the empty collection `()` drops the row.  A filter is just a
-`flat_map` whose body keeps the row on one branch and returns `()` on the other,
-so there is no separate `filter` primitive.
+`()` is the record with no fields.  Returned as a row, it is the row's key
+and nothing else, so a table of keys is one `flat_map` away:
 
 ```mensura
-{{#include ../examples/flat-map-drop.mensura}}
+{{#include ../examples/flat-map-keys.mensura}}
 ```
 
-The body returns the row `r` when the machine is degraded and `()` otherwise, so
-the view keeps only the degraded machines.  The body returns at most one row, so
-the result is still `singletons`.
+`survivors` keeps the passengers who survived and then drops every
+attribute, leaving the set of their ids.  `ports` gives the distinct ports:
+it makes `port` the key, folds the passengers away, and lets `map_bags`
+return `()`, one row per port.  Like any reduction, that needs the bag to
+be complete, as in [aggregating over a bag](views.md#aggregating-over-a-bag).
 
 ## Expand: one row in, several out
 
@@ -85,10 +87,11 @@ what the body returns:
 
 `gross` is computed once per order and read three times, and `net` is
 built from it.  A block stands anywhere its last expression may, so the
-last expression here is an ordinary `flat_map` body: an `if` that keeps
-the row or drops it.  The same holds for a record returned by `map_bags`
-and for the key record of a `lookup`, and a block can also be a single
-field's value.
+last expression here is an ordinary `flat_map` body, a record.  The
+`filter` after it keeps the orders whose `net` is positive, reading the
+column the `flat_map` computed, so nothing is computed twice.  The same
+holds for a record returned by `map_bags` and for the key record of a
+`lookup`, and a block can also be a single field's value.
 
 Each `let` sees the lambda's parameters and the bindings before it.  A
 binding holds a value, such as a number, a row, or the record a `parse`
@@ -97,14 +100,20 @@ returned, not bound to a name.  Inside a lambda a binding takes a fresh
 name, never one already bound there, such as `r`.  And every `let` must
 be read: a binding nothing uses is an error.
 
-## Why one primitive
+## Rewriting and removing are separate stages
 
-Collapsing rewrite, filter, and expand into `flat_map` keeps the algebra small
-and makes the cardinality rule uniform: the output cardinality is the maximum
+Underneath, `flat_map` and `filter` are one operation: each maps a row to a
+multiset of rows.  The language keeps them apart on purpose.  A stage that
+rewrites rows never removes one, and a stage that removes rows never
+rewrites one, so where rows disappear is always visible in the stage
+names.  It also means a key present before a `flat_map` is present after
+it, which later stages can rely on.
+
+The cardinality rule is uniform: the output cardinality is the maximum
 collection size the body can return.  A body that always returns one row
-preserves cardinality; one that can return zero or many changes it, and the type
-records the change so downstream stages that need `singletons` are checked
-against it.
+preserves cardinality; one that can return several raises it to `bag`, and
+the type records the change so downstream stages that need `singletons` are
+checked against it.
 
 There is deliberately no bare `map` in Mensura.  It would name the
 one-row-in-one-row-out special case that hides the rule, and it is also the name

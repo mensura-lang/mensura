@@ -31,6 +31,6 @@ view both {
 
 view dropped {
   machines
-    |> flat_map |_, r| if r.last_service is missing then () else r
-    |> flat_map |_, r| if r.last_service < 2026 then r else ()
+    |> filter |_, r| not (r.last_service is missing)
+    |> filter |_, r| r.last_service < 2026
 }

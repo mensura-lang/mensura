@@ -501,10 +501,10 @@ combiner    = template ;
 lambda      = "|" [ ident { "," ident } ] "|" [ ":" type ] logic_expr ;
 conditional = "if" logic_expr "then" logic_expr "else" logic_expr ;
 
-paren       = "(" ( record_body | collection_body ) ")" ;
+paren       = "(" [ record_body | collection_body ] ")" ;
 record_body = field { "," field } ;
 field       = "." ident [ ":" type ] "=" expr | "..." expr ;
-collection_body = [ expr { "," expr } ] ;
+collection_body = expr { "," expr } ;
 
 block       = "{" [ stmt { ";" stmt } [ ";" ] ] "}" ;
 stmt        = let_stmt | assert_stmt | expr ;
@@ -598,9 +598,9 @@ it.  Units need no literal form, and a measured-precision literal is
 deferred with the precision library.)
 
 `paren` covers grouping, the homogeneous collection, and records: `(e)` is
-grouping, `()` the empty collection, `(a, b, ...)` a collection of like values
-(the form a `flat_map` body uses to drop or expand rows, ADR 0015), and
-`(.a = x, .b = y)` a labeled record.  A `( )` is *either* a positional
+grouping, `()` the record with no fields (ADR 0082), `(a, b, ...)` a
+collection of like values (the form a `flat_map` body uses to expand rows,
+ADR 0015), and `(.a = x, .b = y)` a labeled record.  A `( )` is *either* a positional
 collection *or* all-labeled, never mixed.  A heterogeneous sequence
 `([ ... ])` is reserved.  `conditional` is the prefix
 `if c then a else b` (`if`/`then`/`else` reserved in expressions).  `block` is
@@ -688,7 +688,7 @@ and lambda-return ascriptions reuse the declaration grammar's `type`.
   `collection_body` whose first element is an expression; then `,` continues
   the collection and `)` ends a grouping.  Since an expression never starts
   with `.` or `...`, the record/collection choice is one token with a
-  two-element predictor set; `()` is the empty collection.  A record field is
+  two-element predictor set; `()` is the record with no fields.  A record field is
   `.name [: Type] = value`; within a field the optional `:` ascription, then
   `=`, are fixed by position.  Within a `record_body`, each item is again
   chosen by its first token: `.` a labeled field, `...` a spread
@@ -752,7 +752,7 @@ points and their checks:
 | `primary` type arguments `[ "[" type_args "]" ]` after an `ident` | `[` | `.`, any infix operator, `FIRST(card_expr)`, `\|> ) , then else ; }` | yes (`[` starts no `card_expr` and is no operator) |
 | `lambda` params `[ ident { "," ident } ]` | `ident` | `\|` (closing bar) | yes |
 | return / field / let ascription `[ ":" type ]` | `:` | lambda body start, `=`, `}` | yes (`:` is distinct) |
-| `collection_body = [ expr { "," expr } ]` | `FIRST(expr)` | `)` | yes (`expr` never starts with `)`) |
+| `paren` body `[ record_body \| collection_body ]` | `. ...`, `FIRST(expr)` | `)` | yes (no body starts with `)`) |
 | `block` body `[ stmt { ";" stmt } ]` | `FIRST(stmt)` | `}` | yes (`stmt` never starts with `}`) |
 
 Every choice is settled by one token of lookahead and no nullable production can

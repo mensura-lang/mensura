@@ -30,9 +30,8 @@ partition by_time {
 
 view continent_year {
   gapminder
-    |> flat_map |_, r|
-         if r.gdppercap is missing then ()
-         else (.continent = r.continent, .gdp = r.gdppercap)
+    |> filter |_, r| not (r.gdppercap is missing)
+    |> flat_map |_, r| (.continent = r.continent, .gdp = r.gdppercap)
     |> promote continent
     |> demote country_id
     |> assume { complete }

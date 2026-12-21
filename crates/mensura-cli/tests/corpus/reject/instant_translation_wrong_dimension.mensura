@@ -15,6 +15,6 @@ registry cycles {
 }
 
 view bad {
-  cycles |> flat_map |_, r|
-    if r.started + r.temperature > r.started then r else ()
+  cycles |> filter |_, r|
+    r.started + r.temperature > r.started
 }

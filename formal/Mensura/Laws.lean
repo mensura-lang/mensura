@@ -73,12 +73,6 @@ theorem flatMap_flatMap (ψ : K → Row H' σ' → Multiset (Row H'' σ''))
   simp only [flatMap]
   exact Multiset.bind_assoc
 
-/-- def:filtering as a named operation: keep each row iff `p` holds.  A
-`flatMap`, so every `flatMap` law applies; named so the pushdown laws below read
-the way the optimizer will use them. -/
-def filter (p : K → Row H σ → Bool) : Table K H σ → Table K H σ :=
-  flatMap (fun k f => bif p k f then {f} else 0)
-
 /-- Join pushdown, fusion form: a `flatMap` feeding `lookupTotal` fuses into one
 `flatMap` whose body joins each of the `flatMap`'s output rows.  An instance of
 `flatMap_flatMap`, stated separately because a plan IR carries the join as a node,

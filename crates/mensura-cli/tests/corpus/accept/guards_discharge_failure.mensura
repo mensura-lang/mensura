@@ -48,8 +48,10 @@ view standardized {
        )
 }
 
-// A row-level guard: the forwarded rows divide by a positive level.
+// A guard in place: the division runs only on a positive level, and the
+// rows it does not cover are missing, then dropped, so `inverse` is total.
 view positive {
   readings
-    |> flat_map |_, r| if r.level > 0.0 then (.inverse = 1.0 / r.level) else ()
+    |> flat_map |_, r| (.inverse = if r.level > 0.0 then 1.0 / r.level else missing)
+    |> filter |_, r| not (r.inverse is missing)
 }

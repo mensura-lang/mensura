@@ -458,7 +458,7 @@ mod tests {
         // `is` and `missing` are recorded by the parser, so they color even
         // though they are not declaration keywords.  `view` is a keyword too,
         // so there are at least three keyword spans.
-        let ks = kinds("view v { t |> flat_map |_, r| if r.a is missing then r else () }");
+        let ks = kinds("view v { t |> filter |_, r| r.a is missing }");
         assert!(ks.iter().filter(|&&k| k == HighlightKind::Keyword).count() >= 3);
     }
 

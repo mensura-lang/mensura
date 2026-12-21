@@ -15,5 +15,5 @@ store readings {
 }
 
 view bad {
-  readings |> flat_map |k, r| if r.hot and r.loud or r.old then r else ()
+  readings |> filter |k, r| r.hot and r.loud or r.old
 }
