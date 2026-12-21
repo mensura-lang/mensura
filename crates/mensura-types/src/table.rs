@@ -305,16 +305,21 @@ pub struct Content {
 impl Content {
     /// The same content in canonical order: key columns, then attributes,
     /// each sorted by name.  Column order carries no meaning (ADR 0043
-    /// decision 4); this is the order a view output presents.
+    /// decision 4); this is the order a view output is stored in.
     pub fn canonical(&self) -> Content {
-        let sorted = |cols: &[Column]| {
-            let mut out = cols.to_vec();
-            out.sort_by(|a, b| a.name.cmp(&b.name));
-            out
-        };
         Content {
-            key: sorted(&self.key),
-            columns: sorted(&self.columns),
+            key: by_name(&self.key),
+            columns: by_name(&self.columns),
+        }
+    }
+
+    /// The order the facts present a view output in: the key as its
+    /// pipeline gives it (the source's key, then each key column a stage
+    /// adds), then the attributes by name.
+    pub fn presented(&self) -> Content {
+        Content {
+            key: self.key.clone(),
+            columns: by_name(&self.columns),
         }
     }
 
@@ -323,6 +328,12 @@ impl Content {
     pub fn same_columns(&self, other: &Content) -> bool {
         self.canonical() == other.canonical()
     }
+}
+
+fn by_name(cols: &[Column]) -> Vec<Column> {
+    let mut out = cols.to_vec();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 /// The qualifier row `Qs` (`09` section 1): the four tracked properties, each at

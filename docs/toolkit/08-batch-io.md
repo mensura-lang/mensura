@@ -267,9 +267,10 @@ data.
 
 Every table exports the same way:
 
-- **Columns.**  Key columns first, dotted, then the attributes.  A
-  keyless table has no key column and is written with its value
-  columns only: one row or none for a `singletons` table.
+- **Columns.**  Key columns first, dotted, then the attributes: a
+  store's as declared, a view's each by name.  A keyless table has no
+  key column and is written with its value columns only: one row or
+  none for a `singletons` table.
 - **Header.**  The column name; for a quantity, the name and its base
   unit in brackets, `power [meter^2 * kilogram / second^3]`.
 - **Rows.**  Sorted by each column in turn.  Numbers, dates, wall
