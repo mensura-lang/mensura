@@ -1101,7 +1101,17 @@ mod tests {
                       |> map_bags |_, b| (.n = #b) |> flat_map |_, r| (.m = r.nope) \
                       |> demote machine_id }";
         let reader = "view reader { broken }";
+        // A view's key keeps its source's order, through a view read by
+        // another; its attributes come by name.
+        let cells = "unit Cell { zone: text  bay: int }\n\
+                     store cells { unit { Cell }  attr { load: real  amps: real } }\n\
+                     view kept { cells }\nview again { kept }";
         for (body, needle) in [
+            (
+                cells,
+                "view kept\n  key       zone: text, bay: int\n  columns   amps: real, load: real",
+            ),
+            (cells, "view again\n  key       zone: text, bay: int"),
             ("", "store readings"),
             ("", "key       machine_id: text, taken_at: instant"),
             ("", "columns   status: text, temperature: real?"),

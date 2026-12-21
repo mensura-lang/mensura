@@ -94,7 +94,11 @@ It reports:
   registry, its `lateness` contracts (a bound on an `instant` in the
   largest of d, h, min, s, and ms that divides it, and in milliseconds,
   with the unit named, in the JSON); for a view, the part of a
-  partition it is in, and the splits its values depend on.
+  partition it is in, and the splits its values depend on.  A store
+  lists its key and columns as declared.  A view lists its key in the
+  order its pipeline gives it (its source's key, then each key column
+  a stage adds), and its columns by name.  Storage and export put a
+  view's key by name as well (`08-batch-io.md`).
 - **Every view's stages**: the table type after each stage of its
   pipeline, with the stage's span, and what changed from the stage
   before: a column added or dropped, the key moved, a fact gained or

@@ -131,7 +131,7 @@ pub(super) fn check_views(
             let checked = typed.is_ok();
             let part = output_type.as_ref().and_then(|t| sources.part_of(t));
             let output_type = output_type.map(|mut t| {
-                t.content = t.content.canonical();
+                t.content = t.content.presented();
                 t
             });
             let mut view_facts =
@@ -139,10 +139,16 @@ pub(super) fn check_views(
             view_facts.partitions = sources.partition_splits();
             facts.push(view_facts);
             match typed {
-                Ok(mut output) => {
+                Ok(output) => {
                     // A view output has no single written column order, so
-                    // it presents the canonical one, to its readers and to
-                    // storage alike (ADR 0043 decision 4).
+                    // it is stored in the canonical one (ADR 0043 decision
+                    // 4).  Its readers see the presented order, so a view
+                    // reading it keeps the key in source order too.
+                    let presented = TableType {
+                        content: output.content.presented(),
+                        ..output.clone()
+                    };
+                    let mut output = output;
                     output.content = output.content.canonical();
                     check_column_case(v, &output, errors);
                     // Check the optional `: Shape` conformance clause against
@@ -167,7 +173,7 @@ pub(super) fn check_views(
                     let mut plan = view_plan(v, body, &output, &table_names);
                     crate::lower::lower_view_body(&mut plan.body, &subst.for_view(adapted));
                     view_plans.push(plan);
-                    sources = sources.with(&v.name.name, output);
+                    sources = sources.with(&v.name.name, presented);
                     for p in pending.iter().filter(|p| p.source.name == v.name.name) {
                         sources = bind_partition(sources, p, errors, &mut failed_parts);
                     }

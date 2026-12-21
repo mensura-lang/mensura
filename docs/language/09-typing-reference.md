@@ -1158,9 +1158,11 @@ types exactly as `r` and a spread needs no lemma of its own (ADR 0043).
 **Column order.**  A row's columns are a set: two rows unify when they
 carry the same column names at the same domains, whatever order each was
 written in, at the branches of an `if`, the items of a collection, and the
-two sides of a `union` alike.  A view output presents its columns in
+two sides of a `union` alike.  A view output is stored and exported in
 canonical order (key columns, then attributes, each by flattened name);
-no rule reads a column's position (ADR 0043 decision 4).
+no rule reads a column's position (ADR 0043 decision 4).  The facts
+(`docs/toolkit/09-mcp.md`) present a view's key in the order its
+pipeline gives it instead, so it reads like its source's.
 
 ### 6.2  `map_bags` (per-key whole-bag transform) -- Tier A
 
