@@ -1,6 +1,8 @@
-# Only the Cargo workspace is needed to build the image.
+# Only the Cargo workspace is needed to build the image, and the book,
+# which `mensura mcp` embeds at build time.
 *
 !Cargo.toml
 !Cargo.lock
 !crates/
+!book/src/
 crates/**/target/
