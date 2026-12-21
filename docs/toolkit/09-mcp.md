@@ -91,7 +91,9 @@ It reports:
   column as `temperature[real]`, an enum by name) and, for an
   attribute, whether it may be missing; its cardinality (one row per
   key, or a bag); whether it is complete, and how (below); for a
-  registry, its `lateness` contracts; for a view, the part of a
+  registry, its `lateness` contracts (a bound on an `instant` in the
+  largest of d, h, min, s, and ms that divides it, and in milliseconds,
+  with the unit named, in the JSON); for a view, the part of a
   partition it is in, and the splits its values depend on.
 - **Every view's stages**: the table type after each stage of its
   pipeline, with the stage's span, and what changed from the stage
