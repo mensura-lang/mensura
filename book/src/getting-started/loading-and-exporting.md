@@ -86,12 +86,20 @@ A file cannot say what it means.  Declare one file by saying:
   --key <columns> | --by-position   what identifies the entity a row is about
   --rows one | several              how many rows an entity may have
   --complete | --partial            whether the file lists every entity there is
+The key is the columns that identify what a row is about, all and only those.
+  by position     every row is a new entity: a duplicated or conflicting row
+                  is never caught
+  a column short  rows that are fine are rejected
+  a column extra  a column that does not identify splits a conflict into two
+                  entities, so it is never caught
 ```
 
 A store declares three things no file can say: which columns identify the
 entity a row is about, how many rows an entity may have, and whether the file
-lists every entity there is.  So you say them, and scaffolding writes the
-store:
+lists every entity there is.  The profile proposes no key, since a column
+whose values do not repeat may be unique by accident; [What the key gives
+up](../modelling/stores.md#what-the-key-gives-up) says what each choice
+costs.  So you say them, and scaffolding writes the store:
 
 ```console
 $ mensura scaffold data/survey.csv --key respondent --rows one --partial --bindings load.toml

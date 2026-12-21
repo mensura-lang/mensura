@@ -351,6 +351,11 @@ Store declarations from data, in the two steps of `mensura scaffold`
   and the bindings when `run` needs them (a position key, a header that
   does not name its field).  A table with some decisions but not all,
   or an answer the data refutes, is refused with the reason.
+- The description and the decisions it asks for say what each wrong
+  key loses, as `mensura scaffold` does (`08-batch-io.md`, "The
+  decisions"): a position key never catches a duplicated or
+  conflicting row, a key missing a column rejects fine rows, and a key
+  with a column that does not identify never catches a conflict.
 
 A first version drafted every store keyed by position, with no
 decisions.  On ten DABench questions with Haiku and five runs each, 39
@@ -400,8 +405,12 @@ connects, say how to work with it, in a few lines: read
 change and act on the diagnostics, which say what to write; `inspect`
 the position a diagnostic names; `describe` a view to confirm its key,
 units, and completeness; `run` it on a few rows before trusting it.
-They are written as the book is written, for anyone learning the
-language, and name no task.
+They also say what a table's key gives up when it is wrong, since an
+agent may declare a table by hand without calling `scaffold`: a
+position key or a keyless bag (an `attr*` table of a unit with no
+fields) never catches a duplicated or conflicting row.  They are
+written as the book is written, for anyone learning the language, and
+name no task.
 
 ## Embedding the documentation
 

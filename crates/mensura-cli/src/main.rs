@@ -122,8 +122,11 @@ enum Command {
         /// The CSV files: any number to profile, one to declare.
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// The columns that identify the entity a row is about, by field
-        /// name or header, separated by commas.
+        /// The columns that identify the entity a row is about, all of
+        /// them and only them, by field name or header, separated by
+        /// commas.  A key missing a column rejects rows that are fine; a
+        /// column that does not identify splits a conflict into two
+        /// entities, so it is never caught.
         #[arg(
             long,
             value_name = "COLUMNS",
@@ -131,8 +134,9 @@ enum Command {
             conflicts_with = "by_position"
         )]
         key: Option<Vec<String>>,
-        /// Key each row by its position in the file: each record is an
-        /// entity, as in a log.
+        /// Key each row by its position in the file: each record is a new
+        /// entity, as in a log, so a duplicated or conflicting row is
+        /// never caught.
         #[arg(long)]
         by_position: bool,
         /// How many rows an entity may have: `one` or `several`.
@@ -763,7 +767,13 @@ fn cmd_scaffold(
                     "A file cannot say what it means.  Declare one file by saying:\n  \
                      --key <columns> | --by-position   what identifies the entity a row is about\n  \
                      --rows one | several              how many rows an entity may have\n  \
-                     --complete | --partial            whether the file lists every entity there is"
+                     --complete | --partial            whether the file lists every entity there is\n\
+                     The key is the columns that identify what a row is about, all and only those.\n  \
+                     by position     every row is a new entity: a duplicated or conflicting row\n  \
+                     \x20               is never caught\n  \
+                     a column short  rows that are fine are rejected\n  \
+                     a column extra  a column that does not identify splits a conflict into two\n  \
+                     \x20               entities, so it is never caught"
                 );
                 return ExitCode::SUCCESS;
             }
