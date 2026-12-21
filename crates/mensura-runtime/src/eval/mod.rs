@@ -2157,8 +2157,8 @@ mod tests {
 
     #[test]
     fn group_by_gives_the_rows_of_the_move_it_derives() {
-        // ADR 0084: `group_by` is a derived form, the `demote` or
-        // `promote` its target implies from the input's key.
+        // ADR 0084: `group_by` is a derived form, the `demote`, the
+        // `promote`, or both that its target implies from the input's key.
         let schema = r#"
             unit Triple {
               a: text
@@ -2188,6 +2188,10 @@ mod tests {
                 "t |> demote b |> group_by a c b",
                 "t |> demote b |> promote b",
             ),
+            // A mixed target: the demote, then the promote.
+            ("t |> group_by y", "t |> demote a b c |> promote y"),
+            ("t |> group_by y a", "t |> demote b c |> promote y"),
+            ("t |> group_by y x a", "t |> demote b c |> promote y x"),
         ] {
             let rows = |body: &str| eval_over(schema, &format!("view v {{ {body} }}"), &data);
             assert_eq!(rows(grouped), rows(moved), "{grouped}");

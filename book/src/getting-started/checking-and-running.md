@@ -46,12 +46,12 @@ view counts {
 
 ```console
 $ mensura check counts.mensura
-error: a reducing `map_bags` needs completeness over the current key (a fold over a partial bag is silently wrong); establish it with `assume { complete }` first, after any `demote` (a claim does not survive a coarsening below the key it was made at)
+error: a reducing `map_bags` needs completeness over the current key (a fold over a partial bag is silently wrong); establish it with `assume { complete }` first, after any `demote` or `group_by` that moves key columns out (a claim does not survive a coarsening below the key it was made at)
   --> counts.mensura:13:15
    |
 13 |            |> map_bags |_, b| (.n = #b)
    |               ^^^^^^^^
-note: `map_bags` receives this table: key (machine_id: text), columns (temperature: real, taken_at: instant), a bag per key, not complete; it stopped being complete at this stage
+note: `map_bags` receives this table: key (machine_id: text), columns (temperature: real, taken_at: instant), a bag per key, not complete; it stopped being complete at this stage: `demote` moved `taken_at` out of the key, and being complete at the old key says nothing of whether each bag at the new one holds every row
   --> counts.mensura:12:15
    |
 12 |   readings |> demote taken_at
@@ -59,8 +59,9 @@ note: `map_bags` receives this table: key (machine_id: text), columns (temperatu
 ```
 
 The note says what the `map_bags` saw, a bag of readings per machine, and
-where that bag stopped being complete: the `demote`.  When the stage that lost
-a fact is further back, a second note points at it.
+where that bag stopped being complete and why: the `demote` took `taken_at`
+out of the key.  When the stage that lost a fact is further back, a second
+note points at it.
 
 A stage rejected only for a missing fact like this one still has a known
 result, the table it would produce with the fact, so `check` goes on to the

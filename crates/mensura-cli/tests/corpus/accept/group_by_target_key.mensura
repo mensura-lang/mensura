@@ -1,6 +1,6 @@
 // Accept: `group_by` states the target key and is checked as the move it
-// implies (ADR 0084): to a coarser key, to the empty key, and as a
-// promote, which keeps one row per key.
+// implies (ADR 0084): to a coarser key, to the empty key, as a promote,
+// which keeps one row per key, and as a demote then a promote.
 import stats
 
 unit Reading {
@@ -24,4 +24,9 @@ view whole {
 view by_status {
   readings |> group_by machine ts status
            |> map_bags |_, b| (.kelvin = stats.mean b.kelvin)
+}
+view per_status {
+  readings |> group_by status
+           |> assume { complete }
+           |> map_bags |_, b| (.mean_kelvin = stats.mean b.kelvin)
 }

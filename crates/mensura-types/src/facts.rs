@@ -711,23 +711,54 @@ struct Walk<'a> {
     visiting: &'a mut Vec<usize>,
 }
 
+/// A mixed `group_by`: a `demote`, then a `promote` (ADR 0084).
+const DEMOTE_PROMOTE: &str = "demote then promote";
+
 /// The operation a stage acts as: a `group_by` is reported as written but
-/// is the `demote` or `promote` it derived (ADR 0084), told apart by
-/// whether its key shrank or grew.
+/// is the `demote`, the `promote`, or both that it derived (ADR 0084),
+/// told apart by the key columns it moved.
 fn acts_as<'a>(trace: &Trace, stage: &Stage, op: &'a str) -> &'a str {
     if op != "group_by" {
         return op;
     }
-    let key_len = |p: &PipeTy| first_table(p).content.key.len();
-    let before = stage
-        .inputs
-        .first()
-        .and_then(|&i| trace.stages[i].output.as_ref());
-    match (before, stage.output.as_ref()) {
-        (Some(b), Some(a)) if key_len(a) < key_len(b) => "demote",
-        (Some(b), Some(a)) if key_len(a) > key_len(b) => "promote",
+    match key_moves(trace, stage) {
+        Some((out, into)) if into.is_empty() && !out.is_empty() => "demote",
+        Some((out, into)) if out.is_empty() && !into.is_empty() => "promote",
+        Some((out, into)) if !out.is_empty() && !into.is_empty() => DEMOTE_PROMOTE,
         _ => op,
     }
+}
+
+/// The key columns a stage moved out of the key and into it, in key
+/// order, read off its first input and its output.
+fn key_moves(trace: &Trace, stage: &Stage) -> Option<(Vec<String>, Vec<String>)> {
+    let before = first_table(trace.stages[*stage.inputs.first()?].output.as_ref()?);
+    let after = first_table(stage.output.as_ref()?);
+    let (was, now) = (before.key_names(), after.key_names());
+    let names = |t: &TableType, other: &std::collections::BTreeSet<String>| -> Vec<String> {
+        t.content
+            .key
+            .iter()
+            .filter(|c| !other.contains(&c.name))
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    Some((names(before, &now), names(after, &was)))
+}
+
+/// What a `group_by` stage did as the stages it derived, as
+/// `demote a |> promote b`: `None` for any other stage.
+fn derived_moves(trace: &Trace, stage: &Stage) -> Option<String> {
+    if !matches!(&stage.kind, StageKind::Op(op) if op == "group_by") {
+        return None;
+    }
+    let (out, into) = key_moves(trace, stage)?;
+    let moves: Vec<String> = [("demote", out), ("promote", into)]
+        .into_iter()
+        .filter(|(_, cols)| !cols.is_empty())
+        .map(|(op, cols)| format!("{op} {}", cols.join(" ")))
+        .collect();
+    (!moves.is_empty()).then(|| moves.join(" |> "))
 }
 
 fn complete_out(trace: &Trace, i: usize) -> bool {
@@ -824,7 +855,7 @@ impl Walk<'_> {
                 over,
                 at: at(stage),
             };
-            if matches!(op, "promote" | "demote") {
+            if matches!(op, "promote" | "demote" | DEMOTE_PROMOTE) {
                 let over = key_move_over(trace, stage, input_complete);
                 if input_complete {
                     steps.push(step(By::KeyMove, over));
@@ -925,7 +956,8 @@ impl Walk<'_> {
                 }
                 StageKind::Op(op) => match (acts_as(trace, stage, op), &stage.inputs[..]) {
                     (
-                        "filter" | "flat_map" | "window" | "demote" | "promote" | "assume",
+                        "filter" | "flat_map" | "window" | "demote" | "promote" | DEMOTE_PROMOTE
+                        | "assume",
                         &[input],
                     ) => cur = input,
                     _ => return false,
@@ -1211,6 +1243,10 @@ fn stage_effect(trace: &Trace, stage: &Stage) -> String {
     let effect = match (before, out) {
         (Some(PipeTy::Table(b)), PipeTy::Table(a)) if stage.inputs.len() == 1 => changes(b, a),
         _ => pipe_summary(out),
+    };
+    let effect = match derived_moves(trace, stage) {
+        Some(moves) => format!("as `{moves}`: {effect}"),
+        None => effect,
     };
     match &stage.status {
         Status::Unmet(facts) => format!(
@@ -1802,6 +1838,41 @@ mod tests {
         assert_eq!(json("per_machine")["complete_by"][2]["over"], "grid");
         assert_eq!(json("rate")["complete_by"], json!([]));
         assert_eq!(json("rate")["final"], false);
+    }
+
+    // A mixed `group_by` is its `demote`, then its `promote` (ADR 0084):
+    // its stage says so, and its facts are those of the two stages, even
+    // where the key keeps its length.
+    #[test]
+    fn a_mixed_group_by_reads_as_its_two_moves() {
+        let src = "import si\n\
+             unit Reading { machine_id: text  taken_at: instant }\n\
+             registry readings { unit { Reading }  attr { status: text  temperature: real }  \
+             lateness { taken_at: 10.0 * si.minute } }\n\
+             view mixed { readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+             |> group_by machine_id w status |> closed |> map_bags |k, b| (.n = #b) }\n\
+             view explicit { readings |> window w taken_at (15.0 * si.minute) (15.0 * si.minute) \
+             |> demote taken_at |> promote status |> closed |> map_bags |k, b| (.n = #b) }\n";
+        let analysis = analyze(src);
+        assert!(analysis.ok(), "{:?}", analysis.diagnostics);
+        let tables = tables_json(src, &analysis.tables.iter().collect::<Vec<_>>(), false);
+        let json = |name: &str| {
+            tables
+                .as_array()
+                .and_then(|t| t.iter().find(|t| t["name"] == name))
+                .cloned()
+                .expect("described")
+        };
+        let (mixed, explicit) = (json("mixed"), json("explicit"));
+        for field in ["final", "complete"] {
+            assert_eq!(mixed[field], explicit[field], "{field}");
+        }
+        assert_eq!(mixed["final"], true);
+        let text = render_text(src, &analysis.tables.iter().collect::<Vec<_>>(), true);
+        assert!(
+            text.contains("as `demote taken_at |> promote status`"),
+            "{text}"
+        );
     }
 
     // A lateness bound on an `instant` reads in the largest unit that

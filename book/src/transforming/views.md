@@ -335,10 +335,11 @@ names the key that stays instead, and is the same stage here: the
 checker works out that `ts` leaves.  Stating the key you want keeps the
 stage right when the input's key grows, say by a window upstream.  The
 key columns `group_by` keeps stay in their order, and any attribute it
-names joins the key after them, as with `promote`.  A `group_by` either
-removes key columns or adds attributes, not both; for both, write two
-stages.  It groups by columns only: to group by a computed value,
-compute it as a column in a `flat_map` first.
+names joins the key after them, as with `promote`.  A `group_by` may do
+both: over a table keyed by `id`, `group_by category` moves `id` out of
+the key and then `category` in, so each category holds a bag of the
+rows that had it.  It groups by columns only: to group by a computed
+value, compute it as a column in a `flat_map` first.
 
 ## A statistic of the whole table
 

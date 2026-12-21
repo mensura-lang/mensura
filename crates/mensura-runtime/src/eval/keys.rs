@@ -10,8 +10,9 @@ use crate::value::{Row, Value};
 
 use super::{Col, EvalError, KeyVal, SourceTable, col, err, internal, key_of};
 
-/// `group_by cols` (ADR 0084): the `demote` or `promote` the target
-/// implies from the table's key, computed by the checker's own rule.
+/// `group_by cols` (ADR 0084): the `demote`, `promote`, or both in that
+/// order, that the target implies from the table's key, computed by the
+/// checker's own rule.
 pub(super) fn eval_group_by(table: SourceTable, args: &[&Expr]) -> Result<SourceTable, EvalError> {
     let mut target = Vec::new();
     for arg in args {

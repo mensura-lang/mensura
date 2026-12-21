@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mensura_syntax::{BinOp, Expr, ExprKind, Span, flatten_app};
 
 use crate::expr_check::{
-    CompletenessRemedy, Context, Optionality, Ty, TypeError, failure_origin, type_expr,
+    CompletenessRemedy, Context, Note, Optionality, Ty, TypeError, failure_origin, type_expr,
 };
 use crate::model::ColumnType;
 use crate::refs::table_name;
@@ -663,9 +663,10 @@ fn dispatch_op(
     })
 }
 
-/// `group_by cols` (ADR 0084): a derived form, checked as the `demote` or
-/// `promote` its target implies from the input's key, so every rule of
-/// that stage (reach, gradings, completeness) runs as its own.
+/// `group_by cols` (ADR 0084): a derived form, checked as the `demote`,
+/// the `promote`, or both in that order, that its target implies from the
+/// input's key, so every rule of those stages (reach, gradings,
+/// completeness) runs as its own.
 fn group_by(
     sources: &Sources,
     args: &[&Expr],
@@ -706,7 +707,13 @@ fn group_by(
             .map_or(span, |(_, s)| *s)
     };
     // A mixed target is the demote, then the promote, each checked as
-    // its own stage would be.
+    // its own stage would be.  Their errors name the derived stage, so a
+    // note says which one this `group_by` is.
+    let derived = moves
+        .iter()
+        .map(|(op, cols)| format!("{op} {}", cols.join(" ")))
+        .collect::<Vec<_>>()
+        .join(" |> ");
     let mut out = input;
     for (inner, moved) in &moves {
         let exprs: Vec<Expr> = moved
@@ -717,7 +724,15 @@ fn group_by(
             })
             .collect();
         let refs: Vec<&Expr> = exprs.iter().collect();
-        out = dispatch_op(sources, inner, &refs, out, span)?;
+        out = dispatch_op(sources, inner, &refs, out, span).map_err(|mut errs| {
+            for e in &mut errs {
+                e.notes.push(Note {
+                    message: format!("this `group_by` is checked as `{derived}`"),
+                    span,
+                });
+            }
+            errs
+        })?;
     }
     Ok(out)
 }
@@ -1313,10 +1328,33 @@ mod tests {
                 "readings |> group_by (ts + 1)",
                 "compute it as a column in a `flat_map`",
             ),
-            // The derived stage's own rules and diagnostics apply.
+            // The derived stage's own rules and diagnostics apply, to
+            // both halves of a mixed target.
             ("readings |> group_by ts note", "to be total"),
+            ("readings |> group_by note", "to be total"),
         ] {
             assert_rejects(&s, src, needle);
+        }
+    }
+
+    // ADR 0084, as amended: a mixed target types as its `demote`, then
+    // its `promote`.
+    #[test]
+    fn a_mixed_group_by_is_the_demote_then_the_promote() {
+        let s = sample_sources();
+        for (mixed, explicit) in [
+            (
+                "readings |> group_by machine",
+                "readings |> demote ts |> promote machine",
+            ),
+            (
+                "readings |> group_by flag machine",
+                "readings |> demote ts |> promote flag machine",
+            ),
+        ] {
+            let mixed = table_of(pipe_ty(&s, mixed).expect(mixed));
+            let explicit = table_of(pipe_ty(&s, explicit).expect(explicit));
+            assert_eq!(mixed, explicit);
         }
     }
 
@@ -3157,6 +3195,23 @@ mod tests {
             (
                 "partial |> map_bags |_, b| (.n = #b)",
                 "`partial` is not known to be complete at its key",
+            ),
+            // A stage that lost it by moving key columns out says so.
+            (
+                "readings |> group_by machine |> map_bags |_, b| (.n = #b)",
+                "`group_by` moved `ts` out of the key",
+            ),
+            (
+                &format!(
+                    "{by_machine} |> flat_map |_, r| (.t = r.temperature) \
+                     |> map_bags |_, b| (.n = #b)"
+                ),
+                "`demote` moved `ts` out of the key",
+            ),
+            // An error of a derived stage names the `group_by`'s moves.
+            (
+                "readings |> group_by note",
+                "checked as `demote ts |> promote note`",
             ),
             // The stage after a missing fact is checked too.
             (

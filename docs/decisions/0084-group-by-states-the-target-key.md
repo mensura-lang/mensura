@@ -5,7 +5,9 @@
 Accepted and implemented.  Issue #205.  Extends
 `0067-keyless-tables.md`: `group_by ()` is the empty key, the case
 `demote` reaches only by naming every key column.  No new grammar and no
-new formal obligation.
+new formal obligation.  Amended: a target that both drops key columns
+and adds attributes is accepted (see "Amendment: a mixed target");
+decisions 2 and 4 read as amended.
 
 ## Context
 
@@ -30,20 +32,18 @@ form a function over tables with a variable key would need.
     using the empty record of `0082-filter-and-the-empty-record.md`.
 2.  **It is a derived form.**  Every key is known at check time, so the
     checker computes the move from the input's key: `demote (key minus
-    target)` when the target is a subset of the key, `promote (target
-    minus key)` when the target is the key plus attributes.  Every rule
-    and proved fact of `demote` and `promote` applies unchanged, as do
-    their diagnostics (a promoted column must be total and
-    key-eligible, for example).
+    target)` of the key columns the target leaves out, then `promote
+    (target minus key)` of the attributes it names; when one of the two
+    is empty, the stage is the other alone.  Every rule and proved fact
+    of `demote` and `promote` applies unchanged, as do their
+    diagnostics (a promoted column must be total and key-eligible, for
+    example).
 3.  **Key order is the derived move's.**  The kept key columns stay in
     their order, and promoted columns follow in the order written.  The
     order of the target's names among the kept columns carries no
     meaning, as column order carries none, and the presented order of a
     view's key stays its source order.
 4.  **Minimal scope.**  Each of these is an error:
-    - a target that both drops key columns and adds attributes: write
-      `demote` then `group_by`, or two stages.  Allowing one stage to do
-      both is a possible later amendment;
     - a target equal to the current key: nothing moves;
     - a name that is not a column, or a name written twice;
     - a computed key, `group_by (expr)`: the diagnostic points to a
@@ -73,6 +73,25 @@ computed-key rejection covers the common carry-over.
   surfacing in the output key.  The guard is that completeness,
   finality, and tie facts are re-derived after the move, so a changed
   meaning that breaks them is rejected downstream.
+
+## Amendment: a mixed target
+
+A target that leaves out key columns and names attributes is accepted:
+`group_by pclass` on a table keyed by `id` is `demote id`, then
+`promote pclass`.  One order is fixed so that the stages the facts and
+diagnostics name are predictable, and demote first is the reading of a
+grouping: the rows leave the old key, then gather under the new one.
+
+The first version rejected a mixed target, to keep each `group_by` one
+of the two moves.  The rejection did not survive use.  Agents read
+`group_by` as the grouping they know and wrote mixed targets (13 of 50
+runs of one benchmark task, `group_by` of a category on a table keyed by
+a row id); the diagnostic sent them to two stages that meant exactly
+what they had written, adding turns and nothing else.  Accepting it
+changes no fact: the two derived stages are checked as written, so
+completeness, finality, and tie facts are the same as for the two
+explicit stages, and the reducer after a coarsening still asks for its
+claim.
 
 ## Alternatives considered
 

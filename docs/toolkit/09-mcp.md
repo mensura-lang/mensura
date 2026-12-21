@@ -103,9 +103,11 @@ It reports:
 - **Every view's stages**: the table type after each stage of its
   pipeline, with the stage's span, and what changed from the stage
   before: a column added or dropped, the key moved, a fact gained or
-  lost.  This is the view's equivalent of a proof state, read stage by
-  stage.  It answers the question a rejection raises, "where did
-  completeness go?", by pointing at the `demote` that cleared it.
+  lost.  A `group_by` stage also names the moves it stands for, as
+  `demote a |> promote b`.  This is the view's equivalent of a proof
+  state, read stage by stage.  It answers the question a rejection
+  raises, "where did completeness go?", by pointing at the `demote`
+  that cleared it.
 - **How a table is complete.**  Read off the stages, not tracked by the
   checker.  Walking back from a view's result, the stage at which the
   fact last became true is its origin: a stage whose input lacked it, or
@@ -184,14 +186,16 @@ checker therefore keeps them.
     input, with that table's key, columns, cardinality, and completeness;
     when the stage lacks completeness, the note says where the table
     stopped having it, or a second note points there when that is
-    further back:
+    further back, and names the key columns that stage moved out of the
+    key when that is how it lost the fact:
 
     ```
     error: a reducing `map_bags` needs completeness over the current key ...
       --> counts.mensura:13:15
     note: `map_bags` receives this table: key (machine_id: text), columns
           (temperature: real, taken_at: instant), a bag per key, not
-          complete; it stopped being complete at this stage
+          complete; it stopped being complete at this stage: `demote`
+          moved `taken_at` out of the key, ...
       --> counts.mensura:12:15
     ```
 

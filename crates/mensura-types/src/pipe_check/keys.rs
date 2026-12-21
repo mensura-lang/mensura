@@ -9,7 +9,7 @@ use crate::table::{Cardinality, Column, Completeness, Lineage, TableType};
 use super::{PipeTy, error, expect_table, is_group_prefix, te};
 
 /// The key move a `group_by` target stands for (ADR 0084): the columns
-/// that leave the key, or the attributes that join it, in the order
+/// that leave the key, the attributes that join it, or both, in the order
 /// `demote` and `promote` take them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyMove {
@@ -23,7 +23,7 @@ pub enum KeyMove {
     },
 }
 
-/// Why a `group_by` target names no single key move.
+/// Why a `group_by` target names no key move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupByError {
     /// The target name at this position is not a column.
@@ -32,16 +32,11 @@ pub enum GroupByError {
     Repeated(usize),
     /// The target is the current key.
     Unchanged,
-    /// The target leaves out these key columns and adds these attributes.
-    Mixed {
-        dropped: Vec<String>,
-        added: Vec<String>,
-    },
 }
 
 /// The move from a table's `key`, with attributes `attrs`, to the key
 /// `target`: shared by the checker and the runtime, so both read a
-/// `group_by` as the same `demote` or `promote` (ADR 0084).
+/// `group_by` as the same `demote`, `promote`, or both (ADR 0084).
 pub fn group_by_move(
     key: &[&str],
     attrs: &[&str],
@@ -143,20 +138,6 @@ pub(super) fn group_by_error(
              remove the stage",
             span,
         ),
-        GroupByError::Mixed { dropped, added } => {
-            let names: Vec<&str> = target.iter().map(|(n, _)| *n).collect();
-            te(
-                format!(
-                    "`group_by` would both move {} out of the key and {} into \
-                     it; write two stages: `demote {} |> group_by {}`",
-                    quoted(&dropped),
-                    quoted(&added),
-                    dropped.join(" "),
-                    names.join(" "),
-                ),
-                span,
-            )
-        }
     }
 }
 
@@ -197,11 +178,6 @@ pub(super) fn not_a_column_name(arg: &Expr, otherwise: &str) -> TypeError {
         },
         _ => te(otherwise.to_string(), arg.span),
     }
-}
-
-fn quoted(cols: &[String]) -> String {
-    let names: Vec<String> = cols.iter().map(|c| format!("`{c}`")).collect();
-    names.join(", ")
 }
 
 /// `promote cols` (section 6.3, Tier A): promote each named column into the
