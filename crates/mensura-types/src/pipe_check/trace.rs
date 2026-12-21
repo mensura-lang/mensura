@@ -21,6 +21,8 @@ use super::PipeTy;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trace {
     pub stages: Vec<Stage>,
+    /// The stages the body's result came from.
+    pub result: Vec<usize>,
 }
 
 /// One stage: a source read or an operation applied.

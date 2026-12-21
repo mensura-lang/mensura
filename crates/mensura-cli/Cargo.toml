@@ -18,3 +18,4 @@ mensura-lsp = { workspace = true }
 mensura-serve = { workspace = true }
 mensura-deploy = { workspace = true }
 clap = { workspace = true }
+serde_json = { workspace = true }

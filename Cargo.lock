@@ -604,6 +604,7 @@ dependencies = [
  "mensura-serve",
  "mensura-syntax",
  "mensura-types",
+ "serde_json",
 ]
 
 [[package]]
@@ -691,6 +692,7 @@ dependencies = [
  "jiff-tzdb",
  "libm",
  "mensura-syntax",
+ "serde_json",
 ]
 
 [[package]]
