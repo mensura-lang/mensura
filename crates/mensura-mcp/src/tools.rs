@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use mensura_runtime::batch::{self, Bindings, Export, Load, OnDrop, ScaffoldFile, batch};
+use mensura_runtime::batch::{
+    self, Bindings, Decisions, Export, Key, Load, OnDrop, Rows, ScaffoldFile, batch,
+};
 use mensura_syntax::diagnostic;
 use mensura_types::facts::{self, Analysis, TableFacts};
 use serde_json::{Value, json};
@@ -362,27 +364,135 @@ pub fn run(program: &Program, args: RunArgs) -> Result<Output, Refusal> {
     })
 }
 
-/// `scaffold`: a store for each file, and the bindings that load it.
-pub fn scaffold(tables: BTreeMap<String, Csv>) -> Result<Output, Refusal> {
+/// One table given to `scaffold`: its rows, and what it means, which its
+/// data cannot say.
+pub struct ScaffoldTable {
+    pub csv: Csv,
+    pub key: Option<Vec<String>>,
+    pub by_position: bool,
+    pub rows: Option<Rows>,
+    pub complete: Option<bool>,
+    pub unit: Option<String>,
+}
+
+impl ScaffoldTable {
+    fn decided(&self) -> bool {
+        self.key.is_some()
+            || self.by_position
+            || self.rows.is_some()
+            || self.complete.is_some()
+            || self.unit.is_some()
+    }
+}
+
+const DECISIONS: &str = "\
+A file cannot say what it means.  Call `scaffold` again with, for each \
+table: `key`, the columns that identify the entity a row is about (or \
+`by_position: true` when each record is an entity, as in a log); `rows`, \
+\"one\" or \"several\" rows per key; and `complete`, true when the file \
+lists every entity there is.";
+
+/// `scaffold`: without the decisions, what each table holds; with them,
+/// its store declaration and the bindings that load it.
+pub fn scaffold(tables: BTreeMap<String, ScaffoldTable>) -> Result<Output, Refusal> {
     if tables.is_empty() {
         return Err(Refusal("give at least one table in `tables`".into()));
     }
+    let decided = tables.values().any(ScaffoldTable::decided);
     let mut contents = Vec::new();
-    for (file, csv) in tables {
-        let bytes = csv.bytes(&file)?;
+    let mut decisions = Vec::new();
+    let mut missing = Vec::new();
+    for (file, table) in tables {
+        if decided {
+            let key = match (table.key, table.by_position) {
+                (Some(_), true) => {
+                    return Err(Refusal(format!(
+                        "`{file}`: give `key` or `by_position`, not both"
+                    )));
+                }
+                (Some(columns), false) => Some(Key::Columns(columns)),
+                (None, true) => Some(Key::Position),
+                (None, false) => None,
+            };
+            match (key, table.rows, table.complete) {
+                (Some(key), Some(rows), Some(complete)) => decisions.push(Decisions {
+                    key,
+                    rows,
+                    complete,
+                    unit: table.unit,
+                }),
+                (key, rows, complete) => {
+                    let lacks: Vec<&str> = [
+                        key.is_none().then_some("`key` or `by_position`"),
+                        rows.is_none().then_some("`rows`"),
+                        complete.is_none().then_some("`complete`"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    missing.push(format!("`{file}` lacks {}", lacks.join(", ")));
+                }
+            }
+        }
+        let bytes = table.csv.bytes(&file)?;
         contents.push((file, bytes));
+    }
+    if !missing.is_empty() {
+        return Err(Refusal(format!(
+            "every table needs its decisions: {}",
+            missing.join("; ")
+        )));
     }
     let files: Vec<ScaffoldFile<'_>> = contents
         .iter()
         .map(|(file, bytes)| ScaffoldFile { file, bytes })
         .collect();
-    let out = batch::scaffold(&files, &Default::default()).map_err(Refusal)?;
+    if !decided {
+        let profiles = batch::profile(&files, &Default::default()).map_err(Refusal)?;
+        let text = profiles
+            .iter()
+            .map(|p| p.render())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(Output {
+            text: format!("{text}\n{DECISIONS}"),
+            data: json!({
+                "decided": false,
+                "profiles": profiles.iter().map(|p| json!({
+                    "file": p.file,
+                    "rows": p.rows,
+                    "columns": p.columns.iter().map(|c| json!({
+                        "field": c.field,
+                        "header": c.header,
+                        "type": c.ty,
+                        "empty": c.empty,
+                        "values": c.values,
+                        "most_rows_per_value": c.most,
+                    })).collect::<Vec<_>>(),
+                    "unique_pairs": p.pairs,
+                })).collect::<Vec<_>>(),
+            }),
+        });
+    }
+    let decided: Vec<(ScaffoldFile<'_>, Decisions)> = files.into_iter().zip(decisions).collect();
+    let out = batch::scaffold(&decided, &Default::default()).map_err(Refusal)?;
+    let bindings = if out.needs_bindings {
+        format!(
+            "\nThe bindings, for `run`'s `bindings` argument:\n\n{}",
+            out.bindings
+        )
+    } else {
+        "\nNo bindings are needed: `run` reads each field from the column whose \
+         header names it."
+            .to_string()
+    };
     Ok(Output {
-        text: format!(
-            "{}\nThe bindings, for `run`'s `bindings` argument:\n\n{}",
-            out.source, out.bindings
-        ),
-        data: json!({ "source": out.source, "bindings": out.bindings }),
+        text: format!("{}{bindings}", out.source),
+        data: json!({
+            "decided": true,
+            "source": out.source,
+            "bindings": out.needs_bindings.then_some(out.bindings),
+        }),
     })
 }
 
@@ -558,18 +668,51 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_bindings_run_its_stores() {
-        let csv = "Machine ID,temp\nm1,20.5\nm2,\n";
-        let out = scaffold([("machines.csv".to_string(), Csv::Text(csv.into()))].into())
-            .expect("a scaffold");
+    fn scaffold_asks_then_declares_what_run_loads() {
+        let csv = "Machine ID,temp\nm1,20.5\nm2,\nm1,21.0\n";
+        let table = |key: Option<&str>, rows: Option<Rows>, complete: Option<bool>| {
+            [(
+                "machines.csv".to_string(),
+                ScaffoldTable {
+                    csv: Csv::Text(csv.into()),
+                    key: key.map(|k| vec![k.to_string()]),
+                    by_position: false,
+                    rows,
+                    complete,
+                    unit: None,
+                },
+            )]
+            .into()
+        };
+        // The first call says what the file holds, and asks.
+        let out = scaffold(table(None, None, None)).expect("a profile");
+        assert_eq!(out.data["decided"], false);
+        assert!(
+            out.text.contains("2 values, up to 2 rows each"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("Call `scaffold` again"), "{}", out.text);
+        // Half the decisions are refused, and so is a claim the data refutes.
+        let Err(Refusal(why)) = scaffold(table(Some("machine_id"), None, None)) else {
+            panic!("half decided")
+        };
+        assert!(why.contains("lacks `rows`, `complete`"), "{why}");
+        let Err(Refusal(why)) = scaffold(table(Some("machine_id"), Some(Rows::One), Some(false)))
+        else {
+            panic!("a repeated key")
+        };
+        assert!(why.contains("`m1` is on records 1 and 3"), "{why}");
+        // The second call declares a store that `run` loads with no bindings.
+        let out = scaffold(table(Some("machine_id"), Some(Rows::Several), Some(false)))
+            .expect("a declaration");
+        assert_eq!(out.data["bindings"], Value::Null, "{}", out.text);
         let src = format!(
             "{}\nview all {{ machines }}\n",
             out.data["source"].as_str().expect("source")
         );
-        let mut args = run_args(&[("machines", csv)], 100);
-        args.bindings = out.data["bindings"].as_str().map(String::from);
-        let out = run(&source(&src), args).expect("a run");
-        assert_eq!(out.data["views"]["all"]["rows"], 2, "{}", out.text);
+        let out = run(&source(&src), run_args(&[("machines", csv)], 100)).expect("a run");
+        assert_eq!(out.data["views"]["all"]["rows"], 3, "{}", out.text);
     }
 
     #[test]

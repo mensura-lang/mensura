@@ -348,7 +348,8 @@ mensura check program.mensura
 mensura run program.mensura --data <dir> --out <dir>
 mensura run program.mensura --load <bindings.toml> --out <dir>
 mensura run program.mensura --load <bindings.toml> --bind <store>=<file>
-mensura scaffold data.csv --bindings <bindings.toml> [--delimiter ';']
+mensura scaffold data.csv [--delimiter ';']
+mensura scaffold data.csv --key <columns> --rows one|several --complete|--partial [--bindings <bindings.toml>]
 ```
 
 `--data` reads each store from `<store>.csv` in the directory, with one
@@ -371,8 +372,10 @@ reading = { header = "Value (raw)", missing = ["n/a"] }
 
 A field keeps its name whatever the header says; a field whose header
 reads as its name (`temp` under `Temp`) needs no entry.  `--bind` names a
-store's file from the directory you run from, and `mensura scaffold`
-prints a store for each CSV file and writes the bindings it needs.  See
+store's file from the directory you run from.  `mensura scaffold` shows
+what a CSV file holds; given its key, rows per key (`attr` or `attr*`), and
+whether it is complete (a registry), it prints the file's store and writes
+the bindings it needs.  See
 [Loading and exporting files](../getting-started/loading-and-exporting.md)
 and its section
 [When the files do not match the names](../getting-started/loading-and-exporting.md#when-the-files-do-not-match-the-names).

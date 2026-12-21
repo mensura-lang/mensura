@@ -14,6 +14,8 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router
 use serde::Deserialize;
 
 use crate::docs;
+use mensura_runtime::batch::Rows;
+
 use crate::tools::{self, Output, Program, Refusal};
 
 /// What a client gives the model when it connects.
@@ -33,8 +35,8 @@ there receives and gives, and what each name there is.
 completeness; with `stages`, it shows the table after each stage, also for a \
 view that does not check.
 - `run` a program that checks over a few rows to see its views' values.  \
-For data you have as CSV, `scaffold` drafts its stores and the bindings \
-that `run` takes.
+For data you have as CSV, `scaffold` shows what each file holds; call it \
+again with what the file means to get its store.
 
 Give a program as `path`, a file to read, or as `source`, its text.";
 
@@ -108,7 +110,61 @@ pub struct RunArgs {
 pub struct ScaffoldArgs {
     /// The tables, each by a file name such as `machines.csv`; the store
     /// is named after it.
-    pub tables: std::collections::BTreeMap<String, TableArg>,
+    pub tables: std::collections::BTreeMap<String, ScaffoldTableArg>,
+}
+
+/// A CSV table to scaffold, and, on the second call, what it means.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScaffoldTableArg {
+    /// A CSV file to read.  Give this or `csv`.
+    pub path: Option<String>,
+    /// The CSV text.  Give this or `path`.
+    pub csv: Option<String>,
+    /// The columns that identify the entity a row is about, by field name
+    /// or header.
+    pub key: Option<Vec<String>>,
+    /// Key each row by its position in the file instead: each record is an
+    /// entity, as in a log.
+    pub by_position: Option<bool>,
+    /// How many rows an entity may have: "one" or "several".
+    pub rows: Option<RowsArg>,
+    /// Whether the file lists every entity there is (a registry).
+    pub complete: Option<bool>,
+    /// The unit's name; derived from the key when absent.
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RowsArg {
+    One,
+    Several,
+}
+
+fn scaffold_tables(
+    args: std::collections::BTreeMap<String, ScaffoldTableArg>,
+) -> Result<std::collections::BTreeMap<String, tools::ScaffoldTable>, Refusal> {
+    args.into_iter()
+        .map(|(name, t)| {
+            let csv = TableArg {
+                path: t.path,
+                csv: t.csv,
+            }
+            .into_csv(&name)?;
+            let table = tools::ScaffoldTable {
+                csv,
+                key: t.key,
+                by_position: t.by_position.unwrap_or(false),
+                rows: t.rows.map(|r| match r {
+                    RowsArg::One => Rows::One,
+                    RowsArg::Several => Rows::Several,
+                }),
+                complete: t.complete,
+                unit: t.unit,
+            };
+            Ok((name, table))
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -232,11 +288,15 @@ impl Server {
         })())
     }
 
-    /// Draft a store for each CSV table, typed from its cells and keyed by
-    /// row position, and the bindings that load it, for `run`'s `bindings`.
+    /// Write the store declaration for CSV tables, in two calls.  Called
+    /// with the tables alone, it says what each holds: per column, its
+    /// type, its empty cells, and whether its values repeat.  Called again
+    /// with what each table means (its `key`, `rows` per key, and whether
+    /// it is `complete`), it checks those answers against the data and
+    /// writes the declaration, and the bindings when `run` needs them.
     #[tool]
     fn scaffold(&self, Parameters(args): Parameters<ScaffoldArgs>) -> CallToolResult {
-        result(tables(args.tables).and_then(tools::scaffold))
+        result(scaffold_tables(args.tables).and_then(tools::scaffold))
     }
 
     /// Search the Mensura book.  Returns the matching sections, each with

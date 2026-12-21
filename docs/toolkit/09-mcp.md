@@ -286,12 +286,25 @@ thread and stops waiting for it; the thread ends when the run does.
 
 ### `scaffold`
 
-Draft store declarations from data.
+Store declarations from data, in the two steps of `mensura scaffold`
+(`08-batch-io.md`, "Scaffolding a program").
 
-- Arguments: `tables`, a map from a file name to a `path` or CSV text.
-- Result: the program text `mensura scaffold` prints for those files,
-  and the bindings file `mensura scaffold --bindings` writes, for
-  `run`'s `bindings`.
+- Arguments: `tables`, a map from a file name to a `path` or CSV text,
+  each with, on the second call, what the file means: `key` (columns)
+  or `by_position`, `rows` (`"one"` or `"several"`), `complete`, and
+  optionally `unit`.
+- Result, without the decisions: each file's profile, and the
+  decisions to give.  With them, for every table: the declarations,
+  and the bindings when `run` needs them (a position key, a header that
+  does not name its field).  A table with some decisions but not all,
+  or an answer the data refutes, is refused with the reason.
+
+A first version drafted every store keyed by position, with no
+decisions.  On ten DABench questions with Haiku and five runs each, 39
+of 50 programs kept that key, none declared `attr*` or a `registry`,
+and 17 changed their output silently when a key or a record was
+repeated; the same questions with the documentation in the prompt and
+no `scaffold` gave 8 `attr*` stores and a registry.  The tool now asks.
 
 ### `docs_search` and `docs_read`
 

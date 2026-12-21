@@ -285,31 +285,74 @@ A present empty text and a missing text both export as an empty cell.
 
 ## Scaffolding a program
 
-`mensura scaffold` writes a starting point from files:
+`mensura scaffold` turns a file into a store in two steps.  The first
+shows what the file holds; the second, given what the file means,
+writes the store:
 
 ```
-mensura scaffold <csv>... [--bindings <toml>] [--delimiter <char>]
+mensura scaffold <csv>... [--delimiter <char>]
+mensura scaffold <csv> (--key <column>,... | --by-position)
+    --rows one|several (--complete | --partial)
+    [--unit <name>] [--bindings <toml>] [--delimiter <char>]
 ```
 
-It prints, for each file, a unit and a store, and with `--bindings`
-writes a bindings file with one `load` entry per file.  It reads the
-files under the default options, except `--delimiter` (one ASCII
-character, or `\t` for a tab), which the bindings then record under
-`[options]`.  It never overwrites a bindings file.
-It lives in `mensura_runtime::batch::scaffold`, a function of the files'
-names and bytes like `batch`.
+Both read the files under the default options, except `--delimiter`
+(one ASCII character, or `\t` for a tab).  Both live in
+`mensura_runtime::batch::scaffold`, functions of the files' names and
+bytes like `batch`.
+
+A file cannot say what identifies a row, how many rows an entity may
+have, or whether it lists every entity there is, and a store declares
+all three.  A draft that answers them for the user answers them with
+the weakest claims (a row's position, one row per key, not complete),
+and an agent keeps the draft: in a pilot of the MCP server on ten
+DABench questions, 39 of 50 programs kept a scaffold's position key,
+none declared `attr*` or a `registry`, and the variants that repeat a
+key or a record changed their output silently in 17 of them.  So
+scaffolding asks, and checks the answers the data can refute.
+
+### The profile
+
+Without the decisions, `scaffold` prints, for each file, its rows and,
+for each column: its field name, its inferred type, the rows where it
+is empty, and whether its values repeat (how many values, and the most
+rows one of them is on).  It lists the pairs of columns whose values
+together never repeat, when neither does alone, at most three.  Then
+it states the decisions the second step takes.  It writes nothing.
+
+### The decisions
+
+- **The key**: the columns that identify the entity a row is about
+  (`--key`, by field name or header), or the record's position
+  (`--by-position`), for a file whose rows are the entities, such as a
+  log.  A key column must have a value on every row, and must not be
+  `real`.
+- **Rows per key**: `one` (`attr`) or `several` (`attr*`).  `one` is
+  refused when a key value repeats in the file, naming it and the
+  records it is on.  `several` is refused with `--by-position`, under
+  which each key is one record.
+- **Completeness**: `--complete` when the file lists every entity there
+  is, which declares a `registry`; `--partial` otherwise, a `store`.
+  The data cannot confirm either, and the declaration's comment says
+  the claim was the user's.
+
+Every refusal names the file and the evidence, and the second step
+prints nothing until every decision holds.
+
+### The declaration
 
 - **The store** is named by the file's name without its directories and
   extension, normalized as a header is (`World Happiness.csv` is
   `world_happiness`).
-- **The key** is the record's position: a unit with one `int` field,
-  `row`, bound with `index = true`.  Scaffolding never guesses which
-  column identifies a row.  It lists in a comment the columns that hold
-  a value on every row and repeat none (any type but `real` and
-  `bool`), which may be the key instead.
-- **A field** per column, named by the header's normalized form, so
-  that it binds with no entry.  A name that is not an identifier, such
-  as `2019`, gets the prefix `column_`, and a blank header the name
+- **The unit** is named by `--unit`, or else, for one key column, by
+  that column in `PascalCase` without a trailing `_id`
+  (`machine_id` is `Machine`), and for several, by the store with
+  `Key` after it.  The key columns are its fields.  Under
+  `--by-position` it has one `int` field, `row`, bound with
+  `index = true`, and is named by the store with `Row` after it.
+- **A field** per other column, named by the header's normalized form,
+  so that it binds with no entry.  A name that is not an identifier,
+  such as `2019`, gets the prefix `column_`, and a blank header the name
   `column_<n>` by position; both are then bound by `header`.  A header
   that repeats is bound by `header` and `position`, and two headers that
   normalize alike are each bound by `header`.
@@ -317,13 +360,17 @@ names and bytes like `batch`.
   `date`, `datetime`, and `instant` whose grammar reads every present
   cell, and `text` otherwise.  An integer written with a leading zero
   (`007`) makes the column `text`, since the zero belongs to an
-  identifier an `int` would drop.  A column with a missing cell is
-  optional.
-- Nothing else is inferred: no enum, no quantity, no `domain`, no
-  `attr*`.  Those are claims about the data that the file cannot make.
+  identifier an `int` would drop.  A column with an empty cell is
+  optional, and a comment says on how many rows it is empty.
+- Nothing else is inferred: no enum, no quantity, no `domain`.  Those
+  are claims about the data that the file cannot make.
 
-The bindings file names each file relative to its own directory when
-the file lies under it, and as given otherwise.
+With `--bindings`, the second step writes the file's `load` entry, with
+its delimiter under the entry's own `options` when it is not a comma.
+A bindings file that exists gets the entry appended, unless it already
+loads that store, so a program's files are scaffolded one call each
+into one bindings file.  A file is named relative to the bindings
+file's directory when it lies under it, and as given otherwise.
 
 ## The command line
 
