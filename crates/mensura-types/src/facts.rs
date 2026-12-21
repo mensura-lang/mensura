@@ -686,16 +686,38 @@ fn stage_effect(trace: &Trace, stage: &Stage) -> String {
     }
 }
 
-fn lateness_text(table: Option<&TableType>, l: &Lateness) -> String {
-    let instant = table.is_some_and(|t| {
+/// Whether the bound of `l` is in milliseconds: its column is an `instant`.
+fn lateness_in_ms(table: Option<&TableType>, l: &Lateness) -> bool {
+    table.is_some_and(|t| {
         t.content
             .key
             .iter()
             .chain(&t.content.columns)
             .any(|c| c.name == l.column && c.domain == ColumnType::Instant)
-    });
-    let bound = if instant {
-        format!("{} ms", l.bound)
+    })
+}
+
+/// A duration of `ms` milliseconds in the largest of d, h, min, s, and ms
+/// that divides it exactly.
+fn duration_text(ms: i64) -> String {
+    const UNITS: [(i64, &str); 4] = [
+        (86_400_000, "d"),
+        (3_600_000, "h"),
+        (60_000, "min"),
+        (1_000, "s"),
+    ];
+    UNITS
+        .iter()
+        .find(|(size, _)| ms != 0 && ms % size == 0)
+        .map_or_else(
+            || format!("{ms} ms"),
+            |(size, name)| format!("{} {name}", ms / size),
+        )
+}
+
+fn lateness_text(table: Option<&TableType>, l: &Lateness) -> String {
+    let bound = if lateness_in_ms(table, l) {
+        duration_text(l.bound)
     } else {
         l.bound.to_string()
     };
@@ -925,9 +947,17 @@ pub fn tables_json(src: &str, tables: &[&TableFacts], stages: bool) -> Value {
                     v["lateness"] = Value::Array(
                         f.lateness
                             .iter()
-                            .map(
-                                |l| json!({ "column": l.column, "bound": l.bound, "per": l.grain }),
-                            )
+                            .map(|l| {
+                                let mut c = json!({
+                                    "column": l.column,
+                                    "bound": l.bound,
+                                    "per": l.grain,
+                                });
+                                if lateness_in_ms(f.table.as_ref(), l) {
+                                    c["unit"] = json!("ms");
+                                }
+                                c
+                            })
                             .collect(),
                     );
                 }
@@ -1038,6 +1068,37 @@ mod tests {
             text.contains("complete  yes, a registry, at its own key"),
             "{text}"
         );
+    }
+
+    // A lateness bound on an `instant` reads in the largest unit that
+    // divides it; the JSON keeps milliseconds and names the unit.
+    #[test]
+    fn a_lateness_bound_reads_in_a_whole_unit() {
+        let registry = |bound: &str| {
+            format!(
+                "import si\n\
+                 unit Reading {{ machine_id: text  taken_at: instant }}\n\
+                 registry r {{ unit {{ Reading }}  attr {{ x: real }}  \
+                 lateness {{ taken_at: {bound} }} }}\n"
+            )
+        };
+        for (bound, needle) in [
+            ("1.0 * si.hour", "at most 1 h late"),
+            ("90.0 * si.minute", "at most 90 min late"),
+            ("48.0 * si.hour", "at most 2 d late"),
+            ("1.5 * si.second", "at most 1500 ms late"),
+            ("0.0 * si.second", "at most 0 ms late"),
+        ] {
+            let src = registry(bound);
+            let analysis = analyze(&src);
+            let text = render_text(&src, &analysis.tables.iter().collect::<Vec<_>>(), false);
+            assert!(text.contains(needle), "`{needle}` not in:\n{text}");
+        }
+        let src = registry("1.0 * si.hour");
+        let analysis = analyze(&src);
+        let tables = tables_json(&src, &analysis.tables.iter().collect::<Vec<_>>(), false);
+        assert_eq!(tables[0]["lateness"][0]["bound"], 3_600_000);
+        assert_eq!(tables[0]["lateness"][0]["unit"], "ms");
     }
 
     #[test]
